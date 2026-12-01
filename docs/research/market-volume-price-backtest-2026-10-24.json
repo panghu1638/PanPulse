@@ -1,0 +1,5141 @@
+{
+  "tool": "market_volume_price_backtest",
+  "generated_at": "2026-10-24T05:01:34",
+  "window": {
+    "start": "20150105",
+    "end": "20261023"
+  },
+  "trade_days": 2867,
+  "params": {
+    "volume_window": 20,
+    "expanding_volume": 1.2,
+    "shrinking_volume": 0.8,
+    "price_move_pct": 0.5,
+    "trend_window": 20,
+    "breakout_window": 60,
+    "recovery_window": 10
+  },
+  "multiple_testing": {
+    "tests": 36,
+    "bonferroni_alpha": 0.001388888888888889
+  },
+  "amount_consistency": {
+    "overlap_days": 296,
+    "correlation": 0.9796
+  },
+  "equal_weight_note": "全市场等权仅覆盖近一年缓存；主结论使用上证收益。",
+  "states": {
+    "1d": {
+      "放量涨": {
+        "samples": 226,
+        "mean_pct": 0.266,
+        "win_rate_pct": 59.73,
+        "unconditional_pct": 0.011,
+        "excess_pct": 0.276,
+        "nw_se_pct": 0.107,
+        "t_stat": 2.578,
+        "p_value": 0.009938622808455921,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "放量平": {
+        "samples": 155,
+        "mean_pct": 0.113,
+        "win_rate_pct": 53.55,
+        "unconditional_pct": 0.011,
+        "excess_pct": 0.107,
+        "nw_se_pct": 0.08,
+        "t_stat": 1.335,
+        "p_value": 0.18172762040314017,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "放量跌": {
+        "samples": 88,
+        "mean_pct": 0.204,
+        "win_rate_pct": 61.36,
+        "unconditional_pct": 0.011,
+        "excess_pct": 0.199,
+        "nw_se_pct": 0.167,
+        "t_stat": 1.193,
+        "p_value": 0.232982309338312,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "平量涨": {
+        "samples": 499,
+        "mean_pct": -0.05,
+        "win_rate_pct": 50.3,
+        "unconditional_pct": 0.011,
+        "excess_pct": -0.075,
+        "nw_se_pct": 0.06,
+        "t_stat": -1.233,
+        "p_value": 0.21757396118454597,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "平量平": {
+        "samples": 977,
+        "mean_pct": -0.062,
+        "win_rate_pct": 49.74,
+        "unconditional_pct": 0.011,
+        "excess_pct": -0.111,
+        "nw_se_pct": 0.045,
+        "t_stat": -2.473,
+        "p_value": 0.013389587554243354,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "平量跌": {
+        "samples": 527,
+        "mean_pct": -0.03,
+        "win_rate_pct": 55.03,
+        "unconditional_pct": 0.011,
+        "excess_pct": -0.05,
+        "nw_se_pct": 0.062,
+        "t_stat": -0.817,
+        "p_value": 0.4138459104845129,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量涨": {
+        "samples": 84,
+        "mean_pct": 0.031,
+        "win_rate_pct": 50.0,
+        "unconditional_pct": 0.011,
+        "excess_pct": 0.021,
+        "nw_se_pct": 0.203,
+        "t_stat": 0.102,
+        "p_value": 0.9183796615004287,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量平": {
+        "samples": 205,
+        "mean_pct": 0.102,
+        "win_rate_pct": 53.17,
+        "unconditional_pct": 0.011,
+        "excess_pct": 0.098,
+        "nw_se_pct": 0.083,
+        "t_stat": 1.179,
+        "p_value": 0.2385296614909166,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量跌": {
+        "samples": 105,
+        "mean_pct": 0.138,
+        "win_rate_pct": 63.81,
+        "unconditional_pct": 0.011,
+        "excess_pct": 0.132,
+        "nw_se_pct": 0.213,
+        "t_stat": 0.617,
+        "p_value": 0.5371000834765876,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "3d": {
+      "放量涨": {
+        "samples": 226,
+        "mean_pct": 0.637,
+        "win_rate_pct": 60.62,
+        "unconditional_pct": 0.034,
+        "excess_pct": 0.654,
+        "nw_se_pct": 0.253,
+        "t_stat": 2.586,
+        "p_value": 0.009697549650100168,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "放量平": {
+        "samples": 155,
+        "mean_pct": 0.434,
+        "win_rate_pct": 58.06,
+        "unconditional_pct": 0.034,
+        "excess_pct": 0.422,
+        "nw_se_pct": 0.162,
+        "t_stat": 2.611,
+        "p_value": 0.009025257881979387,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "放量跌": {
+        "samples": 88,
+        "mean_pct": 0.448,
+        "win_rate_pct": 57.95,
+        "unconditional_pct": 0.034,
+        "excess_pct": 0.427,
+        "nw_se_pct": 0.258,
+        "t_stat": 1.659,
+        "p_value": 0.09714870301998624,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "平量涨": {
+        "samples": 499,
+        "mean_pct": -0.121,
+        "win_rate_pct": 53.51,
+        "unconditional_pct": 0.034,
+        "excess_pct": -0.188,
+        "nw_se_pct": 0.104,
+        "t_stat": -1.811,
+        "p_value": 0.07020333418065261,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "平量平": {
+        "samples": 977,
+        "mean_pct": -0.155,
+        "win_rate_pct": 46.37,
+        "unconditional_pct": 0.034,
+        "excess_pct": -0.288,
+        "nw_se_pct": 0.09,
+        "t_stat": -3.212,
+        "p_value": 0.0013183751840081248,
+        "bonferroni_significant": true,
+        "insufficient_samples": false
+      },
+      "平量跌": {
+        "samples": 525,
+        "mean_pct": -0.054,
+        "win_rate_pct": 51.81,
+        "unconditional_pct": 0.034,
+        "excess_pct": -0.108,
+        "nw_se_pct": 0.105,
+        "t_stat": -1.024,
+        "p_value": 0.3057272679439951,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量涨": {
+        "samples": 84,
+        "mean_pct": -0.246,
+        "win_rate_pct": 54.76,
+        "unconditional_pct": 0.034,
+        "excess_pct": -0.289,
+        "nw_se_pct": 0.337,
+        "t_stat": -0.856,
+        "p_value": 0.3922148104824932,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量平": {
+        "samples": 205,
+        "mean_pct": 0.274,
+        "win_rate_pct": 56.59,
+        "unconditional_pct": 0.034,
+        "excess_pct": 0.258,
+        "nw_se_pct": 0.162,
+        "t_stat": 1.595,
+        "p_value": 0.11082182311864097,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量跌": {
+        "samples": 105,
+        "mean_pct": 0.498,
+        "win_rate_pct": 60.0,
+        "unconditional_pct": 0.034,
+        "excess_pct": 0.482,
+        "nw_se_pct": 0.34,
+        "t_stat": 1.418,
+        "p_value": 0.15622617711844877,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "5d": {
+      "放量涨": {
+        "samples": 226,
+        "mean_pct": 0.824,
+        "win_rate_pct": 63.72,
+        "unconditional_pct": 0.06,
+        "excess_pct": 0.83,
+        "nw_se_pct": 0.285,
+        "t_stat": 2.914,
+        "p_value": 0.003569553161863026,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "放量平": {
+        "samples": 155,
+        "mean_pct": 0.412,
+        "win_rate_pct": 58.06,
+        "unconditional_pct": 0.06,
+        "excess_pct": 0.372,
+        "nw_se_pct": 0.231,
+        "t_stat": 1.612,
+        "p_value": 0.10693441074891785,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "放量跌": {
+        "samples": 88,
+        "mean_pct": 0.527,
+        "win_rate_pct": 63.64,
+        "unconditional_pct": 0.06,
+        "excess_pct": 0.482,
+        "nw_se_pct": 0.378,
+        "t_stat": 1.273,
+        "p_value": 0.2029839267095519,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "平量涨": {
+        "samples": 499,
+        "mean_pct": -0.258,
+        "win_rate_pct": 49.9,
+        "unconditional_pct": 0.06,
+        "excess_pct": -0.385,
+        "nw_se_pct": 0.139,
+        "t_stat": -2.761,
+        "p_value": 0.005764602129179841,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "平量平": {
+        "samples": 975,
+        "mean_pct": -0.177,
+        "win_rate_pct": 47.79,
+        "unconditional_pct": 0.06,
+        "excess_pct": -0.36,
+        "nw_se_pct": 0.126,
+        "t_stat": -2.853,
+        "p_value": 0.004337435673968937,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "平量跌": {
+        "samples": 525,
+        "mean_pct": 0.01,
+        "win_rate_pct": 53.33,
+        "unconditional_pct": 0.06,
+        "excess_pct": -0.061,
+        "nw_se_pct": 0.138,
+        "t_stat": -0.441,
+        "p_value": 0.6591536198101593,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量涨": {
+        "samples": 84,
+        "mean_pct": -0.056,
+        "win_rate_pct": 52.38,
+        "unconditional_pct": 0.06,
+        "excess_pct": -0.119,
+        "nw_se_pct": 0.373,
+        "t_stat": -0.319,
+        "p_value": 0.7496025269101929,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量平": {
+        "samples": 205,
+        "mean_pct": 0.493,
+        "win_rate_pct": 60.0,
+        "unconditional_pct": 0.06,
+        "excess_pct": 0.466,
+        "nw_se_pct": 0.206,
+        "t_stat": 2.265,
+        "p_value": 0.023482231900938566,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量跌": {
+        "samples": 105,
+        "mean_pct": 0.716,
+        "win_rate_pct": 66.67,
+        "unconditional_pct": 0.06,
+        "excess_pct": 0.681,
+        "nw_se_pct": 0.457,
+        "t_stat": 1.491,
+        "p_value": 0.13605662210233815,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "10d": {
+      "放量涨": {
+        "samples": 226,
+        "mean_pct": 1.309,
+        "win_rate_pct": 68.58,
+        "unconditional_pct": 0.124,
+        "excess_pct": 1.286,
+        "nw_se_pct": 0.376,
+        "t_stat": 3.423,
+        "p_value": 0.000619057463367656,
+        "bonferroni_significant": true,
+        "insufficient_samples": false
+      },
+      "放量平": {
+        "samples": 155,
+        "mean_pct": 0.832,
+        "win_rate_pct": 60.65,
+        "unconditional_pct": 0.124,
+        "excess_pct": 0.749,
+        "nw_se_pct": 0.359,
+        "t_stat": 2.088,
+        "p_value": 0.03678082270889482,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "放量跌": {
+        "samples": 88,
+        "mean_pct": 1.363,
+        "win_rate_pct": 65.91,
+        "unconditional_pct": 0.124,
+        "excess_pct": 1.278,
+        "nw_se_pct": 0.491,
+        "t_stat": 2.605,
+        "p_value": 0.009179104286758388,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "平量涨": {
+        "samples": 499,
+        "mean_pct": -0.405,
+        "win_rate_pct": 49.7,
+        "unconditional_pct": 0.124,
+        "excess_pct": -0.642,
+        "nw_se_pct": 0.21,
+        "t_stat": -3.05,
+        "p_value": 0.0022864038146960253,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "平量平": {
+        "samples": 972,
+        "mean_pct": -0.095,
+        "win_rate_pct": 50.72,
+        "unconditional_pct": 0.124,
+        "excess_pct": -0.333,
+        "nw_se_pct": 0.2,
+        "t_stat": -1.668,
+        "p_value": 0.0953069900214576,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "平量跌": {
+        "samples": 524,
+        "mean_pct": -0.073,
+        "win_rate_pct": 52.29,
+        "unconditional_pct": 0.124,
+        "excess_pct": -0.242,
+        "nw_se_pct": 0.186,
+        "t_stat": -1.299,
+        "p_value": 0.19387056290641203,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量涨": {
+        "samples": 84,
+        "mean_pct": 0.141,
+        "win_rate_pct": 63.1,
+        "unconditional_pct": 0.124,
+        "excess_pct": 0.017,
+        "nw_se_pct": 0.627,
+        "t_stat": 0.027,
+        "p_value": 0.9782163075058995,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量平": {
+        "samples": 205,
+        "mean_pct": 0.223,
+        "win_rate_pct": 54.63,
+        "unconditional_pct": 0.124,
+        "excess_pct": 0.107,
+        "nw_se_pct": 0.321,
+        "t_stat": 0.333,
+        "p_value": 0.7395022847794321,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "缩量跌": {
+        "samples": 104,
+        "mean_pct": 0.83,
+        "win_rate_pct": 58.65,
+        "unconditional_pct": 0.124,
+        "excess_pct": 0.733,
+        "nw_se_pct": 0.669,
+        "t_stat": 1.096,
+        "p_value": 0.2731997084165352,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "above_ma20": {
+      "1d": {
+        "samples": 1525,
+        "mean_pct": 0.022,
+        "win_rate_pct": 52.66,
+        "unconditional_pct": 0.011,
+        "excess_pct": 0.022,
+        "nw_se_pct": 0.048,
+        "t_stat": 0.455,
+        "p_value": 0.6488007065308492,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "3d": {
+        "samples": 1525,
+        "mean_pct": 0.034,
+        "win_rate_pct": 51.21,
+        "unconditional_pct": 0.034,
+        "excess_pct": 0.0,
+        "nw_se_pct": 0.115,
+        "t_stat": 0.0,
+        "p_value": 0.9997404752149712,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "5d": {
+        "samples": 1525,
+        "mean_pct": 0.025,
+        "win_rate_pct": 51.28,
+        "unconditional_pct": 0.06,
+        "excess_pct": -0.076,
+        "nw_se_pct": 0.168,
+        "t_stat": -0.451,
+        "p_value": 0.6520968122105917,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "10d": {
+        "samples": 1525,
+        "mean_pct": 0.09,
+        "win_rate_pct": 53.84,
+        "unconditional_pct": 0.124,
+        "excess_pct": -0.073,
+        "nw_se_pct": 0.3,
+        "t_stat": -0.244,
+        "p_value": 0.8074404425615007,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "below_ma20": {
+      "1d": {
+        "samples": 1341,
+        "mean_pct": -0.0,
+        "win_rate_pct": 53.24,
+        "unconditional_pct": 0.011,
+        "excess_pct": -0.022,
+        "nw_se_pct": 0.048,
+        "t_stat": -0.455,
+        "p_value": 0.6488007065308492,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "3d": {
+        "samples": 1339,
+        "mean_pct": 0.034,
+        "win_rate_pct": 53.32,
+        "unconditional_pct": 0.034,
+        "excess_pct": -0.0,
+        "nw_se_pct": 0.115,
+        "t_stat": -0.0,
+        "p_value": 0.9997404752149711,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "5d": {
+        "samples": 1337,
+        "mean_pct": 0.1,
+        "win_rate_pct": 55.35,
+        "unconditional_pct": 0.06,
+        "excess_pct": 0.076,
+        "nw_se_pct": 0.168,
+        "t_stat": 0.451,
+        "p_value": 0.6520968122105917,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "10d": {
+        "samples": 1332,
+        "mean_pct": 0.163,
+        "win_rate_pct": 54.58,
+        "unconditional_pct": 0.124,
+        "excess_pct": 0.073,
+        "nw_se_pct": 0.3,
+        "t_stat": 0.244,
+        "p_value": 0.8074404425615007,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "breakout_60d": {
+      "1d": {
+        "samples": 206,
+        "mean_pct": 0.155,
+        "win_rate_pct": 52.43,
+        "unconditional_pct": 0.011,
+        "excess_pct": 0.155,
+        "nw_se_pct": 0.107,
+        "t_stat": 1.448,
+        "p_value": 0.14759036215254584,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "3d": {
+        "samples": 206,
+        "mean_pct": 0.379,
+        "win_rate_pct": 51.46,
+        "unconditional_pct": 0.034,
+        "excess_pct": 0.371,
+        "nw_se_pct": 0.217,
+        "t_stat": 1.709,
+        "p_value": 0.08744168188513235,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "5d": {
+        "samples": 206,
+        "mean_pct": 0.319,
+        "win_rate_pct": 51.46,
+        "unconditional_pct": 0.06,
+        "excess_pct": 0.279,
+        "nw_se_pct": 0.316,
+        "t_stat": 0.883,
+        "p_value": 0.377357348450978,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "10d": {
+        "samples": 206,
+        "mean_pct": 0.362,
+        "win_rate_pct": 53.4,
+        "unconditional_pct": 0.124,
+        "excess_pct": 0.256,
+        "nw_se_pct": 0.528,
+        "t_stat": 0.485,
+        "p_value": 0.6279554780682336,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "pullback_unrecovered_10d": {
+      "1d": {
+        "samples": 2082,
+        "mean_pct": 0.013,
+        "win_rate_pct": 53.07,
+        "unconditional_pct": 0.011,
+        "excess_pct": 0.007,
+        "nw_se_pct": 0.057,
+        "t_stat": 0.125,
+        "p_value": 0.9003556580398383,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "3d": {
+        "samples": 2080,
+        "mean_pct": 0.062,
+        "win_rate_pct": 53.08,
+        "unconditional_pct": 0.034,
+        "excess_pct": 0.101,
+        "nw_se_pct": 0.141,
+        "t_stat": 0.713,
+        "p_value": 0.4759073604581756,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "5d": {
+        "samples": 2078,
+        "mean_pct": 0.14,
+        "win_rate_pct": 55.15,
+        "unconditional_pct": 0.06,
+        "excess_pct": 0.291,
+        "nw_se_pct": 0.24,
+        "t_stat": 1.215,
+        "p_value": 0.2245437880133636,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "10d": {
+        "samples": 2073,
+        "mean_pct": 0.284,
+        "win_rate_pct": 56.34,
+        "unconditional_pct": 0.124,
+        "excess_pct": 0.581,
+        "nw_se_pct": 0.49,
+        "t_stat": 1.187,
+        "p_value": 0.2351620063809483,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "composite_rule": {
+      "1d": {
+        "samples": 1,
+        "mean_pct": -0.263,
+        "win_rate_pct": 0.0,
+        "unconditional_pct": 0.011,
+        "excess_pct": -0.274,
+        "nw_se_pct": 0.024,
+        "t_stat": -11.491,
+        "p_value": 0.0,
+        "bonferroni_significant": true,
+        "insufficient_samples": true
+      },
+      "3d": {
+        "samples": 1,
+        "mean_pct": 1.374,
+        "win_rate_pct": 100.0,
+        "unconditional_pct": 0.034,
+        "excess_pct": 1.34,
+        "nw_se_pct": 0.063,
+        "t_stat": 21.18,
+        "p_value": 0.0,
+        "bonferroni_significant": true,
+        "insufficient_samples": true
+      },
+      "5d": {
+        "samples": 1,
+        "mean_pct": 1.839,
+        "win_rate_pct": 100.0,
+        "unconditional_pct": 0.06,
+        "excess_pct": 1.78,
+        "nw_se_pct": 0.102,
+        "t_stat": 17.402,
+        "p_value": 0.0,
+        "bonferroni_significant": true,
+        "insufficient_samples": true
+      },
+      "10d": {
+        "samples": 1,
+        "mean_pct": 0.9,
+        "win_rate_pct": 100.0,
+        "unconditional_pct": 0.124,
+        "excess_pct": 0.776,
+        "nw_se_pct": 0.197,
+        "t_stat": 3.936,
+        "p_value": 8.280541422445165e-05,
+        "bonferroni_significant": true,
+        "insufficient_samples": true
+      }
+    }
+  },
+  "periods": {
+    "2015-2019": {
+      "放量涨": {
+        "1d": {
+          "samples": 114,
+          "mean_pct": 0.209,
+          "win_rate_pct": 60.53,
+          "unconditional_pct": 0.005,
+          "excess_pct": 0.225,
+          "nw_se_pct": 0.147,
+          "t_stat": 1.529,
+          "p_value": 0.12622648558960914,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 114,
+          "mean_pct": 0.444,
+          "win_rate_pct": 57.02,
+          "unconditional_pct": 0.014,
+          "excess_pct": 0.475,
+          "nw_se_pct": 0.282,
+          "t_stat": 1.681,
+          "p_value": 0.09277131180517628,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 114,
+          "mean_pct": 0.677,
+          "win_rate_pct": 62.28,
+          "unconditional_pct": 0.028,
+          "excess_pct": 0.716,
+          "nw_se_pct": 0.332,
+          "t_stat": 2.155,
+          "p_value": 0.031198980924765696,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 114,
+          "mean_pct": 1.49,
+          "win_rate_pct": 70.18,
+          "unconditional_pct": 0.069,
+          "excess_pct": 1.568,
+          "nw_se_pct": 0.649,
+          "t_stat": 2.415,
+          "p_value": 0.015749646258456873,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "放量平": {
+        "1d": {
+          "samples": 79,
+          "mean_pct": 0.123,
+          "win_rate_pct": 56.96,
+          "unconditional_pct": 0.005,
+          "excess_pct": 0.127,
+          "nw_se_pct": 0.123,
+          "t_stat": 1.025,
+          "p_value": 0.3054144301993059,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 79,
+          "mean_pct": 0.571,
+          "win_rate_pct": 54.43,
+          "unconditional_pct": 0.014,
+          "excess_pct": 0.596,
+          "nw_se_pct": 0.275,
+          "t_stat": 2.167,
+          "p_value": 0.030262314399128964,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 79,
+          "mean_pct": 0.382,
+          "win_rate_pct": 51.9,
+          "unconditional_pct": 0.028,
+          "excess_pct": 0.379,
+          "nw_se_pct": 0.402,
+          "t_stat": 0.942,
+          "p_value": 0.34633479149987856,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 79,
+          "mean_pct": 0.826,
+          "win_rate_pct": 56.96,
+          "unconditional_pct": 0.069,
+          "excess_pct": 0.81,
+          "nw_se_pct": 0.632,
+          "t_stat": 1.282,
+          "p_value": 0.19984467848721632,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "放量跌": {
+        "1d": {
+          "samples": 37,
+          "mean_pct": 0.554,
+          "win_rate_pct": 75.68,
+          "unconditional_pct": 0.005,
+          "excess_pct": 0.566,
+          "nw_se_pct": 0.164,
+          "t_stat": 3.445,
+          "p_value": 0.0005704746417106721,
+          "bonferroni_significant": true,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 37,
+          "mean_pct": 0.889,
+          "win_rate_pct": 62.16,
+          "unconditional_pct": 0.014,
+          "excess_pct": 0.903,
+          "nw_se_pct": 0.391,
+          "t_stat": 2.307,
+          "p_value": 0.02102910858525653,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 37,
+          "mean_pct": 0.842,
+          "win_rate_pct": 67.57,
+          "unconditional_pct": 0.028,
+          "excess_pct": 0.839,
+          "nw_se_pct": 0.721,
+          "t_stat": 1.164,
+          "p_value": 0.24455739962156753,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 37,
+          "mean_pct": 2.383,
+          "win_rate_pct": 75.68,
+          "unconditional_pct": 0.069,
+          "excess_pct": 2.387,
+          "nw_se_pct": 0.809,
+          "t_stat": 2.952,
+          "p_value": 0.0031572730585529563,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量涨": {
+        "1d": {
+          "samples": 189,
+          "mean_pct": -0.186,
+          "win_rate_pct": 51.32,
+          "unconditional_pct": 0.005,
+          "excess_pct": -0.226,
+          "nw_se_pct": 0.129,
+          "t_stat": -1.75,
+          "p_value": 0.08017620602765507,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 189,
+          "mean_pct": -0.342,
+          "win_rate_pct": 54.5,
+          "unconditional_pct": 0.014,
+          "excess_pct": -0.421,
+          "nw_se_pct": 0.224,
+          "t_stat": -1.882,
+          "p_value": 0.05978986538770492,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 189,
+          "mean_pct": -0.539,
+          "win_rate_pct": 50.79,
+          "unconditional_pct": 0.028,
+          "excess_pct": -0.671,
+          "nw_se_pct": 0.315,
+          "t_stat": -2.131,
+          "p_value": 0.03307296977317109,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 189,
+          "mean_pct": -0.76,
+          "win_rate_pct": 49.21,
+          "unconditional_pct": 0.069,
+          "excess_pct": -0.981,
+          "nw_se_pct": 0.447,
+          "t_stat": -2.194,
+          "p_value": 0.028244431080090227,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量平": {
+        "1d": {
+          "samples": 363,
+          "mean_pct": -0.043,
+          "win_rate_pct": 48.76,
+          "unconditional_pct": 0.005,
+          "excess_pct": -0.068,
+          "nw_se_pct": 0.08,
+          "t_stat": -0.853,
+          "p_value": 0.39339846356310537,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 363,
+          "mean_pct": -0.145,
+          "win_rate_pct": 46.83,
+          "unconditional_pct": 0.014,
+          "excess_pct": -0.225,
+          "nw_se_pct": 0.16,
+          "t_stat": -1.411,
+          "p_value": 0.15820749021831693,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 363,
+          "mean_pct": -0.141,
+          "win_rate_pct": 51.79,
+          "unconditional_pct": 0.028,
+          "excess_pct": -0.241,
+          "nw_se_pct": 0.229,
+          "t_stat": -1.052,
+          "p_value": 0.29289596558643893,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 363,
+          "mean_pct": -0.13,
+          "win_rate_pct": 57.58,
+          "unconditional_pct": 0.069,
+          "excess_pct": -0.282,
+          "nw_se_pct": 0.342,
+          "t_stat": -0.826,
+          "p_value": 0.40892436197792936,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量跌": {
+        "1d": {
+          "samples": 213,
+          "mean_pct": -0.122,
+          "win_rate_pct": 54.46,
+          "unconditional_pct": 0.005,
+          "excess_pct": -0.153,
+          "nw_se_pct": 0.119,
+          "t_stat": -1.289,
+          "p_value": 0.1974707114495755,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 213,
+          "mean_pct": -0.229,
+          "win_rate_pct": 50.7,
+          "unconditional_pct": 0.014,
+          "excess_pct": -0.294,
+          "nw_se_pct": 0.195,
+          "t_stat": -1.512,
+          "p_value": 0.13043237559938992,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 213,
+          "mean_pct": -0.261,
+          "win_rate_pct": 52.11,
+          "unconditional_pct": 0.028,
+          "excess_pct": -0.35,
+          "nw_se_pct": 0.26,
+          "t_stat": -1.348,
+          "p_value": 0.17760720980954192,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 213,
+          "mean_pct": -0.57,
+          "win_rate_pct": 48.83,
+          "unconditional_pct": 0.069,
+          "excess_pct": -0.774,
+          "nw_se_pct": 0.35,
+          "t_stat": -2.21,
+          "p_value": 0.027124126006212723,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量涨": {
+        "1d": {
+          "samples": 49,
+          "mean_pct": 0.012,
+          "win_rate_pct": 48.98,
+          "unconditional_pct": 0.005,
+          "excess_pct": 0.008,
+          "nw_se_pct": 0.32,
+          "t_stat": 0.025,
+          "p_value": 0.9802514632151594,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 49,
+          "mean_pct": -0.514,
+          "win_rate_pct": 57.14,
+          "unconditional_pct": 0.014,
+          "excess_pct": -0.55,
+          "nw_se_pct": 0.537,
+          "t_stat": -1.024,
+          "p_value": 0.30580379729434504,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 49,
+          "mean_pct": -0.297,
+          "win_rate_pct": 48.98,
+          "unconditional_pct": 0.028,
+          "excess_pct": -0.338,
+          "nw_se_pct": 0.586,
+          "t_stat": -0.578,
+          "p_value": 0.5635580411031078,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 49,
+          "mean_pct": -0.381,
+          "win_rate_pct": 57.14,
+          "unconditional_pct": 0.069,
+          "excess_pct": -0.469,
+          "nw_se_pct": 1.004,
+          "t_stat": -0.467,
+          "p_value": 0.6406012307557696,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量平": {
+        "1d": {
+          "samples": 110,
+          "mean_pct": 0.133,
+          "win_rate_pct": 53.64,
+          "unconditional_pct": 0.005,
+          "excess_pct": 0.141,
+          "nw_se_pct": 0.129,
+          "t_stat": 1.092,
+          "p_value": 0.27486799763569936,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 110,
+          "mean_pct": 0.376,
+          "win_rate_pct": 59.09,
+          "unconditional_pct": 0.014,
+          "excess_pct": 0.399,
+          "nw_se_pct": 0.224,
+          "t_stat": 1.783,
+          "p_value": 0.07463410521062253,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 110,
+          "mean_pct": 0.536,
+          "win_rate_pct": 60.91,
+          "unconditional_pct": 0.028,
+          "excess_pct": 0.558,
+          "nw_se_pct": 0.298,
+          "t_stat": 1.874,
+          "p_value": 0.060927547422141126,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 110,
+          "mean_pct": 0.24,
+          "win_rate_pct": 57.27,
+          "unconditional_pct": 0.069,
+          "excess_pct": 0.189,
+          "nw_se_pct": 0.5,
+          "t_stat": 0.378,
+          "p_value": 0.705671497257848,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量跌": {
+        "1d": {
+          "samples": 65,
+          "mean_pct": 0.204,
+          "win_rate_pct": 67.69,
+          "unconditional_pct": 0.005,
+          "excess_pct": 0.211,
+          "nw_se_pct": 0.327,
+          "t_stat": 0.645,
+          "p_value": 0.5186279003518197,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 65,
+          "mean_pct": 0.582,
+          "win_rate_pct": 56.92,
+          "unconditional_pct": 0.014,
+          "excess_pct": 0.6,
+          "nw_se_pct": 0.516,
+          "t_stat": 1.162,
+          "p_value": 0.2451789645674236,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 65,
+          "mean_pct": 0.922,
+          "win_rate_pct": 64.62,
+          "unconditional_pct": 0.028,
+          "excess_pct": 0.944,
+          "nw_se_pct": 0.683,
+          "t_stat": 1.382,
+          "p_value": 0.16695977390606143,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 65,
+          "mean_pct": 0.997,
+          "win_rate_pct": 60.0,
+          "unconditional_pct": 0.069,
+          "excess_pct": 0.981,
+          "nw_se_pct": 1.006,
+          "t_stat": 0.975,
+          "p_value": 0.32975260202021184,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "above_ma20": {
+        "1d": {
+          "samples": 655,
+          "mean_pct": 0.051,
+          "win_rate_pct": 55.88,
+          "unconditional_pct": 0.005,
+          "excess_pct": 0.099,
+          "nw_se_pct": 0.088,
+          "t_stat": 1.133,
+          "p_value": 0.25725273071078225,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 655,
+          "mean_pct": 0.087,
+          "win_rate_pct": 52.37,
+          "unconditional_pct": 0.014,
+          "excess_pct": 0.158,
+          "nw_se_pct": 0.214,
+          "t_stat": 0.735,
+          "p_value": 0.46208775007378655,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 655,
+          "mean_pct": 0.117,
+          "win_rate_pct": 55.42,
+          "unconditional_pct": 0.028,
+          "excess_pct": 0.193,
+          "nw_se_pct": 0.311,
+          "t_stat": 0.619,
+          "p_value": 0.5358077560865857,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 655,
+          "mean_pct": 0.205,
+          "win_rate_pct": 57.71,
+          "unconditional_pct": 0.069,
+          "excess_pct": 0.296,
+          "nw_se_pct": 0.554,
+          "t_stat": 0.534,
+          "p_value": 0.5931925027001065,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "below_ma20": {
+        "1d": {
+          "samples": 564,
+          "mean_pct": -0.049,
+          "win_rate_pct": 51.95,
+          "unconditional_pct": 0.005,
+          "excess_pct": -0.099,
+          "nw_se_pct": 0.088,
+          "t_stat": -1.133,
+          "p_value": 0.25725273071078225,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 564,
+          "mean_pct": -0.071,
+          "win_rate_pct": 53.01,
+          "unconditional_pct": 0.014,
+          "excess_pct": -0.158,
+          "nw_se_pct": 0.214,
+          "t_stat": -0.735,
+          "p_value": 0.46208775007378655,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 564,
+          "mean_pct": -0.076,
+          "win_rate_pct": 53.55,
+          "unconditional_pct": 0.028,
+          "excess_pct": -0.193,
+          "nw_se_pct": 0.311,
+          "t_stat": -0.619,
+          "p_value": 0.5358077560865857,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 564,
+          "mean_pct": -0.09,
+          "win_rate_pct": 55.14,
+          "unconditional_pct": 0.069,
+          "excess_pct": -0.296,
+          "nw_se_pct": 0.554,
+          "t_stat": -0.534,
+          "p_value": 0.5931925027001065,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "breakout_60d": {
+        "1d": {
+          "samples": 90,
+          "mean_pct": 0.149,
+          "win_rate_pct": 56.67,
+          "unconditional_pct": 0.005,
+          "excess_pct": 0.156,
+          "nw_se_pct": 0.157,
+          "t_stat": 0.997,
+          "p_value": 0.31858008064796706,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 90,
+          "mean_pct": 0.452,
+          "win_rate_pct": 48.89,
+          "unconditional_pct": 0.014,
+          "excess_pct": 0.473,
+          "nw_se_pct": 0.276,
+          "t_stat": 1.715,
+          "p_value": 0.08642213430335377,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 90,
+          "mean_pct": 0.251,
+          "win_rate_pct": 48.89,
+          "unconditional_pct": 0.028,
+          "excess_pct": 0.241,
+          "nw_se_pct": 0.447,
+          "t_stat": 0.539,
+          "p_value": 0.5898984396952175,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 90,
+          "mean_pct": 0.134,
+          "win_rate_pct": 53.33,
+          "unconditional_pct": 0.069,
+          "excess_pct": 0.071,
+          "nw_se_pct": 0.919,
+          "t_stat": 0.077,
+          "p_value": 0.9388203210278842,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "pullback_unrecovered_10d": {
+        "1d": {
+          "samples": 855,
+          "mean_pct": 0.001,
+          "win_rate_pct": 53.33,
+          "unconditional_pct": 0.005,
+          "excess_pct": -0.012,
+          "nw_se_pct": 0.099,
+          "t_stat": -0.12,
+          "p_value": 0.9046776849730187,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 855,
+          "mean_pct": 0.044,
+          "win_rate_pct": 54.39,
+          "unconditional_pct": 0.014,
+          "excess_pct": 0.101,
+          "nw_se_pct": 0.251,
+          "t_stat": 0.401,
+          "p_value": 0.6881018414444098,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 855,
+          "mean_pct": 0.131,
+          "win_rate_pct": 57.31,
+          "unconditional_pct": 0.028,
+          "excess_pct": 0.347,
+          "nw_se_pct": 0.436,
+          "t_stat": 0.795,
+          "p_value": 0.4266043753046165,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 855,
+          "mean_pct": 0.26,
+          "win_rate_pct": 58.6,
+          "unconditional_pct": 0.069,
+          "excess_pct": 0.641,
+          "nw_se_pct": 0.92,
+          "t_stat": 0.697,
+          "p_value": 0.4856457163718948,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "composite_rule": {
+        "1d": {
+          "samples": 0,
+          "mean_pct": null,
+          "win_rate_pct": null,
+          "unconditional_pct": 0.005,
+          "excess_pct": null,
+          "nw_se_pct": null,
+          "t_stat": null,
+          "p_value": null,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "3d": {
+          "samples": 0,
+          "mean_pct": null,
+          "win_rate_pct": null,
+          "unconditional_pct": 0.014,
+          "excess_pct": null,
+          "nw_se_pct": null,
+          "t_stat": null,
+          "p_value": null,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "5d": {
+          "samples": 0,
+          "mean_pct": null,
+          "win_rate_pct": null,
+          "unconditional_pct": 0.028,
+          "excess_pct": null,
+          "nw_se_pct": null,
+          "t_stat": null,
+          "p_value": null,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "10d": {
+          "samples": 0,
+          "mean_pct": null,
+          "win_rate_pct": null,
+          "unconditional_pct": 0.069,
+          "excess_pct": null,
+          "nw_se_pct": null,
+          "t_stat": null,
+          "p_value": null,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        }
+      }
+    },
+    "2020-2023": {
+      "放量涨": {
+        "1d": {
+          "samples": 61,
+          "mean_pct": 0.288,
+          "win_rate_pct": 57.38,
+          "unconditional_pct": 0.001,
+          "excess_pct": 0.306,
+          "nw_se_pct": 0.147,
+          "t_stat": 2.078,
+          "p_value": 0.037684958565431526,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 61,
+          "mean_pct": 0.73,
+          "win_rate_pct": 63.93,
+          "unconditional_pct": 0.004,
+          "excess_pct": 0.775,
+          "nw_se_pct": 0.44,
+          "t_stat": 1.762,
+          "p_value": 0.07800560605914975,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 61,
+          "mean_pct": 0.866,
+          "win_rate_pct": 68.85,
+          "unconditional_pct": 0.002,
+          "excess_pct": 0.922,
+          "nw_se_pct": 0.522,
+          "t_stat": 1.767,
+          "p_value": 0.07726737008535411,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 61,
+          "mean_pct": 0.994,
+          "win_rate_pct": 65.57,
+          "unconditional_pct": -0.014,
+          "excess_pct": 1.076,
+          "nw_se_pct": 0.485,
+          "t_stat": 2.216,
+          "p_value": 0.026714478383587315,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "放量平": {
+        "1d": {
+          "samples": 38,
+          "mean_pct": 0.184,
+          "win_rate_pct": 47.37,
+          "unconditional_pct": 0.001,
+          "excess_pct": 0.19,
+          "nw_se_pct": 0.138,
+          "t_stat": 1.375,
+          "p_value": 0.16906167104674386,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 38,
+          "mean_pct": 0.402,
+          "win_rate_pct": 65.79,
+          "unconditional_pct": 0.004,
+          "excess_pct": 0.415,
+          "nw_se_pct": 0.192,
+          "t_stat": 2.159,
+          "p_value": 0.030842020696971173,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 38,
+          "mean_pct": 0.337,
+          "win_rate_pct": 60.53,
+          "unconditional_pct": 0.002,
+          "excess_pct": 0.349,
+          "nw_se_pct": 0.319,
+          "t_stat": 1.094,
+          "p_value": 0.2740267021217564,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 38,
+          "mean_pct": 0.888,
+          "win_rate_pct": 63.16,
+          "unconditional_pct": -0.014,
+          "excess_pct": 0.939,
+          "nw_se_pct": 0.53,
+          "t_stat": 1.771,
+          "p_value": 0.07659308342549287,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "放量跌": {
+        "1d": {
+          "samples": 30,
+          "mean_pct": -0.466,
+          "win_rate_pct": 43.33,
+          "unconditional_pct": 0.001,
+          "excess_pct": -0.482,
+          "nw_se_pct": 0.367,
+          "t_stat": -1.314,
+          "p_value": 0.18891306003319897,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 30,
+          "mean_pct": -0.384,
+          "win_rate_pct": 50.0,
+          "unconditional_pct": 0.004,
+          "excess_pct": -0.4,
+          "nw_se_pct": 0.451,
+          "t_stat": -0.888,
+          "p_value": 0.3747479878219486,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 30,
+          "mean_pct": 0.147,
+          "win_rate_pct": 63.33,
+          "unconditional_pct": 0.002,
+          "excess_pct": 0.15,
+          "nw_se_pct": 0.506,
+          "t_stat": 0.296,
+          "p_value": 0.7674223441698631,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 30,
+          "mean_pct": 0.495,
+          "win_rate_pct": 56.67,
+          "unconditional_pct": -0.014,
+          "excess_pct": 0.525,
+          "nw_se_pct": 0.732,
+          "t_stat": 0.717,
+          "p_value": 0.4732809662544526,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量涨": {
+        "1d": {
+          "samples": 188,
+          "mean_pct": -0.02,
+          "win_rate_pct": 46.28,
+          "unconditional_pct": 0.001,
+          "excess_pct": -0.026,
+          "nw_se_pct": 0.073,
+          "t_stat": -0.357,
+          "p_value": 0.7210103952747493,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 188,
+          "mean_pct": -0.083,
+          "win_rate_pct": 48.94,
+          "unconditional_pct": 0.004,
+          "excess_pct": -0.109,
+          "nw_se_pct": 0.123,
+          "t_stat": -0.884,
+          "p_value": 0.37668556093958616,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 188,
+          "mean_pct": -0.264,
+          "win_rate_pct": 43.62,
+          "unconditional_pct": 0.002,
+          "excess_pct": -0.331,
+          "nw_se_pct": 0.153,
+          "t_stat": -2.162,
+          "p_value": 0.030637026010488455,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 188,
+          "mean_pct": -0.517,
+          "win_rate_pct": 46.81,
+          "unconditional_pct": -0.014,
+          "excess_pct": -0.623,
+          "nw_se_pct": 0.291,
+          "t_stat": -2.139,
+          "p_value": 0.032404553652063406,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量平": {
+        "1d": {
+          "samples": 350,
+          "mean_pct": -0.068,
+          "win_rate_pct": 50.29,
+          "unconditional_pct": 0.001,
+          "excess_pct": -0.108,
+          "nw_se_pct": 0.067,
+          "t_stat": -1.614,
+          "p_value": 0.10656308767828826,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 350,
+          "mean_pct": -0.207,
+          "win_rate_pct": 44.86,
+          "unconditional_pct": 0.004,
+          "excess_pct": -0.33,
+          "nw_se_pct": 0.128,
+          "t_stat": -2.578,
+          "p_value": 0.00992579810288774,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 350,
+          "mean_pct": -0.298,
+          "win_rate_pct": 44.0,
+          "unconditional_pct": 0.002,
+          "excess_pct": -0.47,
+          "nw_se_pct": 0.174,
+          "t_stat": -2.698,
+          "p_value": 0.0069845447239622604,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 350,
+          "mean_pct": -0.292,
+          "win_rate_pct": 45.71,
+          "unconditional_pct": -0.014,
+          "excess_pct": -0.434,
+          "nw_se_pct": 0.235,
+          "t_stat": -1.846,
+          "p_value": 0.06492569074030341,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量跌": {
+        "1d": {
+          "samples": 198,
+          "mean_pct": 0.059,
+          "win_rate_pct": 54.55,
+          "unconditional_pct": 0.001,
+          "excess_pct": 0.073,
+          "nw_se_pct": 0.082,
+          "t_stat": 0.891,
+          "p_value": 0.37309335631819796,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 198,
+          "mean_pct": 0.054,
+          "win_rate_pct": 53.54,
+          "unconditional_pct": 0.004,
+          "excess_pct": 0.063,
+          "nw_se_pct": 0.152,
+          "t_stat": 0.415,
+          "p_value": 0.6783788605816524,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 198,
+          "mean_pct": 0.178,
+          "win_rate_pct": 55.56,
+          "unconditional_pct": 0.002,
+          "excess_pct": 0.221,
+          "nw_se_pct": 0.181,
+          "t_stat": 1.226,
+          "p_value": 0.2203374031933517,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 198,
+          "mean_pct": 0.13,
+          "win_rate_pct": 55.05,
+          "unconditional_pct": -0.014,
+          "excess_pct": 0.182,
+          "nw_se_pct": 0.218,
+          "t_stat": 0.833,
+          "p_value": 0.4049124981940526,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量涨": {
+        "1d": {
+          "samples": 25,
+          "mean_pct": 0.016,
+          "win_rate_pct": 44.0,
+          "unconditional_pct": 0.001,
+          "excess_pct": 0.015,
+          "nw_se_pct": 0.256,
+          "t_stat": 0.059,
+          "p_value": 0.9525585229634155,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "3d": {
+          "samples": 25,
+          "mean_pct": 0.32,
+          "win_rate_pct": 52.0,
+          "unconditional_pct": 0.004,
+          "excess_pct": 0.324,
+          "nw_se_pct": 0.302,
+          "t_stat": 1.071,
+          "p_value": 0.2841988219395506,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "5d": {
+          "samples": 25,
+          "mean_pct": 0.397,
+          "win_rate_pct": 60.0,
+          "unconditional_pct": 0.002,
+          "excess_pct": 0.405,
+          "nw_se_pct": 0.413,
+          "t_stat": 0.98,
+          "p_value": 0.32693742587900765,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "10d": {
+          "samples": 25,
+          "mean_pct": 0.818,
+          "win_rate_pct": 72.0,
+          "unconditional_pct": -0.014,
+          "excess_pct": 0.855,
+          "nw_se_pct": 0.538,
+          "t_stat": 1.589,
+          "p_value": 0.11213107126464394,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        }
+      },
+      "缩量平": {
+        "1d": {
+          "samples": 55,
+          "mean_pct": 0.025,
+          "win_rate_pct": 49.09,
+          "unconditional_pct": 0.001,
+          "excess_pct": 0.025,
+          "nw_se_pct": 0.127,
+          "t_stat": 0.2,
+          "p_value": 0.8414817806506427,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 55,
+          "mean_pct": 0.388,
+          "win_rate_pct": 54.55,
+          "unconditional_pct": 0.004,
+          "excess_pct": 0.407,
+          "nw_se_pct": 0.285,
+          "t_stat": 1.426,
+          "p_value": 0.15392518996565174,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 55,
+          "mean_pct": 0.578,
+          "win_rate_pct": 61.82,
+          "unconditional_pct": 0.002,
+          "excess_pct": 0.61,
+          "nw_se_pct": 0.424,
+          "t_stat": 1.441,
+          "p_value": 0.14961876571645216,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 55,
+          "mean_pct": 0.337,
+          "win_rate_pct": 52.73,
+          "unconditional_pct": -0.014,
+          "excess_pct": 0.373,
+          "nw_se_pct": 0.564,
+          "t_stat": 0.661,
+          "p_value": 0.5086018729202084,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量跌": {
+        "1d": {
+          "samples": 25,
+          "mean_pct": 0.178,
+          "win_rate_pct": 56.0,
+          "unconditional_pct": 0.001,
+          "excess_pct": 0.182,
+          "nw_se_pct": 0.229,
+          "t_stat": 0.795,
+          "p_value": 0.42672404064126757,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "3d": {
+          "samples": 25,
+          "mean_pct": 0.147,
+          "win_rate_pct": 64.0,
+          "unconditional_pct": 0.004,
+          "excess_pct": 0.147,
+          "nw_se_pct": 0.406,
+          "t_stat": 0.361,
+          "p_value": 0.7178332561442518,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "5d": {
+          "samples": 25,
+          "mean_pct": 0.369,
+          "win_rate_pct": 68.0,
+          "unconditional_pct": 0.002,
+          "excess_pct": 0.376,
+          "nw_se_pct": 0.496,
+          "t_stat": 0.758,
+          "p_value": 0.4483442210116865,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "10d": {
+          "samples": 25,
+          "mean_pct": 0.458,
+          "win_rate_pct": 60.0,
+          "unconditional_pct": -0.014,
+          "excess_pct": 0.484,
+          "nw_se_pct": 0.645,
+          "t_stat": 0.751,
+          "p_value": 0.4529037706995447,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        }
+      },
+      "above_ma20": {
+        "1d": {
+          "samples": 486,
+          "mean_pct": -0.046,
+          "win_rate_pct": 46.5,
+          "unconditional_pct": 0.001,
+          "excess_pct": -0.094,
+          "nw_se_pct": 0.068,
+          "t_stat": -1.385,
+          "p_value": 0.16614177242909844,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 486,
+          "mean_pct": -0.122,
+          "win_rate_pct": 46.3,
+          "unconditional_pct": 0.004,
+          "excess_pct": -0.254,
+          "nw_se_pct": 0.161,
+          "t_stat": -1.576,
+          "p_value": 0.11508611134641311,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 486,
+          "mean_pct": -0.244,
+          "win_rate_pct": 42.59,
+          "unconditional_pct": 0.002,
+          "excess_pct": -0.494,
+          "nw_se_pct": 0.244,
+          "t_stat": -2.024,
+          "p_value": 0.04301005396458146,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 486,
+          "mean_pct": -0.274,
+          "win_rate_pct": 46.3,
+          "unconditional_pct": -0.014,
+          "excess_pct": -0.521,
+          "nw_se_pct": 0.402,
+          "t_stat": -1.295,
+          "p_value": 0.19519679295828718,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "below_ma20": {
+        "1d": {
+          "samples": 484,
+          "mean_pct": 0.048,
+          "win_rate_pct": 54.34,
+          "unconditional_pct": 0.001,
+          "excess_pct": 0.094,
+          "nw_se_pct": 0.068,
+          "t_stat": 1.385,
+          "p_value": 0.16614177242909844,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 484,
+          "mean_pct": 0.131,
+          "win_rate_pct": 55.37,
+          "unconditional_pct": 0.004,
+          "excess_pct": 0.254,
+          "nw_se_pct": 0.161,
+          "t_stat": 1.576,
+          "p_value": 0.11508611134641311,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 484,
+          "mean_pct": 0.25,
+          "win_rate_pct": 59.71,
+          "unconditional_pct": 0.002,
+          "excess_pct": 0.494,
+          "nw_se_pct": 0.244,
+          "t_stat": 2.024,
+          "p_value": 0.04301005396458146,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 484,
+          "mean_pct": 0.247,
+          "win_rate_pct": 56.82,
+          "unconditional_pct": -0.014,
+          "excess_pct": 0.521,
+          "nw_se_pct": 0.402,
+          "t_stat": 1.295,
+          "p_value": 0.19519679295828718,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "breakout_60d": {
+        "1d": {
+          "samples": 58,
+          "mean_pct": 0.162,
+          "win_rate_pct": 48.28,
+          "unconditional_pct": 0.001,
+          "excess_pct": 0.171,
+          "nw_se_pct": 0.171,
+          "t_stat": 1.003,
+          "p_value": 0.31575026876728485,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 58,
+          "mean_pct": 0.334,
+          "win_rate_pct": 51.72,
+          "unconditional_pct": 0.004,
+          "excess_pct": 0.351,
+          "nw_se_pct": 0.536,
+          "t_stat": 0.655,
+          "p_value": 0.5122474227927925,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 58,
+          "mean_pct": 0.313,
+          "win_rate_pct": 43.1,
+          "unconditional_pct": 0.002,
+          "excess_pct": 0.33,
+          "nw_se_pct": 0.831,
+          "t_stat": 0.397,
+          "p_value": 0.6910298419744966,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 58,
+          "mean_pct": 0.291,
+          "win_rate_pct": 39.66,
+          "unconditional_pct": -0.014,
+          "excess_pct": 0.325,
+          "nw_se_pct": 1.098,
+          "t_stat": 0.296,
+          "p_value": 0.7674729079791622,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "pullback_unrecovered_10d": {
+        "1d": {
+          "samples": 740,
+          "mean_pct": 0.02,
+          "win_rate_pct": 51.49,
+          "unconditional_pct": 0.001,
+          "excess_pct": 0.078,
+          "nw_se_pct": 0.086,
+          "t_stat": 0.906,
+          "p_value": 0.36475839771185425,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 740,
+          "mean_pct": 0.058,
+          "win_rate_pct": 52.16,
+          "unconditional_pct": 0.004,
+          "excess_pct": 0.226,
+          "nw_se_pct": 0.236,
+          "t_stat": 0.957,
+          "p_value": 0.3387887591836447,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 740,
+          "mean_pct": 0.081,
+          "win_rate_pct": 53.92,
+          "unconditional_pct": 0.002,
+          "excess_pct": 0.334,
+          "nw_se_pct": 0.38,
+          "t_stat": 0.878,
+          "p_value": 0.380075518282572,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 740,
+          "mean_pct": 0.097,
+          "win_rate_pct": 55.41,
+          "unconditional_pct": -0.014,
+          "excess_pct": 0.47,
+          "nw_se_pct": 0.672,
+          "t_stat": 0.7,
+          "p_value": 0.4841709091290678,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "composite_rule": {
+        "1d": {
+          "samples": 1,
+          "mean_pct": -0.263,
+          "win_rate_pct": 0.0,
+          "unconditional_pct": 0.001,
+          "excess_pct": -0.264,
+          "nw_se_pct": 0.034,
+          "t_stat": -7.877,
+          "p_value": 3.3306690738754696e-15,
+          "bonferroni_significant": true,
+          "insufficient_samples": true
+        },
+        "3d": {
+          "samples": 1,
+          "mean_pct": 1.374,
+          "win_rate_pct": 100.0,
+          "unconditional_pct": 0.004,
+          "excess_pct": 1.371,
+          "nw_se_pct": 0.089,
+          "t_stat": 15.455,
+          "p_value": 0.0,
+          "bonferroni_significant": true,
+          "insufficient_samples": true
+        },
+        "5d": {
+          "samples": 1,
+          "mean_pct": 1.839,
+          "win_rate_pct": 100.0,
+          "unconditional_pct": 0.002,
+          "excess_pct": 1.839,
+          "nw_se_pct": 0.138,
+          "t_stat": 13.28,
+          "p_value": 0.0,
+          "bonferroni_significant": true,
+          "insufficient_samples": true
+        },
+        "10d": {
+          "samples": 1,
+          "mean_pct": 0.9,
+          "win_rate_pct": 100.0,
+          "unconditional_pct": -0.014,
+          "excess_pct": 0.916,
+          "nw_se_pct": 0.25,
+          "t_stat": 3.669,
+          "p_value": 0.00024338574790494505,
+          "bonferroni_significant": true,
+          "insufficient_samples": true
+        }
+      }
+    },
+    "2024-now": {
+      "放量涨": {
+        "1d": {
+          "samples": 51,
+          "mean_pct": 0.367,
+          "win_rate_pct": 60.78,
+          "unconditional_pct": 0.038,
+          "excess_pct": 0.356,
+          "nw_se_pct": 0.296,
+          "t_stat": 1.202,
+          "p_value": 0.22943567045724977,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 51,
+          "mean_pct": 0.957,
+          "win_rate_pct": 64.71,
+          "unconditional_pct": 0.115,
+          "excess_pct": 0.911,
+          "nw_se_pct": 0.758,
+          "t_stat": 1.202,
+          "p_value": 0.22936616290940348,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 51,
+          "mean_pct": 1.105,
+          "win_rate_pct": 60.78,
+          "unconditional_pct": 0.201,
+          "excess_pct": 0.977,
+          "nw_se_pct": 0.821,
+          "t_stat": 1.191,
+          "p_value": 0.2335904941022029,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 51,
+          "mean_pct": 1.28,
+          "win_rate_pct": 68.63,
+          "unconditional_pct": 0.427,
+          "excess_pct": 0.923,
+          "nw_se_pct": 0.592,
+          "t_stat": 1.559,
+          "p_value": 0.1189701345467088,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "放量平": {
+        "1d": {
+          "samples": 38,
+          "mean_pct": 0.021,
+          "win_rate_pct": 52.63,
+          "unconditional_pct": 0.038,
+          "excess_pct": -0.018,
+          "nw_se_pct": 0.155,
+          "t_stat": -0.115,
+          "p_value": 0.9083601861606468,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 38,
+          "mean_pct": 0.179,
+          "win_rate_pct": 57.89,
+          "unconditional_pct": 0.115,
+          "excess_pct": 0.067,
+          "nw_se_pct": 0.275,
+          "t_stat": 0.245,
+          "p_value": 0.8061253832398294,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 38,
+          "mean_pct": 0.548,
+          "win_rate_pct": 68.42,
+          "unconditional_pct": 0.201,
+          "excess_pct": 0.367,
+          "nw_se_pct": 0.33,
+          "t_stat": 1.112,
+          "p_value": 0.26612075038935057,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 38,
+          "mean_pct": 0.789,
+          "win_rate_pct": 65.79,
+          "unconditional_pct": 0.427,
+          "excess_pct": 0.384,
+          "nw_se_pct": 0.46,
+          "t_stat": 0.835,
+          "p_value": 0.4037192203428084,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "放量跌": {
+        "1d": {
+          "samples": 21,
+          "mean_pct": 0.546,
+          "win_rate_pct": 61.9,
+          "unconditional_pct": 0.038,
+          "excess_pct": 0.524,
+          "nw_se_pct": 0.238,
+          "t_stat": 2.206,
+          "p_value": 0.027397352194516778,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "3d": {
+          "samples": 21,
+          "mean_pct": 0.862,
+          "win_rate_pct": 61.9,
+          "unconditional_pct": 0.115,
+          "excess_pct": 0.771,
+          "nw_se_pct": 0.415,
+          "t_stat": 1.859,
+          "p_value": 0.06301822258234413,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "5d": {
+          "samples": 21,
+          "mean_pct": 0.514,
+          "win_rate_pct": 57.14,
+          "unconditional_pct": 0.201,
+          "excess_pct": 0.323,
+          "nw_se_pct": 0.611,
+          "t_stat": 0.528,
+          "p_value": 0.5976954878818538,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "10d": {
+          "samples": 21,
+          "mean_pct": 0.807,
+          "win_rate_pct": 61.9,
+          "unconditional_pct": 0.427,
+          "excess_pct": 0.392,
+          "nw_se_pct": 0.901,
+          "t_stat": 0.436,
+          "p_value": 0.6631016905404366,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        }
+      },
+      "平量涨": {
+        "1d": {
+          "samples": 122,
+          "mean_pct": 0.114,
+          "win_rate_pct": 54.92,
+          "unconditional_pct": 0.038,
+          "excess_pct": 0.092,
+          "nw_se_pct": 0.085,
+          "t_stat": 1.082,
+          "p_value": 0.27935761513155954,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 122,
+          "mean_pct": 0.164,
+          "win_rate_pct": 59.02,
+          "unconditional_pct": 0.115,
+          "excess_pct": 0.06,
+          "nw_se_pct": 0.165,
+          "t_stat": 0.365,
+          "p_value": 0.7147705785421812,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 122,
+          "mean_pct": 0.189,
+          "win_rate_pct": 58.2,
+          "unconditional_pct": 0.201,
+          "excess_pct": -0.016,
+          "nw_se_pct": 0.199,
+          "t_stat": -0.079,
+          "p_value": 0.9367512441242236,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 122,
+          "mean_pct": 0.315,
+          "win_rate_pct": 54.92,
+          "unconditional_pct": 0.427,
+          "excess_pct": -0.137,
+          "nw_se_pct": 0.264,
+          "t_stat": -0.521,
+          "p_value": 0.6025965753737041,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量平": {
+        "1d": {
+          "samples": 264,
+          "mean_pct": -0.08,
+          "win_rate_pct": 50.38,
+          "unconditional_pct": 0.038,
+          "excess_pct": -0.193,
+          "nw_se_pct": 0.078,
+          "t_stat": -2.477,
+          "p_value": 0.01326274384830528,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 264,
+          "mean_pct": -0.102,
+          "win_rate_pct": 47.73,
+          "unconditional_pct": 0.115,
+          "excess_pct": -0.356,
+          "nw_se_pct": 0.153,
+          "t_stat": -2.332,
+          "p_value": 0.01971296487840868,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 262,
+          "mean_pct": -0.066,
+          "win_rate_pct": 47.33,
+          "unconditional_pct": 0.201,
+          "excess_pct": -0.438,
+          "nw_se_pct": 0.196,
+          "t_stat": -2.238,
+          "p_value": 0.025195466891218432,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 259,
+          "mean_pct": 0.218,
+          "win_rate_pct": 47.88,
+          "unconditional_pct": 0.427,
+          "excess_pct": -0.341,
+          "nw_se_pct": 0.377,
+          "t_stat": -0.906,
+          "p_value": 0.3650621633297686,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量跌": {
+        "1d": {
+          "samples": 116,
+          "mean_pct": -0.013,
+          "win_rate_pct": 56.9,
+          "unconditional_pct": 0.038,
+          "excess_pct": -0.061,
+          "nw_se_pct": 0.103,
+          "t_stat": -0.592,
+          "p_value": 0.5540688182902576,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 114,
+          "mean_pct": 0.086,
+          "win_rate_pct": 50.88,
+          "unconditional_pct": 0.115,
+          "excess_pct": -0.035,
+          "nw_se_pct": 0.177,
+          "t_stat": -0.196,
+          "p_value": 0.8445733412008914,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 114,
+          "mean_pct": 0.226,
+          "win_rate_pct": 51.75,
+          "unconditional_pct": 0.201,
+          "excess_pct": 0.029,
+          "nw_se_pct": 0.244,
+          "t_stat": 0.12,
+          "p_value": 0.9045129152088092,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 113,
+          "mean_pct": 0.506,
+          "win_rate_pct": 53.98,
+          "unconditional_pct": 0.427,
+          "excess_pct": 0.095,
+          "nw_se_pct": 0.374,
+          "t_stat": 0.254,
+          "p_value": 0.7992608120522329,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量涨": {
+        "1d": {
+          "samples": 10,
+          "mean_pct": 0.165,
+          "win_rate_pct": 70.0,
+          "unconditional_pct": 0.038,
+          "excess_pct": 0.129,
+          "nw_se_pct": 0.228,
+          "t_stat": 0.566,
+          "p_value": 0.5712099408620392,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "3d": {
+          "samples": 10,
+          "mean_pct": -0.345,
+          "win_rate_pct": 50.0,
+          "unconditional_pct": 0.115,
+          "excess_pct": -0.467,
+          "nw_se_pct": 0.623,
+          "t_stat": -0.75,
+          "p_value": 0.45316824903802466,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "5d": {
+          "samples": 10,
+          "mean_pct": -0.004,
+          "win_rate_pct": 50.0,
+          "unconditional_pct": 0.201,
+          "excess_pct": -0.209,
+          "nw_se_pct": 0.602,
+          "t_stat": -0.347,
+          "p_value": 0.7283218294784277,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "10d": {
+          "samples": 10,
+          "mean_pct": 1.007,
+          "win_rate_pct": 70.0,
+          "unconditional_pct": 0.427,
+          "excess_pct": 0.589,
+          "nw_se_pct": 0.637,
+          "t_stat": 0.924,
+          "p_value": 0.3554666508775449,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        }
+      },
+      "缩量平": {
+        "1d": {
+          "samples": 40,
+          "mean_pct": 0.125,
+          "win_rate_pct": 57.5,
+          "unconditional_pct": 0.038,
+          "excess_pct": 0.092,
+          "nw_se_pct": 0.169,
+          "t_stat": 0.546,
+          "p_value": 0.5851053460416841,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 40,
+          "mean_pct": -0.163,
+          "win_rate_pct": 52.5,
+          "unconditional_pct": 0.115,
+          "excess_pct": -0.295,
+          "nw_se_pct": 0.403,
+          "t_stat": -0.733,
+          "p_value": 0.463410416843167,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 40,
+          "mean_pct": 0.257,
+          "win_rate_pct": 55.0,
+          "unconditional_pct": 0.201,
+          "excess_pct": 0.059,
+          "nw_se_pct": 0.392,
+          "t_stat": 0.15,
+          "p_value": 0.8808530145303551,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 40,
+          "mean_pct": 0.02,
+          "win_rate_pct": 50.0,
+          "unconditional_pct": 0.427,
+          "excess_pct": -0.433,
+          "nw_se_pct": 0.66,
+          "t_stat": -0.657,
+          "p_value": 0.5114740326404498,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量跌": {
+        "1d": {
+          "samples": 15,
+          "mean_pct": -0.215,
+          "win_rate_pct": 60.0,
+          "unconditional_pct": 0.038,
+          "excess_pct": -0.259,
+          "nw_se_pct": 0.291,
+          "t_stat": -0.889,
+          "p_value": 0.37416275719059233,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "3d": {
+          "samples": 15,
+          "mean_pct": 0.721,
+          "win_rate_pct": 66.67,
+          "unconditional_pct": 0.115,
+          "excess_pct": 0.62,
+          "nw_se_pct": 0.288,
+          "t_stat": 2.151,
+          "p_value": 0.031478855482133916,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "5d": {
+          "samples": 15,
+          "mean_pct": 0.403,
+          "win_rate_pct": 73.33,
+          "unconditional_pct": 0.201,
+          "excess_pct": 0.206,
+          "nw_se_pct": 0.665,
+          "t_stat": 0.309,
+          "p_value": 0.7569879024792524,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "10d": {
+          "samples": 14,
+          "mean_pct": 0.721,
+          "win_rate_pct": 50.0,
+          "unconditional_pct": 0.427,
+          "excess_pct": 0.3,
+          "nw_se_pct": 0.777,
+          "t_stat": 0.387,
+          "p_value": 0.6991238958568915,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        }
+      },
+      "above_ma20": {
+        "1d": {
+          "samples": 384,
+          "mean_pct": 0.057,
+          "win_rate_pct": 54.95,
+          "unconditional_pct": 0.038,
+          "excess_pct": 0.045,
+          "nw_se_pct": 0.082,
+          "t_stat": 0.544,
+          "p_value": 0.5865931584923507,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 384,
+          "mean_pct": 0.143,
+          "win_rate_pct": 55.47,
+          "unconditional_pct": 0.115,
+          "excess_pct": 0.066,
+          "nw_se_pct": 0.192,
+          "t_stat": 0.344,
+          "p_value": 0.7308468035902231,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 384,
+          "mean_pct": 0.207,
+          "win_rate_pct": 55.21,
+          "unconditional_pct": 0.201,
+          "excess_pct": 0.014,
+          "nw_se_pct": 0.276,
+          "t_stat": 0.049,
+          "p_value": 0.960892936293063,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 384,
+          "mean_pct": 0.355,
+          "win_rate_pct": 56.77,
+          "unconditional_pct": 0.427,
+          "excess_pct": -0.17,
+          "nw_se_pct": 0.591,
+          "t_stat": -0.288,
+          "p_value": 0.773465607965948,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "below_ma20": {
+        "1d": {
+          "samples": 293,
+          "mean_pct": 0.013,
+          "win_rate_pct": 53.92,
+          "unconditional_pct": 0.038,
+          "excess_pct": -0.045,
+          "nw_se_pct": 0.082,
+          "t_stat": -0.544,
+          "p_value": 0.5865931584923507,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 291,
+          "mean_pct": 0.077,
+          "win_rate_pct": 50.52,
+          "unconditional_pct": 0.115,
+          "excess_pct": -0.066,
+          "nw_se_pct": 0.192,
+          "t_stat": -0.344,
+          "p_value": 0.7308468035902231,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 289,
+          "mean_pct": 0.194,
+          "win_rate_pct": 51.56,
+          "unconditional_pct": 0.201,
+          "excess_pct": -0.014,
+          "nw_se_pct": 0.276,
+          "t_stat": -0.049,
+          "p_value": 0.960892936293063,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 284,
+          "mean_pct": 0.525,
+          "win_rate_pct": 49.65,
+          "unconditional_pct": 0.427,
+          "excess_pct": 0.17,
+          "nw_se_pct": 0.591,
+          "t_stat": 0.288,
+          "p_value": 0.773465607965948,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "breakout_60d": {
+        "1d": {
+          "samples": 58,
+          "mean_pct": 0.157,
+          "win_rate_pct": 50.0,
+          "unconditional_pct": 0.038,
+          "excess_pct": 0.13,
+          "nw_se_pct": 0.238,
+          "t_stat": 0.548,
+          "p_value": 0.5839202999586068,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 58,
+          "mean_pct": 0.311,
+          "win_rate_pct": 55.17,
+          "unconditional_pct": 0.115,
+          "excess_pct": 0.214,
+          "nw_se_pct": 0.357,
+          "t_stat": 0.6,
+          "p_value": 0.5487928844763943,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 58,
+          "mean_pct": 0.43,
+          "win_rate_pct": 63.79,
+          "unconditional_pct": 0.201,
+          "excess_pct": 0.25,
+          "nw_se_pct": 0.31,
+          "t_stat": 0.807,
+          "p_value": 0.4195821101075743,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 58,
+          "mean_pct": 0.786,
+          "win_rate_pct": 67.24,
+          "unconditional_pct": 0.427,
+          "excess_pct": 0.393,
+          "nw_se_pct": 0.572,
+          "t_stat": 0.686,
+          "p_value": 0.4924307936940687,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "pullback_unrecovered_10d": {
+        "1d": {
+          "samples": 487,
+          "mean_pct": 0.025,
+          "win_rate_pct": 55.03,
+          "unconditional_pct": 0.038,
+          "excess_pct": -0.046,
+          "nw_se_pct": 0.097,
+          "t_stat": -0.48,
+          "p_value": 0.6310733650935397,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 485,
+          "mean_pct": 0.1,
+          "win_rate_pct": 52.16,
+          "unconditional_pct": 0.115,
+          "excess_pct": -0.052,
+          "nw_se_pct": 0.189,
+          "t_stat": -0.276,
+          "p_value": 0.7829296157046184,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 483,
+          "mean_pct": 0.243,
+          "win_rate_pct": 53.21,
+          "unconditional_pct": 0.201,
+          "excess_pct": 0.149,
+          "nw_se_pct": 0.291,
+          "t_stat": 0.511,
+          "p_value": 0.6090922680318909,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 478,
+          "mean_pct": 0.615,
+          "win_rate_pct": 53.77,
+          "unconditional_pct": 0.427,
+          "excess_pct": 0.661,
+          "nw_se_pct": 0.606,
+          "t_stat": 1.09,
+          "p_value": 0.2759031973236823,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "composite_rule": {
+        "1d": {
+          "samples": 0,
+          "mean_pct": null,
+          "win_rate_pct": null,
+          "unconditional_pct": 0.038,
+          "excess_pct": null,
+          "nw_se_pct": null,
+          "t_stat": null,
+          "p_value": null,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "3d": {
+          "samples": 0,
+          "mean_pct": null,
+          "win_rate_pct": null,
+          "unconditional_pct": 0.115,
+          "excess_pct": null,
+          "nw_se_pct": null,
+          "t_stat": null,
+          "p_value": null,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "5d": {
+          "samples": 0,
+          "mean_pct": null,
+          "win_rate_pct": null,
+          "unconditional_pct": 0.201,
+          "excess_pct": null,
+          "nw_se_pct": null,
+          "t_stat": null,
+          "p_value": null,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "10d": {
+          "samples": 0,
+          "mean_pct": null,
+          "win_rate_pct": null,
+          "unconditional_pct": 0.427,
+          "excess_pct": null,
+          "nw_se_pct": null,
+          "t_stat": null,
+          "p_value": null,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        }
+      }
+    }
+  },
+  "equal_weight_recent": {
+    "放量涨": {
+      "1d": {
+        "samples": 10,
+        "mean_pct": -0.024,
+        "win_rate_pct": 40.0,
+        "unconditional_pct": -0.015,
+        "excess_pct": -0.009,
+        "nw_se_pct": 0.332,
+        "t_stat": -0.028,
+        "p_value": 0.9779933069896612,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "3d": {
+        "samples": 10,
+        "mean_pct": 0.054,
+        "win_rate_pct": 40.0,
+        "unconditional_pct": -0.061,
+        "excess_pct": 0.121,
+        "nw_se_pct": 0.695,
+        "t_stat": 0.174,
+        "p_value": 0.8620206288883694,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "5d": {
+        "samples": 10,
+        "mean_pct": 0.279,
+        "win_rate_pct": 40.0,
+        "unconditional_pct": -0.115,
+        "excess_pct": 0.414,
+        "nw_se_pct": 1.118,
+        "t_stat": 0.37,
+        "p_value": 0.711183264056739,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "10d": {
+        "samples": 10,
+        "mean_pct": 1.057,
+        "win_rate_pct": 70.0,
+        "unconditional_pct": -0.235,
+        "excess_pct": 1.363,
+        "nw_se_pct": 1.588,
+        "t_stat": 0.858,
+        "p_value": 0.3907923753028044,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      }
+    },
+    "放量平": {
+      "1d": {
+        "samples": 14,
+        "mean_pct": 0.072,
+        "win_rate_pct": 57.14,
+        "unconditional_pct": -0.015,
+        "excess_pct": 0.094,
+        "nw_se_pct": 0.352,
+        "t_stat": 0.267,
+        "p_value": 0.7897995839744483,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "3d": {
+        "samples": 14,
+        "mean_pct": 0.587,
+        "win_rate_pct": 64.29,
+        "unconditional_pct": -0.061,
+        "excess_pct": 0.697,
+        "nw_se_pct": 0.546,
+        "t_stat": 1.276,
+        "p_value": 0.2020683226707516,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "5d": {
+        "samples": 14,
+        "mean_pct": 1.281,
+        "win_rate_pct": 71.43,
+        "unconditional_pct": -0.115,
+        "excess_pct": 1.5,
+        "nw_se_pct": 0.609,
+        "t_stat": 2.463,
+        "p_value": 0.013778444363135911,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "10d": {
+        "samples": 14,
+        "mean_pct": 1.157,
+        "win_rate_pct": 64.29,
+        "unconditional_pct": -0.235,
+        "excess_pct": 1.5,
+        "nw_se_pct": 1.118,
+        "t_stat": 1.342,
+        "p_value": 0.17954652910181568,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      }
+    },
+    "放量跌": {
+      "1d": {
+        "samples": 5,
+        "mean_pct": 0.214,
+        "win_rate_pct": 40.0,
+        "unconditional_pct": -0.015,
+        "excess_pct": 0.235,
+        "nw_se_pct": 0.354,
+        "t_stat": 0.663,
+        "p_value": 0.507205212667484,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "3d": {
+        "samples": 5,
+        "mean_pct": 0.543,
+        "win_rate_pct": 100.0,
+        "unconditional_pct": -0.061,
+        "excess_pct": 0.62,
+        "nw_se_pct": 0.425,
+        "t_stat": 1.459,
+        "p_value": 0.14457293459987652,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "5d": {
+        "samples": 5,
+        "mean_pct": -0.309,
+        "win_rate_pct": 40.0,
+        "unconditional_pct": -0.115,
+        "excess_pct": -0.2,
+        "nw_se_pct": 1.032,
+        "t_stat": -0.194,
+        "p_value": 0.8464113200113295,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "10d": {
+        "samples": 5,
+        "mean_pct": -2.41,
+        "win_rate_pct": 20.0,
+        "unconditional_pct": -0.235,
+        "excess_pct": -2.232,
+        "nw_se_pct": 1.713,
+        "t_stat": -1.303,
+        "p_value": 0.19242990739674048,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      }
+    },
+    "平量涨": {
+      "1d": {
+        "samples": 40,
+        "mean_pct": 0.294,
+        "win_rate_pct": 65.0,
+        "unconditional_pct": -0.015,
+        "excess_pct": 0.384,
+        "nw_se_pct": 0.185,
+        "t_stat": 2.082,
+        "p_value": 0.037385286377077276,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "3d": {
+        "samples": 40,
+        "mean_pct": 0.439,
+        "win_rate_pct": 57.5,
+        "unconditional_pct": -0.061,
+        "excess_pct": 0.624,
+        "nw_se_pct": 0.378,
+        "t_stat": 1.652,
+        "p_value": 0.09859184230445694,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "5d": {
+        "samples": 40,
+        "mean_pct": 0.199,
+        "win_rate_pct": 70.0,
+        "unconditional_pct": -0.115,
+        "excess_pct": 0.392,
+        "nw_se_pct": 0.519,
+        "t_stat": 0.756,
+        "p_value": 0.44979827145138507,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "10d": {
+        "samples": 40,
+        "mean_pct": -0.396,
+        "win_rate_pct": 50.0,
+        "unconditional_pct": -0.235,
+        "excess_pct": -0.202,
+        "nw_se_pct": 0.578,
+        "t_stat": -0.348,
+        "p_value": 0.7275749183009861,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "平量平": {
+      "1d": {
+        "samples": 71,
+        "mean_pct": -0.256,
+        "win_rate_pct": 39.44,
+        "unconditional_pct": -0.015,
+        "excess_pct": -0.37,
+        "nw_se_pct": 0.19,
+        "t_stat": -1.948,
+        "p_value": 0.05136318674216067,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "3d": {
+        "samples": 71,
+        "mean_pct": -0.854,
+        "win_rate_pct": 40.85,
+        "unconditional_pct": -0.061,
+        "excess_pct": -1.223,
+        "nw_se_pct": 0.353,
+        "t_stat": -3.465,
+        "p_value": 0.0005296830834986554,
+        "bonferroni_significant": true,
+        "insufficient_samples": false
+      },
+      "5d": {
+        "samples": 69,
+        "mean_pct": -1.082,
+        "win_rate_pct": 31.88,
+        "unconditional_pct": -0.115,
+        "excess_pct": -1.477,
+        "nw_se_pct": 0.428,
+        "t_stat": -3.452,
+        "p_value": 0.0005568357007937896,
+        "bonferroni_significant": true,
+        "insufficient_samples": false
+      },
+      "10d": {
+        "samples": 66,
+        "mean_pct": -0.899,
+        "win_rate_pct": 42.42,
+        "unconditional_pct": -0.235,
+        "excess_pct": -1.004,
+        "nw_se_pct": 0.643,
+        "t_stat": -1.56,
+        "p_value": 0.11885728095134707,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "平量跌": {
+      "1d": {
+        "samples": 37,
+        "mean_pct": 0.065,
+        "win_rate_pct": 67.57,
+        "unconditional_pct": -0.015,
+        "excess_pct": 0.097,
+        "nw_se_pct": 0.299,
+        "t_stat": 0.326,
+        "p_value": 0.7445839608116369,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "3d": {
+        "samples": 35,
+        "mean_pct": 0.031,
+        "win_rate_pct": 51.43,
+        "unconditional_pct": -0.061,
+        "excess_pct": 0.112,
+        "nw_se_pct": 0.38,
+        "t_stat": 0.294,
+        "p_value": 0.7686251826656612,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "5d": {
+        "samples": 35,
+        "mean_pct": -0.353,
+        "win_rate_pct": 48.57,
+        "unconditional_pct": -0.115,
+        "excess_pct": -0.289,
+        "nw_se_pct": 0.614,
+        "t_stat": -0.47,
+        "p_value": 0.6384271256302332,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "10d": {
+        "samples": 34,
+        "mean_pct": -1.146,
+        "win_rate_pct": 44.12,
+        "unconditional_pct": -0.235,
+        "excess_pct": -1.103,
+        "nw_se_pct": 0.875,
+        "t_stat": -1.261,
+        "p_value": 0.2074720131296055,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "缩量涨": {
+      "1d": {
+        "samples": 4,
+        "mean_pct": 0.15,
+        "win_rate_pct": 50.0,
+        "unconditional_pct": -0.015,
+        "excess_pct": 0.168,
+        "nw_se_pct": 0.374,
+        "t_stat": 0.449,
+        "p_value": 0.6535325898505666,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "3d": {
+        "samples": 4,
+        "mean_pct": 0.242,
+        "win_rate_pct": 50.0,
+        "unconditional_pct": -0.061,
+        "excess_pct": 0.309,
+        "nw_se_pct": 0.718,
+        "t_stat": 0.43,
+        "p_value": 0.6671152497259644,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "5d": {
+        "samples": 4,
+        "mean_pct": 0.505,
+        "win_rate_pct": 75.0,
+        "unconditional_pct": -0.115,
+        "excess_pct": 0.632,
+        "nw_se_pct": 1.136,
+        "t_stat": 0.557,
+        "p_value": 0.5777208792903181,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "10d": {
+        "samples": 4,
+        "mean_pct": 2.916,
+        "win_rate_pct": 75.0,
+        "unconditional_pct": -0.235,
+        "excess_pct": 3.217,
+        "nw_se_pct": 2.111,
+        "t_stat": 1.524,
+        "p_value": 0.12754104030851743,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      }
+    },
+    "缩量平": {
+      "1d": {
+        "samples": 13,
+        "mean_pct": -0.314,
+        "win_rate_pct": 23.08,
+        "unconditional_pct": -0.015,
+        "excess_pct": -0.32,
+        "nw_se_pct": 0.452,
+        "t_stat": -0.707,
+        "p_value": 0.47955874892066397,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "3d": {
+        "samples": 13,
+        "mean_pct": 0.304,
+        "win_rate_pct": 61.54,
+        "unconditional_pct": -0.061,
+        "excess_pct": 0.39,
+        "nw_se_pct": 0.499,
+        "t_stat": 0.782,
+        "p_value": 0.43448464958533983,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "5d": {
+        "samples": 13,
+        "mean_pct": 0.854,
+        "win_rate_pct": 61.54,
+        "unconditional_pct": -0.115,
+        "excess_pct": 1.036,
+        "nw_se_pct": 0.764,
+        "t_stat": 1.356,
+        "p_value": 0.17500341953073917,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "10d": {
+        "samples": 13,
+        "mean_pct": 0.484,
+        "win_rate_pct": 61.54,
+        "unconditional_pct": -0.235,
+        "excess_pct": 0.771,
+        "nw_se_pct": 1.204,
+        "t_stat": 0.64,
+        "p_value": 0.5218876859101904,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      }
+    },
+    "缩量跌": {
+      "1d": {
+        "samples": 10,
+        "mean_pct": 0.26,
+        "win_rate_pct": 70.0,
+        "unconditional_pct": -0.015,
+        "excess_pct": 0.289,
+        "nw_se_pct": 0.732,
+        "t_stat": 0.395,
+        "p_value": 0.692892760298967,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "3d": {
+        "samples": 10,
+        "mean_pct": 1.325,
+        "win_rate_pct": 80.0,
+        "unconditional_pct": -0.061,
+        "excess_pct": 1.458,
+        "nw_se_pct": 0.959,
+        "t_stat": 1.52,
+        "p_value": 0.12857781456705886,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "5d": {
+        "samples": 10,
+        "mean_pct": 2.382,
+        "win_rate_pct": 80.0,
+        "unconditional_pct": -0.115,
+        "excess_pct": 2.628,
+        "nw_se_pct": 1.109,
+        "t_stat": 2.369,
+        "p_value": 0.017825712756927903,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "10d": {
+        "samples": 9,
+        "mean_pct": 3.952,
+        "win_rate_pct": 66.67,
+        "unconditional_pct": -0.235,
+        "excess_pct": 4.39,
+        "nw_se_pct": 1.92,
+        "t_stat": 2.286,
+        "p_value": 0.02224012714333523,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      }
+    },
+    "above_ma20": {
+      "1d": {
+        "samples": 108,
+        "mean_pct": -0.016,
+        "win_rate_pct": 46.3,
+        "unconditional_pct": -0.015,
+        "excess_pct": -0.001,
+        "nw_se_pct": 0.201,
+        "t_stat": -0.006,
+        "p_value": 0.9950007681034783,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "3d": {
+        "samples": 108,
+        "mean_pct": 0.041,
+        "win_rate_pct": 55.56,
+        "unconditional_pct": -0.061,
+        "excess_pct": 0.219,
+        "nw_se_pct": 0.504,
+        "t_stat": 0.435,
+        "p_value": 0.6637481874879361,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "5d": {
+        "samples": 108,
+        "mean_pct": 0.017,
+        "win_rate_pct": 51.85,
+        "unconditional_pct": -0.115,
+        "excess_pct": 0.286,
+        "nw_se_pct": 0.807,
+        "t_stat": 0.355,
+        "p_value": 0.7226008354472021,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "10d": {
+        "samples": 108,
+        "mean_pct": -0.282,
+        "win_rate_pct": 50.93,
+        "unconditional_pct": -0.235,
+        "excess_pct": -0.104,
+        "nw_se_pct": 1.493,
+        "t_stat": -0.07,
+        "p_value": 0.9442231539132784,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "below_ma20": {
+      "1d": {
+        "samples": 96,
+        "mean_pct": -0.014,
+        "win_rate_pct": 57.29,
+        "unconditional_pct": -0.015,
+        "excess_pct": 0.001,
+        "nw_se_pct": 0.201,
+        "t_stat": 0.006,
+        "p_value": 0.9950007681034783,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "3d": {
+        "samples": 94,
+        "mean_pct": -0.178,
+        "win_rate_pct": 48.94,
+        "unconditional_pct": -0.061,
+        "excess_pct": -0.219,
+        "nw_se_pct": 0.504,
+        "t_stat": -0.435,
+        "p_value": 0.6637481874879362,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "5d": {
+        "samples": 92,
+        "mean_pct": -0.269,
+        "win_rate_pct": 50.0,
+        "unconditional_pct": -0.115,
+        "excess_pct": -0.286,
+        "nw_se_pct": 0.807,
+        "t_stat": -0.355,
+        "p_value": 0.7226008354472021,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "10d": {
+        "samples": 87,
+        "mean_pct": -0.178,
+        "win_rate_pct": 48.28,
+        "unconditional_pct": -0.235,
+        "excess_pct": 0.104,
+        "nw_se_pct": 1.493,
+        "t_stat": 0.07,
+        "p_value": 0.9442231539132784,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "breakout_60d": {
+      "1d": {
+        "samples": 7,
+        "mean_pct": -0.408,
+        "win_rate_pct": 42.86,
+        "unconditional_pct": -0.015,
+        "excess_pct": -0.407,
+        "nw_se_pct": 0.559,
+        "t_stat": -0.727,
+        "p_value": 0.46694406812873446,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "3d": {
+        "samples": 7,
+        "mean_pct": 0.262,
+        "win_rate_pct": 42.86,
+        "unconditional_pct": -0.061,
+        "excess_pct": 0.335,
+        "nw_se_pct": 1.113,
+        "t_stat": 0.301,
+        "p_value": 0.7636371447425121,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "5d": {
+        "samples": 7,
+        "mean_pct": 0.448,
+        "win_rate_pct": 42.86,
+        "unconditional_pct": -0.115,
+        "excess_pct": 0.582,
+        "nw_se_pct": 1.182,
+        "t_stat": 0.493,
+        "p_value": 0.622228767575866,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "10d": {
+        "samples": 7,
+        "mean_pct": 0.577,
+        "win_rate_pct": 57.14,
+        "unconditional_pct": -0.235,
+        "excess_pct": 0.843,
+        "nw_se_pct": 2.165,
+        "t_stat": 0.389,
+        "p_value": 0.6969747043169263,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      }
+    },
+    "pullback_unrecovered_10d": {
+      "1d": {
+        "samples": 168,
+        "mean_pct": -0.009,
+        "win_rate_pct": 52.98,
+        "unconditional_pct": -0.015,
+        "excess_pct": 0.034,
+        "nw_se_pct": 0.218,
+        "t_stat": 0.154,
+        "p_value": 0.8776442922315755,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "3d": {
+        "samples": 166,
+        "mean_pct": -0.054,
+        "win_rate_pct": 51.81,
+        "unconditional_pct": -0.061,
+        "excess_pct": 0.039,
+        "nw_se_pct": 0.529,
+        "t_stat": 0.074,
+        "p_value": 0.9411253629309028,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "5d": {
+        "samples": 164,
+        "mean_pct": -0.021,
+        "win_rate_pct": 53.05,
+        "unconditional_pct": -0.115,
+        "excess_pct": 0.517,
+        "nw_se_pct": 0.831,
+        "t_stat": 0.623,
+        "p_value": 0.5335889582050218,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "10d": {
+        "samples": 159,
+        "mean_pct": 0.264,
+        "win_rate_pct": 54.09,
+        "unconditional_pct": -0.235,
+        "excess_pct": 2.705,
+        "nw_se_pct": 1.679,
+        "t_stat": 1.611,
+        "p_value": 0.10716140550360209,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    },
+    "composite_rule": {
+      "1d": {
+        "samples": 0,
+        "mean_pct": null,
+        "win_rate_pct": null,
+        "unconditional_pct": -0.015,
+        "excess_pct": null,
+        "nw_se_pct": null,
+        "t_stat": null,
+        "p_value": null,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "3d": {
+        "samples": 0,
+        "mean_pct": null,
+        "win_rate_pct": null,
+        "unconditional_pct": -0.061,
+        "excess_pct": null,
+        "nw_se_pct": null,
+        "t_stat": null,
+        "p_value": null,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "5d": {
+        "samples": 0,
+        "mean_pct": null,
+        "win_rate_pct": null,
+        "unconditional_pct": -0.115,
+        "excess_pct": null,
+        "nw_se_pct": null,
+        "t_stat": null,
+        "p_value": null,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      },
+      "10d": {
+        "samples": 0,
+        "mean_pct": null,
+        "win_rate_pct": null,
+        "unconditional_pct": -0.235,
+        "excess_pct": null,
+        "nw_se_pct": null,
+        "t_stat": null,
+        "p_value": null,
+        "bonferroni_significant": false,
+        "insufficient_samples": true
+      }
+    }
+  },
+  "current": {
+    "trade_date": "20261023",
+    "grid": "平量涨",
+    "ratio": 1.187,
+    "above_ma20": false,
+    "breakout_60d": false,
+    "pullback_unrecovered_10d": true,
+    "composite_rule": false,
+    "history": {
+      "1d": {
+        "samples": 499,
+        "mean_pct": -0.05,
+        "win_rate_pct": 50.3,
+        "unconditional_pct": 0.011,
+        "excess_pct": -0.075,
+        "nw_se_pct": 0.06,
+        "t_stat": -1.233,
+        "p_value": 0.21757396118454597,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "3d": {
+        "samples": 499,
+        "mean_pct": -0.121,
+        "win_rate_pct": 53.51,
+        "unconditional_pct": 0.034,
+        "excess_pct": -0.188,
+        "nw_se_pct": 0.104,
+        "t_stat": -1.811,
+        "p_value": 0.07020333418065261,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "5d": {
+        "samples": 499,
+        "mean_pct": -0.258,
+        "win_rate_pct": 49.9,
+        "unconditional_pct": 0.06,
+        "excess_pct": -0.385,
+        "nw_se_pct": 0.139,
+        "t_stat": -2.761,
+        "p_value": 0.005764602129179841,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      },
+      "10d": {
+        "samples": 499,
+        "mean_pct": -0.405,
+        "win_rate_pct": 49.7,
+        "unconditional_pct": 0.124,
+        "excess_pct": -0.642,
+        "nw_se_pct": 0.21,
+        "t_stat": -3.05,
+        "p_value": 0.0022864038146960253,
+        "bonferroni_significant": false,
+        "insufficient_samples": false
+      }
+    }
+  },
+  "bonferroni_significant": [
+    {
+      "state": "平量平",
+      "horizon": 3,
+      "samples": 977,
+      "mean_pct": -0.155,
+      "win_rate_pct": 46.37,
+      "unconditional_pct": 0.034,
+      "excess_pct": -0.288,
+      "nw_se_pct": 0.09,
+      "t_stat": -3.212,
+      "p_value": 0.0013183751840081248,
+      "bonferroni_significant": true,
+      "insufficient_samples": false
+    },
+    {
+      "state": "放量涨",
+      "horizon": 10,
+      "samples": 226,
+      "mean_pct": 1.309,
+      "win_rate_pct": 68.58,
+      "unconditional_pct": 0.124,
+      "excess_pct": 1.286,
+      "nw_se_pct": 0.376,
+      "t_stat": 3.423,
+      "p_value": 0.000619057463367656,
+      "bonferroni_significant": true,
+      "insufficient_samples": false
+    }
+  ],
+  "sensitivity": {
+    "low": {
+      "放量涨": {
+        "1d": {
+          "samples": 338,
+          "mean_pct": 0.206,
+          "win_rate_pct": 58.88,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.22,
+          "nw_se_pct": 0.08,
+          "t_stat": 2.761,
+          "p_value": 0.0057566781469784445,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 338,
+          "mean_pct": 0.506,
+          "win_rate_pct": 59.47,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.535,
+          "nw_se_pct": 0.184,
+          "t_stat": 2.901,
+          "p_value": 0.003719987990681739,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 338,
+          "mean_pct": 0.658,
+          "win_rate_pct": 60.06,
+          "unconditional_pct": 0.06,
+          "excess_pct": 0.678,
+          "nw_se_pct": 0.222,
+          "t_stat": 3.051,
+          "p_value": 0.0022782467298840814,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 338,
+          "mean_pct": 1.089,
+          "win_rate_pct": 65.09,
+          "unconditional_pct": 0.124,
+          "excess_pct": 1.095,
+          "nw_se_pct": 0.328,
+          "t_stat": 3.339,
+          "p_value": 0.0008404399569623688,
+          "bonferroni_significant": true,
+          "insufficient_samples": false
+        }
+      },
+      "放量平": {
+        "1d": {
+          "samples": 292,
+          "mean_pct": 0.059,
+          "win_rate_pct": 53.77,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.053,
+          "nw_se_pct": 0.06,
+          "t_stat": 0.889,
+          "p_value": 0.37376846831538857,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 292,
+          "mean_pct": 0.2,
+          "win_rate_pct": 52.74,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.184,
+          "nw_se_pct": 0.121,
+          "t_stat": 1.52,
+          "p_value": 0.12849822633369112,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 292,
+          "mean_pct": 0.248,
+          "win_rate_pct": 55.82,
+          "unconditional_pct": 0.06,
+          "excess_pct": 0.21,
+          "nw_se_pct": 0.172,
+          "t_stat": 1.218,
+          "p_value": 0.22330379095852604,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 292,
+          "mean_pct": 0.535,
+          "win_rate_pct": 58.22,
+          "unconditional_pct": 0.124,
+          "excess_pct": 0.458,
+          "nw_se_pct": 0.29,
+          "t_stat": 1.578,
+          "p_value": 0.11458715317997714,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "放量跌": {
+        "1d": {
+          "samples": 158,
+          "mean_pct": 0.152,
+          "win_rate_pct": 60.76,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.149,
+          "nw_se_pct": 0.125,
+          "t_stat": 1.197,
+          "p_value": 0.23146258144125886,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 158,
+          "mean_pct": 0.227,
+          "win_rate_pct": 58.23,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.204,
+          "nw_se_pct": 0.206,
+          "t_stat": 0.987,
+          "p_value": 0.3236988331607473,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 158,
+          "mean_pct": 0.323,
+          "win_rate_pct": 58.86,
+          "unconditional_pct": 0.06,
+          "excess_pct": 0.278,
+          "nw_se_pct": 0.28,
+          "t_stat": 0.993,
+          "p_value": 0.3206606521275921,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 158,
+          "mean_pct": 0.769,
+          "win_rate_pct": 60.76,
+          "unconditional_pct": 0.124,
+          "excess_pct": 0.683,
+          "nw_se_pct": 0.349,
+          "t_stat": 1.956,
+          "p_value": 0.05046435961418827,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量涨": {
+        "1d": {
+          "samples": 448,
+          "mean_pct": -0.081,
+          "win_rate_pct": 47.54,
+          "unconditional_pct": 0.011,
+          "excess_pct": -0.109,
+          "nw_se_pct": 0.067,
+          "t_stat": -1.621,
+          "p_value": 0.10497192075609652,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 448,
+          "mean_pct": -0.232,
+          "win_rate_pct": 52.23,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.316,
+          "nw_se_pct": 0.113,
+          "t_stat": -2.79,
+          "p_value": 0.005273932921066371,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 448,
+          "mean_pct": -0.372,
+          "win_rate_pct": 49.11,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.513,
+          "nw_se_pct": 0.158,
+          "t_stat": -3.236,
+          "p_value": 0.0012121660236841247,
+          "bonferroni_significant": true,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 448,
+          "mean_pct": -0.586,
+          "win_rate_pct": 49.55,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.842,
+          "nw_se_pct": 0.246,
+          "t_stat": -3.426,
+          "p_value": 0.0006124360018711084,
+          "bonferroni_significant": true,
+          "insufficient_samples": false
+        }
+      },
+      "平量平": {
+        "1d": {
+          "samples": 991,
+          "mean_pct": -0.059,
+          "win_rate_pct": 49.14,
+          "unconditional_pct": 0.011,
+          "excess_pct": -0.107,
+          "nw_se_pct": 0.046,
+          "t_stat": -2.352,
+          "p_value": 0.018659662123076348,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 991,
+          "mean_pct": -0.133,
+          "win_rate_pct": 47.12,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.255,
+          "nw_se_pct": 0.091,
+          "t_stat": -2.797,
+          "p_value": 0.005154129217128434,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 989,
+          "mean_pct": -0.151,
+          "win_rate_pct": 48.23,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.322,
+          "nw_se_pct": 0.126,
+          "t_stat": -2.554,
+          "p_value": 0.010639493022828628,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 986,
+          "mean_pct": -0.123,
+          "win_rate_pct": 50.1,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.378,
+          "nw_se_pct": 0.207,
+          "t_stat": -1.83,
+          "p_value": 0.06727038595987944,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量跌": {
+        "1d": {
+          "samples": 531,
+          "mean_pct": -0.07,
+          "win_rate_pct": 54.61,
+          "unconditional_pct": 0.011,
+          "excess_pct": -0.1,
+          "nw_se_pct": 0.065,
+          "t_stat": -1.529,
+          "p_value": 0.12615783004307113,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 529,
+          "mean_pct": -0.043,
+          "win_rate_pct": 50.85,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.094,
+          "nw_se_pct": 0.125,
+          "t_stat": -0.754,
+          "p_value": 0.4507702357259591,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 529,
+          "mean_pct": 0.025,
+          "win_rate_pct": 54.63,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.043,
+          "nw_se_pct": 0.164,
+          "t_stat": -0.263,
+          "p_value": 0.7926716673218233,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 527,
+          "mean_pct": -0.038,
+          "win_rate_pct": 52.18,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.199,
+          "nw_se_pct": 0.213,
+          "t_stat": -0.931,
+          "p_value": 0.35177707137718306,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量涨": {
+        "1d": {
+          "samples": 23,
+          "mean_pct": 0.188,
+          "win_rate_pct": 69.57,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.178,
+          "nw_se_pct": 0.508,
+          "t_stat": 0.35,
+          "p_value": 0.7263140685861988,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "3d": {
+          "samples": 23,
+          "mean_pct": -0.173,
+          "win_rate_pct": 65.22,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.209,
+          "nw_se_pct": 0.925,
+          "t_stat": -0.226,
+          "p_value": 0.8210123226953209,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "5d": {
+          "samples": 23,
+          "mean_pct": -0.108,
+          "win_rate_pct": 60.87,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.169,
+          "nw_se_pct": 0.908,
+          "t_stat": -0.187,
+          "p_value": 0.8519272684694588,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        },
+        "10d": {
+          "samples": 23,
+          "mean_pct": -0.018,
+          "win_rate_pct": 60.87,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.144,
+          "nw_se_pct": 1.319,
+          "t_stat": -0.109,
+          "p_value": 0.9133341004015917,
+          "bonferroni_significant": false,
+          "insufficient_samples": true
+        }
+      },
+      "缩量平": {
+        "1d": {
+          "samples": 54,
+          "mean_pct": 0.352,
+          "win_rate_pct": 62.96,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.347,
+          "nw_se_pct": 0.15,
+          "t_stat": 2.32,
+          "p_value": 0.020354335382708033,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 54,
+          "mean_pct": 0.826,
+          "win_rate_pct": 70.37,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.807,
+          "nw_se_pct": 0.256,
+          "t_stat": 3.156,
+          "p_value": 0.0015995386129150635,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 54,
+          "mean_pct": 1.266,
+          "win_rate_pct": 72.22,
+          "unconditional_pct": 0.06,
+          "excess_pct": 1.229,
+          "nw_se_pct": 0.369,
+          "t_stat": 3.33,
+          "p_value": 0.0008694504568462769,
+          "bonferroni_significant": true,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 54,
+          "mean_pct": 0.875,
+          "win_rate_pct": 64.81,
+          "unconditional_pct": 0.124,
+          "excess_pct": 0.765,
+          "nw_se_pct": 0.672,
+          "t_stat": 1.138,
+          "p_value": 0.2552081103963977,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量跌": {
+        "1d": {
+          "samples": 31,
+          "mean_pct": 0.969,
+          "win_rate_pct": 80.65,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.968,
+          "nw_se_pct": 0.407,
+          "t_stat": 2.379,
+          "p_value": 0.017358898119584465,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 31,
+          "mean_pct": 1.619,
+          "win_rate_pct": 80.65,
+          "unconditional_pct": 0.034,
+          "excess_pct": 1.602,
+          "nw_se_pct": 0.462,
+          "t_stat": 3.471,
+          "p_value": 0.0005184865813487871,
+          "bonferroni_significant": true,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 31,
+          "mean_pct": 2.029,
+          "win_rate_pct": 77.42,
+          "unconditional_pct": 0.06,
+          "excess_pct": 1.99,
+          "nw_se_pct": 0.678,
+          "t_stat": 2.937,
+          "p_value": 0.003311068098553527,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 31,
+          "mean_pct": 2.134,
+          "win_rate_pct": 70.97,
+          "unconditional_pct": 0.124,
+          "excess_pct": 2.032,
+          "nw_se_pct": 0.971,
+          "t_stat": 2.093,
+          "p_value": 0.036326017729571225,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "current": {
+        "trade_date": "20261023",
+        "grid": "放量涨",
+        "ratio": 1.187,
+        "history": {
+          "1d": {
+            "samples": 338,
+            "mean_pct": 0.206,
+            "win_rate_pct": 58.88,
+            "unconditional_pct": 0.011,
+            "excess_pct": 0.22,
+            "nw_se_pct": 0.08,
+            "t_stat": 2.761,
+            "p_value": 0.0057566781469784445,
+            "bonferroni_significant": false,
+            "insufficient_samples": false
+          },
+          "3d": {
+            "samples": 338,
+            "mean_pct": 0.506,
+            "win_rate_pct": 59.47,
+            "unconditional_pct": 0.034,
+            "excess_pct": 0.535,
+            "nw_se_pct": 0.184,
+            "t_stat": 2.901,
+            "p_value": 0.003719987990681739,
+            "bonferroni_significant": false,
+            "insufficient_samples": false
+          },
+          "5d": {
+            "samples": 338,
+            "mean_pct": 0.658,
+            "win_rate_pct": 60.06,
+            "unconditional_pct": 0.06,
+            "excess_pct": 0.678,
+            "nw_se_pct": 0.222,
+            "t_stat": 3.051,
+            "p_value": 0.0022782467298840814,
+            "bonferroni_significant": false,
+            "insufficient_samples": false
+          },
+          "10d": {
+            "samples": 338,
+            "mean_pct": 1.089,
+            "win_rate_pct": 65.09,
+            "unconditional_pct": 0.124,
+            "excess_pct": 1.095,
+            "nw_se_pct": 0.328,
+            "t_stat": 3.339,
+            "p_value": 0.0008404399569623688,
+            "bonferroni_significant": true,
+            "insufficient_samples": false
+          }
+        }
+      }
+    },
+    "base": {
+      "放量涨": {
+        "1d": {
+          "samples": 226,
+          "mean_pct": 0.266,
+          "win_rate_pct": 59.73,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.276,
+          "nw_se_pct": 0.107,
+          "t_stat": 2.578,
+          "p_value": 0.009938622808455921,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 226,
+          "mean_pct": 0.637,
+          "win_rate_pct": 60.62,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.654,
+          "nw_se_pct": 0.253,
+          "t_stat": 2.586,
+          "p_value": 0.009697549650100168,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 226,
+          "mean_pct": 0.824,
+          "win_rate_pct": 63.72,
+          "unconditional_pct": 0.06,
+          "excess_pct": 0.83,
+          "nw_se_pct": 0.285,
+          "t_stat": 2.914,
+          "p_value": 0.003569553161863026,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 226,
+          "mean_pct": 1.309,
+          "win_rate_pct": 68.58,
+          "unconditional_pct": 0.124,
+          "excess_pct": 1.286,
+          "nw_se_pct": 0.376,
+          "t_stat": 3.423,
+          "p_value": 0.000619057463367656,
+          "bonferroni_significant": true,
+          "insufficient_samples": false
+        }
+      },
+      "放量平": {
+        "1d": {
+          "samples": 155,
+          "mean_pct": 0.113,
+          "win_rate_pct": 53.55,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.107,
+          "nw_se_pct": 0.08,
+          "t_stat": 1.335,
+          "p_value": 0.18172762040314017,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 155,
+          "mean_pct": 0.434,
+          "win_rate_pct": 58.06,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.422,
+          "nw_se_pct": 0.162,
+          "t_stat": 2.611,
+          "p_value": 0.009025257881979387,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 155,
+          "mean_pct": 0.412,
+          "win_rate_pct": 58.06,
+          "unconditional_pct": 0.06,
+          "excess_pct": 0.372,
+          "nw_se_pct": 0.231,
+          "t_stat": 1.612,
+          "p_value": 0.10693441074891785,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 155,
+          "mean_pct": 0.832,
+          "win_rate_pct": 60.65,
+          "unconditional_pct": 0.124,
+          "excess_pct": 0.749,
+          "nw_se_pct": 0.359,
+          "t_stat": 2.088,
+          "p_value": 0.03678082270889482,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "放量跌": {
+        "1d": {
+          "samples": 88,
+          "mean_pct": 0.204,
+          "win_rate_pct": 61.36,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.199,
+          "nw_se_pct": 0.167,
+          "t_stat": 1.193,
+          "p_value": 0.232982309338312,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 88,
+          "mean_pct": 0.448,
+          "win_rate_pct": 57.95,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.427,
+          "nw_se_pct": 0.258,
+          "t_stat": 1.659,
+          "p_value": 0.09714870301998624,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 88,
+          "mean_pct": 0.527,
+          "win_rate_pct": 63.64,
+          "unconditional_pct": 0.06,
+          "excess_pct": 0.482,
+          "nw_se_pct": 0.378,
+          "t_stat": 1.273,
+          "p_value": 0.2029839267095519,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 88,
+          "mean_pct": 1.363,
+          "win_rate_pct": 65.91,
+          "unconditional_pct": 0.124,
+          "excess_pct": 1.278,
+          "nw_se_pct": 0.491,
+          "t_stat": 2.605,
+          "p_value": 0.009179104286758388,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量涨": {
+        "1d": {
+          "samples": 499,
+          "mean_pct": -0.05,
+          "win_rate_pct": 50.3,
+          "unconditional_pct": 0.011,
+          "excess_pct": -0.075,
+          "nw_se_pct": 0.06,
+          "t_stat": -1.233,
+          "p_value": 0.21757396118454597,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 499,
+          "mean_pct": -0.121,
+          "win_rate_pct": 53.51,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.188,
+          "nw_se_pct": 0.104,
+          "t_stat": -1.811,
+          "p_value": 0.07020333418065261,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 499,
+          "mean_pct": -0.258,
+          "win_rate_pct": 49.9,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.385,
+          "nw_se_pct": 0.139,
+          "t_stat": -2.761,
+          "p_value": 0.005764602129179841,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 499,
+          "mean_pct": -0.405,
+          "win_rate_pct": 49.7,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.642,
+          "nw_se_pct": 0.21,
+          "t_stat": -3.05,
+          "p_value": 0.0022864038146960253,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量平": {
+        "1d": {
+          "samples": 977,
+          "mean_pct": -0.062,
+          "win_rate_pct": 49.74,
+          "unconditional_pct": 0.011,
+          "excess_pct": -0.111,
+          "nw_se_pct": 0.045,
+          "t_stat": -2.473,
+          "p_value": 0.013389587554243354,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 977,
+          "mean_pct": -0.155,
+          "win_rate_pct": 46.37,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.288,
+          "nw_se_pct": 0.09,
+          "t_stat": -3.212,
+          "p_value": 0.0013183751840081248,
+          "bonferroni_significant": true,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 975,
+          "mean_pct": -0.177,
+          "win_rate_pct": 47.79,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.36,
+          "nw_se_pct": 0.126,
+          "t_stat": -2.853,
+          "p_value": 0.004337435673968937,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 972,
+          "mean_pct": -0.095,
+          "win_rate_pct": 50.72,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.333,
+          "nw_se_pct": 0.2,
+          "t_stat": -1.668,
+          "p_value": 0.0953069900214576,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量跌": {
+        "1d": {
+          "samples": 527,
+          "mean_pct": -0.03,
+          "win_rate_pct": 55.03,
+          "unconditional_pct": 0.011,
+          "excess_pct": -0.05,
+          "nw_se_pct": 0.062,
+          "t_stat": -0.817,
+          "p_value": 0.4138459104845129,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 525,
+          "mean_pct": -0.054,
+          "win_rate_pct": 51.81,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.108,
+          "nw_se_pct": 0.105,
+          "t_stat": -1.024,
+          "p_value": 0.3057272679439951,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 525,
+          "mean_pct": 0.01,
+          "win_rate_pct": 53.33,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.061,
+          "nw_se_pct": 0.138,
+          "t_stat": -0.441,
+          "p_value": 0.6591536198101593,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 524,
+          "mean_pct": -0.073,
+          "win_rate_pct": 52.29,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.242,
+          "nw_se_pct": 0.186,
+          "t_stat": -1.299,
+          "p_value": 0.19387056290641203,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量涨": {
+        "1d": {
+          "samples": 84,
+          "mean_pct": 0.031,
+          "win_rate_pct": 50.0,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.021,
+          "nw_se_pct": 0.203,
+          "t_stat": 0.102,
+          "p_value": 0.9183796615004287,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 84,
+          "mean_pct": -0.246,
+          "win_rate_pct": 54.76,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.289,
+          "nw_se_pct": 0.337,
+          "t_stat": -0.856,
+          "p_value": 0.3922148104824932,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 84,
+          "mean_pct": -0.056,
+          "win_rate_pct": 52.38,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.119,
+          "nw_se_pct": 0.373,
+          "t_stat": -0.319,
+          "p_value": 0.7496025269101929,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 84,
+          "mean_pct": 0.141,
+          "win_rate_pct": 63.1,
+          "unconditional_pct": 0.124,
+          "excess_pct": 0.017,
+          "nw_se_pct": 0.627,
+          "t_stat": 0.027,
+          "p_value": 0.9782163075058995,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量平": {
+        "1d": {
+          "samples": 205,
+          "mean_pct": 0.102,
+          "win_rate_pct": 53.17,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.098,
+          "nw_se_pct": 0.083,
+          "t_stat": 1.179,
+          "p_value": 0.2385296614909166,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 205,
+          "mean_pct": 0.274,
+          "win_rate_pct": 56.59,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.258,
+          "nw_se_pct": 0.162,
+          "t_stat": 1.595,
+          "p_value": 0.11082182311864097,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 205,
+          "mean_pct": 0.493,
+          "win_rate_pct": 60.0,
+          "unconditional_pct": 0.06,
+          "excess_pct": 0.466,
+          "nw_se_pct": 0.206,
+          "t_stat": 2.265,
+          "p_value": 0.023482231900938566,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 205,
+          "mean_pct": 0.223,
+          "win_rate_pct": 54.63,
+          "unconditional_pct": 0.124,
+          "excess_pct": 0.107,
+          "nw_se_pct": 0.321,
+          "t_stat": 0.333,
+          "p_value": 0.7395022847794321,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量跌": {
+        "1d": {
+          "samples": 105,
+          "mean_pct": 0.138,
+          "win_rate_pct": 63.81,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.132,
+          "nw_se_pct": 0.213,
+          "t_stat": 0.617,
+          "p_value": 0.5371000834765876,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 105,
+          "mean_pct": 0.498,
+          "win_rate_pct": 60.0,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.482,
+          "nw_se_pct": 0.34,
+          "t_stat": 1.418,
+          "p_value": 0.15622617711844877,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 105,
+          "mean_pct": 0.716,
+          "win_rate_pct": 66.67,
+          "unconditional_pct": 0.06,
+          "excess_pct": 0.681,
+          "nw_se_pct": 0.457,
+          "t_stat": 1.491,
+          "p_value": 0.13605662210233815,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 104,
+          "mean_pct": 0.83,
+          "win_rate_pct": 58.65,
+          "unconditional_pct": 0.124,
+          "excess_pct": 0.733,
+          "nw_se_pct": 0.669,
+          "t_stat": 1.096,
+          "p_value": 0.2731997084165352,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "current": {
+        "trade_date": "20261023",
+        "grid": "平量涨",
+        "ratio": 1.187,
+        "history": {
+          "1d": {
+            "samples": 499,
+            "mean_pct": -0.05,
+            "win_rate_pct": 50.3,
+            "unconditional_pct": 0.011,
+            "excess_pct": -0.075,
+            "nw_se_pct": 0.06,
+            "t_stat": -1.233,
+            "p_value": 0.21757396118454597,
+            "bonferroni_significant": false,
+            "insufficient_samples": false
+          },
+          "3d": {
+            "samples": 499,
+            "mean_pct": -0.121,
+            "win_rate_pct": 53.51,
+            "unconditional_pct": 0.034,
+            "excess_pct": -0.188,
+            "nw_se_pct": 0.104,
+            "t_stat": -1.811,
+            "p_value": 0.07020333418065261,
+            "bonferroni_significant": false,
+            "insufficient_samples": false
+          },
+          "5d": {
+            "samples": 499,
+            "mean_pct": -0.258,
+            "win_rate_pct": 49.9,
+            "unconditional_pct": 0.06,
+            "excess_pct": -0.385,
+            "nw_se_pct": 0.139,
+            "t_stat": -2.761,
+            "p_value": 0.005764602129179841,
+            "bonferroni_significant": false,
+            "insufficient_samples": false
+          },
+          "10d": {
+            "samples": 499,
+            "mean_pct": -0.405,
+            "win_rate_pct": 49.7,
+            "unconditional_pct": 0.124,
+            "excess_pct": -0.642,
+            "nw_se_pct": 0.21,
+            "t_stat": -3.05,
+            "p_value": 0.0022864038146960253,
+            "bonferroni_significant": false,
+            "insufficient_samples": false
+          }
+        }
+      }
+    },
+    "high": {
+      "放量涨": {
+        "1d": {
+          "samples": 146,
+          "mean_pct": 0.38,
+          "win_rate_pct": 60.27,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.388,
+          "nw_se_pct": 0.148,
+          "t_stat": 2.629,
+          "p_value": 0.008569738648973035,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 146,
+          "mean_pct": 0.852,
+          "win_rate_pct": 60.27,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.862,
+          "nw_se_pct": 0.358,
+          "t_stat": 2.409,
+          "p_value": 0.015978244292724653,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 146,
+          "mean_pct": 1.01,
+          "win_rate_pct": 59.59,
+          "unconditional_pct": 0.06,
+          "excess_pct": 1.001,
+          "nw_se_pct": 0.402,
+          "t_stat": 2.491,
+          "p_value": 0.01273294977064754,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 146,
+          "mean_pct": 1.608,
+          "win_rate_pct": 71.23,
+          "unconditional_pct": 0.124,
+          "excess_pct": 1.563,
+          "nw_se_pct": 0.479,
+          "t_stat": 3.265,
+          "p_value": 0.0010958462384624834,
+          "bonferroni_significant": true,
+          "insufficient_samples": false
+        }
+      },
+      "放量平": {
+        "1d": {
+          "samples": 68,
+          "mean_pct": 0.171,
+          "win_rate_pct": 57.35,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.163,
+          "nw_se_pct": 0.138,
+          "t_stat": 1.179,
+          "p_value": 0.23840347388991912,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 68,
+          "mean_pct": 0.594,
+          "win_rate_pct": 51.47,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.574,
+          "nw_se_pct": 0.286,
+          "t_stat": 2.004,
+          "p_value": 0.04509899205463652,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 68,
+          "mean_pct": 0.678,
+          "win_rate_pct": 58.82,
+          "unconditional_pct": 0.06,
+          "excess_pct": 0.633,
+          "nw_se_pct": 0.412,
+          "t_stat": 1.536,
+          "p_value": 0.12450997443467804,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 68,
+          "mean_pct": 1.427,
+          "win_rate_pct": 61.76,
+          "unconditional_pct": 0.124,
+          "excess_pct": 1.334,
+          "nw_se_pct": 0.671,
+          "t_stat": 1.989,
+          "p_value": 0.04672964697721427,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "放量跌": {
+        "1d": {
+          "samples": 44,
+          "mean_pct": 0.491,
+          "win_rate_pct": 72.73,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.487,
+          "nw_se_pct": 0.202,
+          "t_stat": 2.417,
+          "p_value": 0.015635696676669975,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 44,
+          "mean_pct": 0.677,
+          "win_rate_pct": 54.55,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.653,
+          "nw_se_pct": 0.361,
+          "t_stat": 1.805,
+          "p_value": 0.07100503881525144,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 44,
+          "mean_pct": 0.97,
+          "win_rate_pct": 61.36,
+          "unconditional_pct": 0.06,
+          "excess_pct": 0.924,
+          "nw_se_pct": 0.464,
+          "t_stat": 1.993,
+          "p_value": 0.04629458020819199,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 44,
+          "mean_pct": 1.821,
+          "win_rate_pct": 75.0,
+          "unconditional_pct": 0.124,
+          "excess_pct": 1.723,
+          "nw_se_pct": 0.773,
+          "t_stat": 2.228,
+          "p_value": 0.025886466156328503,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量涨": {
+        "1d": {
+          "samples": 478,
+          "mean_pct": -0.052,
+          "win_rate_pct": 51.05,
+          "unconditional_pct": 0.011,
+          "excess_pct": -0.077,
+          "nw_se_pct": 0.061,
+          "t_stat": -1.25,
+          "p_value": 0.21139044643141547,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 478,
+          "mean_pct": -0.089,
+          "win_rate_pct": 53.56,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.147,
+          "nw_se_pct": 0.106,
+          "t_stat": -1.393,
+          "p_value": 0.16366452940253884,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 478,
+          "mean_pct": -0.205,
+          "win_rate_pct": 50.84,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.319,
+          "nw_se_pct": 0.145,
+          "t_stat": -2.195,
+          "p_value": 0.028178245135020985,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 478,
+          "mean_pct": -0.18,
+          "win_rate_pct": 52.09,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.365,
+          "nw_se_pct": 0.224,
+          "t_stat": -1.633,
+          "p_value": 0.10255522171216824,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量平": {
+        "1d": {
+          "samples": 776,
+          "mean_pct": -0.04,
+          "win_rate_pct": 50.0,
+          "unconditional_pct": 0.011,
+          "excess_pct": -0.07,
+          "nw_se_pct": 0.045,
+          "t_stat": -1.539,
+          "p_value": 0.12374721302198521,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 776,
+          "mean_pct": -0.086,
+          "win_rate_pct": 48.45,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.164,
+          "nw_se_pct": 0.089,
+          "t_stat": -1.85,
+          "p_value": 0.06432719363602712,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 776,
+          "mean_pct": -0.045,
+          "win_rate_pct": 50.13,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.145,
+          "nw_se_pct": 0.126,
+          "t_stat": -1.149,
+          "p_value": 0.25036117378324607,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 775,
+          "mean_pct": 0.068,
+          "win_rate_pct": 53.55,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.078,
+          "nw_se_pct": 0.2,
+          "t_stat": -0.39,
+          "p_value": 0.6965183965841846,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "平量跌": {
+        "1d": {
+          "samples": 402,
+          "mean_pct": -0.003,
+          "win_rate_pct": 55.97,
+          "unconditional_pct": 0.011,
+          "excess_pct": -0.016,
+          "nw_se_pct": 0.07,
+          "t_stat": -0.23,
+          "p_value": 0.8179779882330804,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 401,
+          "mean_pct": -0.023,
+          "win_rate_pct": 51.62,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.067,
+          "nw_se_pct": 0.119,
+          "t_stat": -0.559,
+          "p_value": 0.5758645729923799,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 401,
+          "mean_pct": 0.048,
+          "win_rate_pct": 55.11,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.014,
+          "nw_se_pct": 0.15,
+          "t_stat": -0.09,
+          "p_value": 0.9279039858531906,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 400,
+          "mean_pct": 0.031,
+          "win_rate_pct": 52.25,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.109,
+          "nw_se_pct": 0.206,
+          "t_stat": -0.526,
+          "p_value": 0.5987759165760458,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量涨": {
+        "1d": {
+          "samples": 185,
+          "mean_pct": 0.04,
+          "win_rate_pct": 51.89,
+          "unconditional_pct": 0.011,
+          "excess_pct": 0.03,
+          "nw_se_pct": 0.112,
+          "t_stat": 0.27,
+          "p_value": 0.7872891458359359,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 185,
+          "mean_pct": -0.103,
+          "win_rate_pct": 57.3,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.147,
+          "nw_se_pct": 0.217,
+          "t_stat": -0.678,
+          "p_value": 0.49773240597714796,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 185,
+          "mean_pct": 0.02,
+          "win_rate_pct": 57.84,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.042,
+          "nw_se_pct": 0.261,
+          "t_stat": -0.163,
+          "p_value": 0.8706418995543385,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 185,
+          "mean_pct": -0.236,
+          "win_rate_pct": 55.68,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.385,
+          "nw_se_pct": 0.423,
+          "t_stat": -0.91,
+          "p_value": 0.36291711313058306,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量平": {
+        "1d": {
+          "samples": 493,
+          "mean_pct": -0.006,
+          "win_rate_pct": 50.91,
+          "unconditional_pct": 0.011,
+          "excess_pct": -0.021,
+          "nw_se_pct": 0.055,
+          "t_stat": -0.373,
+          "p_value": 0.7088545771418671,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 493,
+          "mean_pct": -0.005,
+          "win_rate_pct": 50.3,
+          "unconditional_pct": 0.034,
+          "excess_pct": -0.047,
+          "nw_se_pct": 0.111,
+          "t_stat": -0.423,
+          "p_value": 0.6724922726206246,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 491,
+          "mean_pct": -0.039,
+          "win_rate_pct": 50.92,
+          "unconditional_pct": 0.06,
+          "excess_pct": -0.119,
+          "nw_se_pct": 0.157,
+          "t_stat": -0.762,
+          "p_value": 0.44596357927243,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 489,
+          "mean_pct": -0.137,
+          "win_rate_pct": 49.49,
+          "unconditional_pct": 0.124,
+          "excess_pct": -0.316,
+          "nw_se_pct": 0.238,
+          "t_stat": -1.328,
+          "p_value": 0.18420906155537398,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "缩量跌": {
+        "1d": {
+          "samples": 274,
+          "mean_pct": -0.014,
+          "win_rate_pct": 56.2,
+          "unconditional_pct": 0.011,
+          "excess_pct": -0.028,
+          "nw_se_pct": 0.111,
+          "t_stat": -0.251,
+          "p_value": 0.8020226025311276,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "3d": {
+          "samples": 273,
+          "mean_pct": 0.157,
+          "win_rate_pct": 56.78,
+          "unconditional_pct": 0.034,
+          "excess_pct": 0.136,
+          "nw_se_pct": 0.21,
+          "t_stat": 0.65,
+          "p_value": 0.5155839205768926,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "5d": {
+          "samples": 273,
+          "mean_pct": 0.238,
+          "win_rate_pct": 57.88,
+          "unconditional_pct": 0.06,
+          "excess_pct": 0.197,
+          "nw_se_pct": 0.284,
+          "t_stat": 0.694,
+          "p_value": 0.4879844819683955,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        },
+        "10d": {
+          "samples": 272,
+          "mean_pct": 0.277,
+          "win_rate_pct": 55.51,
+          "unconditional_pct": 0.124,
+          "excess_pct": 0.169,
+          "nw_se_pct": 0.402,
+          "t_stat": 0.42,
+          "p_value": 0.6747615949415029,
+          "bonferroni_significant": false,
+          "insufficient_samples": false
+        }
+      },
+      "current": {
+        "trade_date": "20261023",
+        "grid": "平量涨",
+        "ratio": 1.187,
+        "history": {
+          "1d": {
+            "samples": 478,
+            "mean_pct": -0.052,
+            "win_rate_pct": 51.05,
+            "unconditional_pct": 0.011,
+            "excess_pct": -0.077,
+            "nw_se_pct": 0.061,
+            "t_stat": -1.25,
+            "p_value": 0.21139044643141547,
+            "bonferroni_significant": false,
+            "insufficient_samples": false
+          },
+          "3d": {
+            "samples": 478,
+            "mean_pct": -0.089,
+            "win_rate_pct": 53.56,
+            "unconditional_pct": 0.034,
+            "excess_pct": -0.147,
+            "nw_se_pct": 0.106,
+            "t_stat": -1.393,
+            "p_value": 0.16366452940253884,
+            "bonferroni_significant": false,
+            "insufficient_samples": false
+          },
+          "5d": {
+            "samples": 478,
+            "mean_pct": -0.205,
+            "win_rate_pct": 50.84,
+            "unconditional_pct": 0.06,
+            "excess_pct": -0.319,
+            "nw_se_pct": 0.145,
+            "t_stat": -2.195,
+            "p_value": 0.028178245135020985,
+            "bonferroni_significant": false,
+            "insufficient_samples": false
+          },
+          "10d": {
+            "samples": 478,
+            "mean_pct": -0.18,
+            "win_rate_pct": 52.09,
+            "unconditional_pct": 0.124,
+            "excess_pct": -0.365,
+            "nw_se_pct": 0.224,
+            "t_stat": -1.633,
+            "p_value": 0.10255522171216824,
+            "bonferroni_significant": false,
+            "insufficient_samples": false
+          }
+        }
+      }
+    }
+  }
+}

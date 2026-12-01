@@ -1,0 +1,73 @@
+# 密钥 / 本地配置（切勿提交）
+.env
+*.env
+backend/.env
+.claude_brief.md
+.*-brief.md
+.claude/settings.local.json
+
+# 数据库与备份
+*.db
+*.db-shm
+*.db-wal
+backend/reviews.db
+backend/reviews.db.bak-*
+backups/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Node / Next
+node_modules/
+.next/
+out/
+frontend/.next/
+frontend/.next-prod/
+frontend/.next-demo/
+frontend/node_modules/
+next-env.d.ts
+*.tsbuildinfo
+.env.local
+*.log
+.DS_Store
+
+# 运行时缓存 / 可再生数据
+logs/
+*.tmp
+*.bak
+backend/backtests/output/
+backend/market_overview_cache.json
+证券名称缓存.json
+交易日历缓存.json
+交易履历缓存.json
+backend/news_history.json
+backend/concept_cache.json
+backend/concept_board_map.json
+backend/market_amount_history.json
+backend/audit_reports/
+backend/research/cache/
+
+# 归档
+archive/
+
+# 本地工作树残件 / 运行时状态 / 数据库备份残件
+worktrees/
+backend/board_flip_state.json
+backend/reviews.db.mac-*
+
+# herdr 多智能体状态握手文件（运行时，不入库；handoff.sh 入库）
+.herdr/*
+!.herdr/handoff.sh
+
+# 本地临时 HOME（chrome 测试 profile 等）
+.tmp-home/
+
+# 2026-10-30 安全审查 C1：本机脚本写密钥（安装脚本生成，0600）
+backend/.write_secret
+
+# 全局优化摸底包（本地）
+.global_optimization_brief.md

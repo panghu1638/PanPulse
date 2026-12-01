@@ -1,0 +1,26 @@
+{
+  "_note": "中央汇金/汇金资管 2025 年报前十大持有人口径（Wind 统计，2026-03 披露）。历史标签：2026-05-01 起定期报告停止披露前十大持有人，非当前持仓。转录自汪汪队ETF跟踪器页面（引国信证券《中国机构配置手册(2026版)之ETF篇》），未独立复核。",
+  "as_of": "2025年报",
+  "items": [
+    {"code": "510300", "name": "沪深300ETF华泰柏瑞", "holding_yi_share": 735.1},
+    {"code": "510310", "name": "沪深300ETF易方达", "holding_yi_share": 558.9},
+    {"code": "510050", "name": "上证50ETF华夏", "holding_yi_share": 487.6},
+    {"code": "510330", "name": "沪深300ETF华夏", "holding_yi_share": 420.3},
+    {"code": "159919", "name": "沪深300ETF嘉实", "holding_yi_share": 355.0},
+    {"code": "512100", "name": "中证1000ETF南方", "holding_yi_share": 221.7},
+    {"code": "588080", "name": "科创50ETF易方达", "holding_yi_share": 216.1},
+    {"code": "159915", "name": "创业板ETF易方达", "holding_yi_share": 170.2},
+    {"code": "510500", "name": "中证500ETF南方", "holding_yi_share": 142.2},
+    {"code": "159845", "name": "中证1000ETF华夏", "holding_yi_share": 137.3},
+    {"code": "560010", "name": "中证1000ETF广发", "holding_yi_share": 105.5},
+    {"code": "510180", "name": "上证180ETF华安", "holding_yi_share": 52.3},
+    {"code": "159629", "name": "中证1000ETF富国", "holding_yi_share": 36.3},
+    {"code": "510230", "name": "金融ETF国泰", "holding_yi_share": 25.6},
+    {"code": "159922", "name": "中证500ETF嘉实", "holding_yi_share": 23.1},
+    {"code": "512500", "name": "中证500ETF华夏", "holding_yi_share": 20.5},
+    {"code": "515800", "name": "中证800ETF汇添富", "holding_yi_share": 13.1},
+    {"code": "159952", "name": "创业板ETF广发", "holding_yi_share": 10.9},
+    {"code": "588050", "name": "科创50ETF工银", "holding_yi_share": 9.7},
+    {"code": "159901", "name": "深证100ETF易方达", "holding_yi_share": 7.2}
+  ]
+}

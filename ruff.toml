@@ -1,0 +1,5 @@
+target-version = "py312"
+include = ["backend/**/*.py", "tests/**/*.py"]
+
+[lint]
+select = ["E9", "F821"]

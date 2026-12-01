@@ -1,0 +1,198 @@
+import { describe, expect, it } from "vitest";
+import type { DirectSectorFundItem, DirectSectorFundSnapshot } from "@/types";
+import { buildCanonicalRadarGroups, buildExclusiveRadarGroups, buildRadarHealth, matchRadarBoard, radarStructureSummary, uniqueRadarItems } from "@/components/sectorRadarModel";
+import { createRequestVersionTracker } from "@/components/useRequestVersionGuard";
+
+
+const item = (sector: string, boardCode: string): DirectSectorFundItem => ({
+  sector,
+  side: "technology",
+  cluster: "测试",
+  board_code: boardCode,
+  board_name: sector,
+  board_kind: "theme",
+  today_net_yi: 10,
+  five_day_net_yi: 20,
+  ten_day_net_yi: 30,
+  pct_chg: 2,
+  amount_yi: 100,
+  turnover_pct: 6,
+  up: 8,
+  down: 2,
+  flat: 0,
+  up_ratio: 80,
+  state: "active_reflow",
+  state_label: "主动回流",
+  conclusion: "测试",
+  is_dynamic: true,
+  flow_rate_pct: 10,
+  flow_delta_yi: 2,
+  score: 80,
+  lifecycle: "launch",
+  lifecycle_label: "启动",
+  is_new_entry: true,
+});
+
+const snapshot = (overrides: Partial<DirectSectorFundSnapshot> = {}): DirectSectorFundSnapshot => ({
+  schema_version: 3,
+  status: "ready",
+  status_label: "板块雷达正常",
+  trade_date: "2026-07-24",
+  generated_at: "2026-07-24T15:00:00+08:00",
+  source: "eastmoney_sector_fund_flow",
+  source_label: "东方财富板块主力资金",
+  method: "test",
+  detail: "test",
+  items: [],
+  radar: {
+    headline: "test",
+    mainlines: [],
+    new_entries: [],
+    risks: [],
+    clusters: [],
+    fixed_count: 0,
+    dynamic_count: 0,
+  },
+  ...overrides,
+});
+
+describe("sector radar V3 model", () => {
+  it("uses the workbench verdict as the only source for spotlight lanes", () => {
+    const canonicalMainline = item("统一主线", "BK1");
+    const canonicalRisk = item("统一风险", "BK2");
+    const waiting = item("等待板块", "BK3");
+    const withoutVerdict = item("无判词板块", "BK4");
+    const groups = buildCanonicalRadarGroups(snapshot({
+      items: [canonicalMainline, canonicalRisk, waiting, withoutVerdict],
+      radar: {
+        headline: "legacy radar verdict",
+        mainlines: [canonicalRisk],
+        new_entries: [],
+        risks: [canonicalMainline],
+        clusters: [],
+        fixed_count: 4,
+        dynamic_count: 0,
+      },
+    }), {
+      统一主线: { decision_state: "mainline", decision_label: "主线确认" },
+      统一风险: { decision_state: "retreat", decision_label: "退潮回避" },
+      等待板块: { decision_state: "watch", decision_label: "等待确认" },
+    });
+
+    expect(groups.find((group) => group.key === "mainlines")?.items.map((entry) => entry.sector)).toEqual(["统一主线"]);
+    expect(groups.find((group) => group.key === "risks")?.items.map((entry) => entry.sector)).toEqual(["统一风险"]);
+    expect(groups.flatMap((group) => group.items).map((entry) => entry.sector)).not.toContain("无判词板块");
+    expect(groups.flatMap((group) => group.items).map((entry) => entry.sector)).not.toContain("等待板块");
+  });
+
+  it("keeps one spotlight card per theme family, strongest board first", () => {
+    const computeA = { ...item("算力硬件", "BK10"), score: 83 };
+    const computeB = { ...item("光通信", "BK11"), score: 81 };
+    const computeC = { ...item("CPO", "BK12"), score: 79 };
+    const resource = { ...item("稀土永磁", "BK20"), score: 70 };
+    const groups = buildCanonicalRadarGroups(snapshot({ items: [computeB, computeC, computeA, resource] }), {
+      算力硬件: { decision_state: "mainline", decision_label: "共振确认", family: "通信算力", family_member_count: 3 },
+      光通信: { decision_state: "mainline", decision_label: "共振确认", family: "通信算力", family_member_count: 3 },
+      CPO: { decision_state: "mainline", decision_label: "共振确认", family: "通信算力", family_member_count: 3 },
+      稀土永磁: { decision_state: "mainline", decision_label: "共振确认", family: "资源周期", family_member_count: 1 },
+    });
+
+    const mainlines = groups.find((group) => group.key === "mainlines")?.items.map((entry) => entry.sector);
+    expect(mainlines).toEqual(["算力硬件", "稀土永磁"]);
+  });
+
+  it("surfaces strong single-day reflows by today net before composite score", () => {
+    const liquid = { ...item("液冷服务器", "BK1138"), score: 65, today_net_yi: 86.54 };
+    const robot = { ...item("机器人", "BK1090"), score: 60, today_net_yi: 81.4 };
+    const grain = { ...item("粮食概念", "BK1086"), score: 86, today_net_yi: 7.27 };
+    const computeSibling = { ...item("数据中心", "BK0922"), score: 75, today_net_yi: 51.06 };
+    const groups = buildCanonicalRadarGroups(snapshot({ items: [grain, computeSibling, liquid, robot] }), {
+      液冷服务器: { decision_state: "reflow", decision_label: "主动回流", family: "通信算力", family_member_count: 2 },
+      数据中心: { decision_state: "reflow", decision_label: "主动回流", family: "通信算力", family_member_count: 2 },
+      机器人: { decision_state: "reflow", decision_label: "主动回流", family: "基建制造", family_member_count: 1 },
+      粮食概念: { decision_state: "reflow", decision_label: "主动回流", family: "粮食概念", family_member_count: 1 },
+    });
+
+    const reflows = groups.find((group) => group.key === "new")?.items.map((entry) => entry.sector);
+    expect(reflows).toEqual(["液冷服务器", "机器人", "粮食概念"]);
+  });
+
+  it("lets the mainline lane claim a family before the risk lane shows its divergent member", () => {
+    const mainlineBoard = { ...item("算力硬件", "BK10"), score: 83 };
+    const divergentBoard = { ...item("光模块", "BK11"), score: 20 };
+    const groups = buildCanonicalRadarGroups(snapshot({ items: [mainlineBoard, divergentBoard] }), {
+      算力硬件: { decision_state: "mainline", decision_label: "共振确认", family: "通信算力", family_member_count: 2 },
+      光模块: { decision_state: "retreat", decision_label: "退潮回避", family: "通信算力", family_member_count: 2 },
+    });
+
+    expect(groups.find((group) => group.key === "mainlines")?.items.map((entry) => entry.sector)).toEqual(["算力硬件"]);
+    expect(groups.find((group) => group.key === "risks")?.items).toHaveLength(0);
+  });
+
+  it("keeps spotlight lanes exclusive with risk taking precedence", () => {
+    const duplicate = item("重复板块", "BK1");
+    const groups = buildExclusiveRadarGroups(snapshot({
+      items: [duplicate],
+      radar: {
+        headline: "test",
+        mainlines: [duplicate],
+        new_entries: [duplicate],
+        risks: [duplicate],
+        clusters: [],
+        fixed_count: 0,
+        dynamic_count: 1,
+      },
+    }));
+    expect(groups.find((group) => group.key === "risks")?.items).toHaveLength(1);
+    expect(groups.find((group) => group.key === "mainlines")?.items).toHaveLength(0);
+    expect(groups.find((group) => group.key === "new")?.items).toHaveLength(0);
+  });
+
+  it("deduplicates aliases that share the same board code", () => {
+    const canonical = item("CPO", "BK1128");
+    const alias = item("CPO概念", "BK1128");
+
+    expect(uniqueRadarItems([canonical, alias])).toEqual([canonical]);
+  });
+
+  it("treats backend snapshot age as seconds", () => {
+    const health = buildRadarHealth(snapshot({
+      items: [item("测试", "BK2")],
+      coverage: 100,
+      confidence_score: 90,
+      snapshot_age_seconds: 120,
+    }), Date.parse("2026-07-24T15:10:00+08:00"));
+    expect(health.ageMinutes).toBe(2);
+    expect(health.ageLabel).toBe("2分钟前");
+  });
+
+  it("rejects stale request tokens", () => {
+    const tracker = createRequestVersionTracker();
+    const first = tracker.begin("radar");
+    const second = tracker.begin("radar");
+    expect(tracker.isLatest(first)).toBe(false);
+    expect(tracker.isLatest(second)).toBe(true);
+  });
+
+  it("opens the leading semiconductor subsector instead of the broad parent board", () => {
+    const semiconductor = {
+      ...item("半导体", "BK1036"),
+      taxonomy_level: "parent" as const,
+      structure_label: "内部强分化",
+      structure_conclusion: "半导体设备领涨，其余细分尚未共振。",
+      leading_subsector: "半导体设备",
+      leading_subsector_board_code: "BK1326",
+      leading_subsector_pct: 3.18,
+      strong_subsector_count: 1,
+      subsector_count: 5,
+    };
+    const boards = [
+      { code: "BK1036", name: "半导体", kind: "industry" as const, pct_chg: 0.1, amount_yi: 3000, turnover_pct: 2, is_focus: true },
+      { code: "BK1326", name: "半导体设备", kind: "industry" as const, pct_chg: 3.18, amount_yi: 645, turnover_pct: 4, is_focus: true },
+    ];
+
+    expect(matchRadarBoard(semiconductor, boards)?.code).toBe("BK1326");
+    expect(radarStructureSummary(semiconductor)).toContain("半导体设备 +3.2%");
+    expect(radarStructureSummary(semiconductor)).toContain("1/5转强");
+  });
+});

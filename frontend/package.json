@@ -1,0 +1,47 @@
+{
+  "name": "stock-review-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/run-next.mjs dev",
+    "build": "next build",
+    "build:demo": "NEXT_DEMO_EXPORT=1 next build",
+    "start": "node scripts/run-next.mjs start",
+    "start:remote": "node scripts/run-next.mjs start --remote",
+    "lint": "eslint . --max-warnings=0",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "dayjs": "1.11.13",
+    "echarts": "6.1.0",
+    "echarts-for-react": "3.0.6",
+    "html-to-image": "^1.11.11",
+    "lucide-react": "^0.468.0",
+    "next": "16.2.11",
+    "react": "18.3.1",
+    "react-dom": "18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "@types/react": "18.3.3",
+    "@types/react-dom": "18.3.0",
+    "@types/react-test-renderer": "^18.3.1",
+    "autoprefixer": "10.4.19",
+    "eslint": "9.39.5",
+    "eslint-config-next": "16.2.11",
+    "postcss": "8.5.26",
+    "react-test-renderer": "^18.3.1",
+    "tailwindcss": "3.4.7",
+    "typescript": "5.5.4",
+    "vitest": "4.1.10"
+  },
+  "overrides": {
+    "postcss": "8.5.26",
+    "sharp": "0.35.3"
+  },
+  "browserslist": [
+    "defaults",
+    "safari >= 15",
+    "ios_saf >= 15"
+  ]
+}
