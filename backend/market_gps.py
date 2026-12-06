@@ -408,6 +408,21 @@ def _forward_limit_change(features: dict[str, dict], dates: list[str],
     return int(future - current)
 
 
+def _forward_limit_down(features: dict[str, dict], dates: list[str],
+                        date_iso: str, offset: int = 1) -> int | None:
+    """T+offset 交易日跌停家数（2026-12-04 补：用于相似日次日跌停扩散风险证据）。
+    序列越界或目标日缺值 → None，绝不补零。"""
+    try:
+        idx = dates.index(date_iso)
+    except ValueError:
+        return None
+    j = idx + offset
+    if j < 0 or j >= len(dates):
+        return None
+    val = to_float(features[dates[j]].get("limit_down"))
+    return None if val is None else int(val)
+
+
 # ---------------- 主入口 ----------------
 
 def _resolve_query_date(dates: list[str], requested: str | None) -> str | None:
@@ -518,7 +533,14 @@ def get_market_gps(date_iso: str | None = None) -> dict:
 
     features = assemble_day_features(pulse_rows, regime_rows, fund_rows)
     band = build_phase_band(pulse_rows, dates, resolved)
-    today = {**band[-1], "debounce_days": DEBOUNCE_DAYS}
+    today_feats = features.get(resolved) or {}
+    today_ld = to_float(today_feats.get("limit_down"))
+    today = {
+        **band[-1],
+        "debounce_days": DEBOUNCE_DAYS,
+        "limit_down": None if today_ld is None else int(today_ld),
+        "main_net_ratio": to_float(today_feats.get("main_net_ratio")),
+    }
     # 标准化窗口=查询日之前（2026-10-08 审查 P2-6 修复）：此前用全量 dates
     # （含查询日之后），z-score 的 mean/std 泄漏未来分布——候选窗挡住了未来
     # 样本，标准化参数却随未来数据漂移，回看历史日时 Top5 排名与 similarity
@@ -576,6 +598,8 @@ def get_market_gps(date_iso: str | None = None) -> dict:
             t1_index_chg, t1_missing = _next_index_pct(index_series, date)
             row = pulse_rows.get(date) or {}
             phase = str(row.get("emotion_phase") or "") or None
+            day_feats = features.get(date) or {}
+            day_ld = to_float(day_feats.get("limit_down"))
             analogs.append({
                 "date": date,
                 "rank": entry["rank"],
@@ -587,8 +611,11 @@ def get_market_gps(date_iso: str | None = None) -> dict:
                 "phase_label": (
                     str(row.get("emotion_phase_label") or "") or PHASE_LABELS.get(phase or "", phase)
                 ) if phase else None,
+                "limit_down": None if day_ld is None else int(day_ld),
+                "main_net_ratio": to_float(day_feats.get("main_net_ratio")),
                 "t1_limit_change": _forward_limit_change(features, dates, date, 1),
                 "t3_limit_change": _forward_limit_change(features, dates, date, 3),
+                "t1_limit_down": _forward_limit_down(features, dates, date, 1),
                 "t1_index_chg": t1_index_chg,
                 "t1_index_missing": t1_missing,
                 "verdict": outcome,

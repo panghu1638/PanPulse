@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import MarketGpsPanel, {
   analogCoolingSummary,
+  analogLimitDownSummary,
   todayPhaseNote,
 } from "@/components/market-heat/MarketGpsPanel";
 import type {
@@ -54,19 +55,22 @@ const analogs: MarketGpsAnalog[] = [
   {
     date: "2026-09-12", rank: 1, similarity: 0.92, distance: 0.31, common_dims: 12,
     confidence: "confirmed", phase: "repair", phase_label: "修复",
-    t1_limit_change: -13, t3_limit_change: -21, t1_index_chg: -0.8,
+    limit_down: 15, main_net_ratio: -1.51,
+    t1_limit_change: -13, t3_limit_change: -21, t1_limit_down: 22, t1_index_chg: -0.8,
     t1_index_missing: false, verdict: "hit",
   },
   {
     date: "2026-08-27", rank: 2, similarity: 0.89, distance: 0.36, common_dims: 8,
     confidence: "partial", phase: "repair", phase_label: "修复",
-    t1_limit_change: 3, t3_limit_change: 5, t1_index_chg: 0.4,
+    limit_down: 3, main_net_ratio: 0.42,
+    t1_limit_change: 3, t3_limit_change: 5, t1_limit_down: 4, t1_index_chg: 0.4,
     t1_index_missing: false, verdict: "miss",
   },
   {
     date: "2026-07-15", rank: 3, similarity: 0.86, distance: 0.41, common_dims: 12,
     confidence: "confirmed", phase: "divergence", phase_label: "分歧",
-    t1_limit_change: null, t3_limit_change: null, t1_index_chg: null,
+    limit_down: null, main_net_ratio: null,
+    t1_limit_change: null, t3_limit_change: null, t1_limit_down: null, t1_index_chg: null,
     t1_index_missing: true, verdict: null,
   },
 ];
@@ -168,8 +172,12 @@ describe("市场GPS面板 · 正常渲染", () => {
     expect(html).toContain("共同可用维度 8/13");
   });
 
-  it("证据条：接力降温 + 判词命中聚合 + 档位参考只陈述证据不给指令", () => {
+  it("证据条：接力降温 + 跌停扩散 + 判词命中聚合 + 档位参考只陈述证据不给指令", () => {
     expect(html).toContain("相似日 T+1 接力降温 <b>1/2</b>");
+    expect(html).toContain("相似日 T+1 跌停扩散(≥15) <b>1/2</b>");
+    expect(html).toContain("22家");
+    expect(html).toContain("4家");
+    expect(html).toContain("当日主力净占比 -1.51%");
     expect(html).toContain("相似日判词命中 <b>1/2</b>");
     expect(html).toContain("以今日相位（修复）现有档位为基");
     expect(html).toContain("不构成操作指令");
@@ -211,6 +219,13 @@ describe("市场GPS · 纯函数口径", () => {
     expect(analogCoolingSummary(analogs)).toEqual({ cooled: 1, measured: 2 });
     expect(analogCoolingSummary([{ ...analogs[0], t1_limit_change: null }]))
       .toEqual({ cooled: 0, measured: 0 });
+  });
+
+  it("analogLimitDownSummary：缺档不计分母，≥15家计跌停扩散", () => {
+    expect(analogLimitDownSummary([])).toEqual({ spread: 0, measured: 0 });
+    expect(analogLimitDownSummary(analogs)).toEqual({ spread: 1, measured: 2 });
+    expect(analogLimitDownSummary([{ ...analogs[0], t1_limit_down: null }]))
+      .toEqual({ spread: 0, measured: 0 });
   });
 
   it("todayPhaseNote：confirmed/candidate/unknown 三态文案", () => {

@@ -305,7 +305,25 @@ def classify_emotion(m: dict, prev_phase: str) -> tuple[str, dict]:
             up_ratio >= 55 and limit_up >= th["repair_wave"]
             and limit_down <= 30 and prev_phase in ("ice", "retreat")
         )
-    flags = {"broad_oversold": broad_oversold, "repair_failed": repair_failed}
+    fund_ratio = _f(m.get("main_net_ratio"))
+    if fund_ratio is not None:
+        fund_outflow_div = (
+            fund_ratio <= REPAIR_BLOCK_FUND_RATIO_PCT
+            or (
+                fund_ratio <= REPAIR_BLOCK_FUND_WITH_LD_RATIO_PCT
+                and limit_down >= REPAIR_BLOCK_LIMIT_DOWN
+            )
+        )
+    else:
+        fund_outflow_div = (
+            limit_down >= REPAIR_BLOCK_LD_SURGE
+            and (limit_down - prev_limit_down) >= REPAIR_BLOCK_LD_DELTA
+        )
+    flags = {
+        "broad_oversold": broad_oversold,
+        "repair_failed": repair_failed,
+        "fund_outflow_divergence": fund_outflow_div,
+    }
 
     if broad_oversold:
         return "repair", flags
@@ -346,7 +364,7 @@ def classify_emotion(m: dict, prev_phase: str) -> tuple[str, dict]:
     if ferment_core and up_ratio >= 52 and limit_up >= th["ferment"]:
         return "ferment", flags
 
-    if m["relay_state"] == "repairing" or (up_ratio >= 45 and limit_down < 20):
+    if not fund_outflow_div and (m["relay_state"] == "repairing" or (up_ratio >= 45 and limit_down < 20)):
         return "repair", flags
     return "divergence", flags
 
@@ -373,6 +391,7 @@ def _apply_debounce(candidate: str, flags: dict, prev_row: dict | None) -> tuple
 def _phase_texts(phase: str, flags: dict, m: dict) -> dict:
     broad = flags.get("broad_oversold")
     repair_failed = flags.get("repair_failed")
+    fund_outflow_div = flags.get("fund_outflow_divergence")
     config = {
         "ice": {
             "posture": "等待拐点",
@@ -414,15 +433,23 @@ def _phase_texts(phase: str, flags: dict, m: dict) -> dict:
                 f"昨日普涨修复未能延续，涨停从 {m['previous_limit_up']} 家收缩到 {m['limit_up']} 家；"
                 "当前是强分歧，不是全面恐慌。"
                 if repair_failed else
+                "表面红盘但主力资金明显净流出或跌停抬头，属弱修复分歧而非真修复，严防次日反杀。"
+                if fund_outflow_div else
                 "资金与价格出现分歧，重点判断主线是良性换手还是开始退潮。"
             ),
             "action": (
                 "只看逆势抱团方向的最高辨识度核心"
-                if repair_failed else "只处理主线核心的分歧机会"
+                if repair_failed else
+                "不追弱修复跟风，持仓逢拉高看承接分批兑现，仅留最强核心观察"
+                if fund_outflow_div else
+                "只处理主线核心的分歧机会"
             ),
             "avoid": (
                 "不做昨日普涨后排的低吸，不把个别反包当作全面回流"
-                if repair_failed else "不做缩量加速，不参与失去板块带动性的高位股"
+                if repair_failed else
+                "不把主力流出背景下的缩量红盘当真修复，不追高、不接弱封后排"
+                if fund_outflow_div else
+                "不做缩量加速，不参与失去板块带动性的高位股"
             ),
         },
         "retreat": {
@@ -440,6 +467,8 @@ def _phase_label(phase: str, flags: dict) -> str:
         return "超跌修复"
     if phase == "divergence" and flags.get("repair_failed"):
         return "修复后强分歧"
+    if phase == "divergence" and flags.get("fund_outflow_divergence"):
+        return "资金流出分歧"
     return PHASE_LABELS.get(phase, phase)
 
 
@@ -530,6 +559,8 @@ def _verdict_title_scope(m: dict, flags: dict, phase: str) -> tuple[str, str]:
         title = "普涨结束 · 强分歧"
     elif m["limit_down"] >= 30:
         title = "亏钱扩散 · 先防守"
+    elif phase == "divergence" and flags.get("fund_outflow_divergence"):
+        title = "资金流出 · 弱修复分歧"
     elif m["relay_state"] == "strengthening":
         # 2026-09-27 用户实报判词打架案（9/24）：接力微观健康（晋级率25.5%+
         # 溢价+0.55%）但宽度 20.2%/主线 0/主力净流出 2269 亿——「赚钱扩散·
@@ -610,6 +641,17 @@ def _daily_features_row(trade_date_iso: str) -> dict | None:
 # 边缘），旧规则未触发日零误触；311 日全样本约最弱 28%。只增益文案，不改相位/姿态。
 MAIN_FUND_EXIT_RATIO_PCT = -2.0
 
+# 2026-12-04 326日实证标定：拦截「表面红盘但主力流出/跌停抬头」假修复（如 2026-12-03
+# 上涨63.4%、但全市场主力净占比-1.51%/-247.6亿、跌停0→15家、次日跌停57家）。
+# 118 个历史 repair 日离线验证：命中组（n=17）T+1 溢价均值仅 +0.49%、T+1 跌停≥15 概率 47.1%；
+# 保留真修复组（n=101）T+1 溢价均值 +2.22%、T+1 跌停≥15 仅 15.8%（差 3 倍）。
+REPAIR_BLOCK_FUND_RATIO_PCT = -1.5
+REPAIR_BLOCK_FUND_WITH_LD_RATIO_PCT = -1.0
+REPAIR_BLOCK_LIMIT_DOWN = 10
+# 盘中/17:25 前 Tushare 主力资金档未发布时的结构兜底：跌停 ≥12 且较前日净增 ≥5
+REPAIR_BLOCK_LD_SURGE = 12
+REPAIR_BLOCK_LD_DELTA = 5
+
 
 def _main_fund_day(trade_date_iso: str) -> dict | None:
     """Tushare 全市场主力当日 ready 档（约 17:25 发布）；未发布/异常返回 None，不回退旧口径。"""
@@ -624,9 +666,14 @@ def _main_fund_day(trade_date_iso: str) -> dict | None:
 
 def compose_verdict(m: dict, prev_row: dict | None, regime: dict) -> dict:
     prev_phase = str((prev_row or {}).get("emotion_phase") or "")
-    candidate, flags = classify_emotion(m, prev_phase)
+    # 2026-12-04：提前读取 Tushare 全市场主力当日档，供 classify_emotion 区分真修复与资金流出分歧
+    fund = _main_fund_day(m["trade_date"])
+    m_eff = dict(m)
+    if m_eff.get("main_net_ratio") is None and fund and fund.get("net_ratio_pct") is not None:
+        m_eff["main_net_ratio"] = fund["net_ratio_pct"]
+    candidate, flags = classify_emotion(m_eff, prev_phase)
     phase, streak, pending = _apply_debounce(candidate, flags, prev_row)
-    texts = _phase_texts(phase, flags, m)
+    texts = _phase_texts(phase, flags, m_eff)
     posture_class = _PHASE_TO_CLASS[phase]
     combined_note = None
     if regime.get("phase") == "退潮期" and posture_class == "attack":
@@ -674,8 +721,7 @@ def compose_verdict(m: dict, prev_row: dict | None, regime: dict) -> dict:
     except Exception:
         logger.exception("verdict_daily_features_read_failed date=%s", m["trade_date"])
         feats = None
-    # 资金佐证行（retreat/ice，不改判定，只补证据链）：Tushare 当日未发布则不出
-    fund = _main_fund_day(m["trade_date"])
+    # 资金佐证行：retreat/ice 离场佐证 + divergence 资金流出拦截说明（Tushare 未发布则不出）
     if fund and fund.get("net_ratio_pct") is not None:
         evidence["main_net_ratio"] = fund["net_ratio_pct"]
         if phase in ("retreat", "ice") and fund["net_ratio_pct"] <= MAIN_FUND_EXIT_RATIO_PCT:
@@ -683,6 +729,12 @@ def compose_verdict(m: dict, prev_row: dict | None, regime: dict) -> dict:
                 combined_note,
                 (f"主力资金确认离场：全市场主力净流出{abs(fund['main_net']):.0f}亿"
                  f"（净占比{fund['net_ratio_pct']:.2f}%）"),
+            ]))
+        elif phase == "divergence" and flags.get("fund_outflow_divergence"):
+            combined_note = "；".join(filter(None, [
+                combined_note,
+                (f"资金流出拦截假修复：全市场主力净流出{abs(fund['main_net']):.0f}亿"
+                 f"（净占比{fund['net_ratio_pct']:.2f}%）、跌停{m['limit_down']}家，按分歧处理防次日反杀"),
             ]))
     if feats:
         if feats["main_net_yi"] is not None:

@@ -52,6 +52,24 @@ export function analogCoolingSummary(analogs: MarketGpsAnalog[]): { cooled: numb
   return { cooled: cooled.length, measured: measured.length };
 }
 
+/** 相似日 T+1 跌停扩散统计（2026-12-04 补）：spread=次日跌停 ≥ threshold 的相似日数，
+ *  measured=有 T+1 跌停读数可评价的相似日（缺档不计分母，不伪造）。纯函数（测试锁口径）。 */
+export function analogLimitDownSummary(
+  analogs: MarketGpsAnalog[],
+  threshold = 15,
+): { spread: number; measured: number } {
+  const measured = analogs.filter((a) => a.t1_limit_down != null);
+  const spread = measured.filter((a) => (a.t1_limit_down ?? 0) >= threshold);
+  return { spread: spread.length, measured: measured.length };
+}
+
+function analogMetaTitle(a: MarketGpsAnalog): string | undefined {
+  const parts: string[] = [];
+  if (a.limit_down != null) parts.push(`当日跌停 ${a.limit_down} 家`);
+  if (a.main_net_ratio != null) parts.push(`当日主力净占比 ${signed(a.main_net_ratio, 2)}`);
+  return parts.length > 0 ? `${a.date} · ${parts.join(" · ")}` : undefined;
+}
+
 /** 今日相位一句话：confirmed / candidate（防抖挂起，生效口径按已确认相位）/
  *  unknown（判词缺档）。纯函数（测试锁口径）。 */
 export function todayPhaseNote(today: MarketGpsToday | null): string {
@@ -94,6 +112,7 @@ function MarketGpsPanel({
   const coverage = data.coverage;
   const stats = data.verdict_stats;
   const cooling = analogCoolingSummary(data.analogs);
+  const ldSpread = analogLimitDownSummary(data.analogs);
   const bandAria = data.phase_band
     .map((cell) => `${shortDate(cell.date)}${cell.phase_label ?? "缺档"}${cell.status === "candidate" ? "候选" : ""}`)
     .join("、");
@@ -162,12 +181,12 @@ function MarketGpsPanel({
             <div className="gps-analog-wrap">
               <table className="gps-analog-table">
                 <thead>
-                  <tr><th>日期</th><th>相似度</th><th>相位</th><th>T+1 涨停</th><th>T+1 上证</th></tr>
+                  <tr><th>日期</th><th>相似度</th><th>相位</th><th>T+1 涨停</th><th>T+1 跌停</th><th>T+1 上证</th></tr>
                 </thead>
                 <tbody>
                   {data.analogs.map((a) => (
                     <tr key={a.date}>
-                      <td className="gps-analog-date">
+                      <td className="gps-analog-date" title={analogMetaTitle(a)}>
                         {shortDate(a.date)}
                         {a.confidence === "partial" && (
                           <em className="gps-lowconf" title={`共同可用维度 ${a.common_dims}/${coverage.dims_total}，覆盖不足降档`}>低置信</em>
@@ -179,9 +198,12 @@ function MarketGpsPanel({
                         </span>
                         <b>{Math.round(a.similarity * 100)}%</b>
                       </td>
-                      <td>{a.phase_label ?? "—"}</td>
+                      <td title={analogMetaTitle(a)}>{a.phase_label ?? "—"}</td>
                       <td className={changeTone(a.t1_limit_change)}>
                         {a.t1_limit_change == null ? "—" : signed(a.t1_limit_change, 0, "")}
+                      </td>
+                      <td className={a.t1_limit_down != null && a.t1_limit_down >= 15 ? "text-down" : ""}>
+                        {a.t1_limit_down == null ? "—" : `${a.t1_limit_down}家`}
                       </td>
                       <td className={changeTone(a.t1_index_chg)}>
                         {a.t1_index_missing ? "缺失" : signed(a.t1_index_chg, 1)}
@@ -197,6 +219,9 @@ function MarketGpsPanel({
       {!degraded && data.analogs.length > 0 && (
         <div className="gps-evidence">
           <span>相似日 T+1 接力降温 <b>{cooling.cooled}/{cooling.measured}</b></span>
+          <span>
+            相似日 T+1 跌停扩散(≥15) <b>{ldSpread.measured > 0 ? `${ldSpread.spread}/${ldSpread.measured}` : "—"}</b>
+          </span>
           <span>
             相似日判词命中 <b>{stats.hit}/{stats.evaluable}</b>
             {stats.evaluable === 0 && "（相似日无可验收判词）"}

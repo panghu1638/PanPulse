@@ -615,11 +615,12 @@ def test_api_contract_full_payload(client, monkeypatch):
     for entry in analogs:
         assert set(entry) >= {
             "date", "rank", "similarity", "confidence", "phase", "phase_label",
-            "t1_limit_change", "t3_limit_change", "t1_index_chg",
-            "t1_index_missing", "verdict", "common_dims",
+            "limit_down", "main_net_ratio", "t1_limit_change", "t3_limit_change",
+            "t1_limit_down", "t1_index_chg", "t1_index_missing", "verdict", "common_dims",
         }
         assert entry["confidence"] in ("confirmed", "partial")
         assert entry["verdict"] in ("hit", "miss", "neutral", "pending", None)
+    assert "limit_down" in today and "main_net_ratio" in today
     # 孪生 T+1 涨停数缺档（dates[9].limit_up=None）→ 显性 null，不补零；
     # T+3（dates[11] 有档）与上证 T+1（指数序列覆盖）正常富化
     assert analogs[0]["t1_limit_change"] is None
@@ -686,3 +687,16 @@ def test_load_fund_rows_from_archive():
     rows = market_gps._load_fund_rows(conn)
     conn.close()
     assert rows == {"2026-11-13": {"main_net_ratio": -3.5}}
+
+
+def test_forward_limit_down_missing_returns_none():
+    """T+1 跌停家数：正常返回整数，缺档或序列末日返回 None（绝不补零）。"""
+    dates = ["2026-12-01", "2026-12-02", "2026-12-03"]
+    feats = {
+        "2026-12-01": {"limit_down": 16.0},
+        "2026-12-02": {"limit_down": None},
+        "2026-12-03": {"limit_down": 57.0},
+    }
+    assert market_gps._forward_limit_down(feats, dates, "2026-12-01", 1) is None
+    assert market_gps._forward_limit_down(feats, dates, "2026-12-02", 1) == 57
+    assert market_gps._forward_limit_down(feats, dates, "2026-12-03", 1) is None

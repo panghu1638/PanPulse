@@ -3497,6 +3497,8 @@ export interface MarketGpsPhaseCell {
 
 export interface MarketGpsToday extends MarketGpsPhaseCell {
   debounce_days: number;
+  limit_down?: number | null;
+  main_net_ratio?: number | null;
 }
 
 export interface MarketGpsAnalog {
@@ -3508,8 +3510,11 @@ export interface MarketGpsAnalog {
   confidence: "confirmed" | "partial";
   phase: MarketGpsPhase | null;
   phase_label: string | null;
+  limit_down?: number | null;
+  main_net_ratio?: number | null;
   t1_limit_change: number | null;
   t3_limit_change: number | null;
+  t1_limit_down?: number | null;
   t1_index_chg: number | null;
   t1_index_missing: boolean;
   verdict: "hit" | "miss" | "neutral" | "pending" | null;
