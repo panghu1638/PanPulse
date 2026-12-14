@@ -29,6 +29,11 @@ RULE_VERSION = 1
 PEAK_MIN_YI = 30.0
 MIN_GIVEBACK_YI = 30.0
 GIVEBACK_RATIO_MIN = 0.70
+# 2026-12-10 大峰值回吐补充档：当峰值 ≥150 亿（如 581→458 亿连降），70% 比例需砸掉 400 亿
+# 造成盘中严重滞后；大峰值下连续 ≥3 档下降且回吐 ≥50 亿且 ≥20% 即触发衰减预警（不破 100→70 原边界）
+LARGE_PEAK_MIN_YI = 150.0
+LARGE_MIN_GIVEBACK_YI = 50.0
+LARGE_GIVEBACK_RATIO_MIN = 0.20
 MIN_DOWN_STEPS = 3
 START_HHMM = "10:15"
 MIN_INDEXES = 2
@@ -105,12 +110,23 @@ def _last_negative_cross(points: list[tuple[str, float]]) -> int | None:
     return None
 
 
+def _meets_giveback_threshold(peak: float, giveback: float) -> bool:
+    """原 70%/30亿档，或大峰值（≥150亿）20%/50亿档。"""
+    if peak <= 0 or giveback <= 0:
+        return False
+    ratio = giveback / peak
+    if giveback >= MIN_GIVEBACK_YI and ratio >= GIVEBACK_RATIO_MIN:
+        return True
+    if peak >= LARGE_PEAK_MIN_YI and giveback >= LARGE_MIN_GIVEBACK_YI and ratio >= LARGE_GIVEBACK_RATIO_MIN:
+        return True
+    return False
+
+
 def _decay_leg(points: list[tuple[str, float]]) -> int | None:
     """返回当前下降腿的最高峰值起点（峰值后前 3 档严格下降）。
 
     只要求峰值后的前 3 个档严格下降；之后允许小幅回抽，只要当前值仍
-    满足回吐 >=70% 且 >=30 亿。这样 11:10 的小幅回升不会把 11:00 已
-    成立的衰减信号瞬间抹掉。
+    满足回吐门槛（常规 ≥70% 且 ≥30 亿，或大峰值 ≥150 亿时 ≥20% 且 ≥50 亿）。
     """
     if len(points) < MIN_DOWN_STEPS + 1:
         return None
@@ -130,9 +146,7 @@ def _decay_leg(points: list[tuple[str, float]]) -> int | None:
         if current_value >= peak:
             continue
         giveback = peak - current_value
-        if giveback < MIN_GIVEBACK_YI:
-            continue
-        if peak <= 0 or giveback / peak < GIVEBACK_RATIO_MIN:
+        if not _meets_giveback_threshold(peak, giveback):
             continue
         return start
     return None
@@ -152,9 +166,7 @@ def _trigger_index(
             # 峰后创新高，旧下降腿失效；新的峰值需要重新等待 3 档下降。
             break
         giveback = peak - value
-        if giveback < MIN_GIVEBACK_YI:
-            continue
-        if giveback / peak >= GIVEBACK_RATIO_MIN:
+        if _meets_giveback_threshold(peak, giveback):
             return index
     return None
 

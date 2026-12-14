@@ -378,6 +378,87 @@ class LimitPoolStaleCacheTests(unittest.TestCase):
         # 当日缓存、行业≥2 家的票维持旧口径不重复富化
         self.assertNotIn("600004", targets)
 
+    def test_legacy_ths_entry_without_f10_count_triggers_refresh(self):
+        # 2026-12-10 L2 审查：老格式 ths=True 缺 f10_count 的当日条目必须补刷，
+        # 否则 F10/THS 边界永远无法恢复；当日正常无 ths 缓存不重复触发
+        concept_overlay._concept_cache = {
+            "600010": {"date": "2026-11-10", "concepts": ["x"], "ths": True},
+            "600011": {"date": "2026-11-10", "concepts": ["x"], "f10_count": 1},
+        }
+        _, thread = self._run([
+            _stock("600010", "汽车零部件"), _stock("600011", "汽车零部件"),
+            _stock("600012", "汽车零部件"),
+        ])
+        targets = thread.call_args.kwargs["args"][0]
+        self.assertIn("600010", targets)
+        self.assertNotIn("600011", targets)
+
+
+class LimitPoolCrossFamilyOverlayTests(unittest.TestCase):
+    """2026-12-10 L2 深度审查：跨类覆盖收口 + F10/THS 边界隔离。"""
+
+    def _overlay(self, stocks, concepts):
+        pool = {"trade_date": "2026-12-10", "stocks": stocks}
+        with mock.patch.object(
+            concept_overlay, "peek_stock_concepts",
+            side_effect=lambda sym, td, **_: concepts.get(sym.split(".")[0], []),
+        ), mock.patch.object(concept_overlay, "_enrich_concepts_background"):
+            concept_overlay.overlay_limit_pool_boards(pool, "2026-12-10")
+        return pool
+
+    def test_tourism_industry_not_covered_by_wenxin_consumption(self):
+        # 旅游及景区×2 只挂「文娱消费」：宽拼盘概念不得覆盖已有 ≥2 家的具体真行业
+        pool = self._overlay(
+            [_stock("600021", "旅游及景区", "桂林旅游"), _stock("600022", "旅游及景区", "丽江股份")],
+            {"600021": ["文娱消费"], "600022": ["文娱消费"]},
+        )
+        for stock in pool["stocks"]:
+            self.assertEqual(stock["board_display"], "旅游及景区")
+            self.assertNotIn("concept", stock)
+
+    def test_tourism_same_bucket_concept_still_covers_industry(self):
+        # 不可退化闭环：同子桶真线（旅游概念）完整聚起 旅游及景区×2 时仍改名，
+        # 只拦跨子桶/宽拼盘，不把合法覆盖一起拦死
+        pool = self._overlay(
+            [_stock("600021", "旅游及景区", "桂林旅游"), _stock("600022", "旅游及景区", "丽江股份")],
+            {"600021": ["旅游概念"], "600022": ["旅游概念"]},
+        )
+        for stock in pool["stocks"]:
+            self.assertEqual(stock["board_display"], "旅游概念")
+
+    def test_shede_solo_stock_immune_to_ths_tail_tourism_cluster(self):
+        # 舍得酒业（白酒）孤票：F10 只有「白酒」，THS 尾巴挂「旅游概念」；
+        # 池内 旅游概念×5 聚集 → 不得被 THS 尾巴/跨子桶簇抢标（走真实缓存 +
+        # prefer_f10 切片，不 mock peek）
+        stock = _stock("600702", "白酒", "舍得酒业")
+        orig_cache = concept_overlay._concept_cache
+        orig_loaded = concept_overlay._cache_loaded
+        concept_overlay._cache_loaded = True
+        concept_overlay._concept_cache = {
+            "600702": {"date": "2026-12-10", "concepts": ["白酒", "旅游概念"], "f10_count": 1, "ths": True},
+            **{
+                f"60003{i}": {"date": "2026-12-10", "concepts": ["旅游概念"], "f10_count": 1}
+                for i in range(1, 6)
+            },
+        }
+        try:
+            pool = {"trade_date": "2026-12-10", "stocks": [
+                stock, *(_stock(f"60003{i}", f"行业{i}") for i in range(1, 6)),
+            ]}
+            with mock.patch.object(
+                concept_overlay, "_enrich_concepts_background",
+            ):
+                concept_overlay.overlay_limit_pool_boards(pool, "2026-12-10")
+        finally:
+            concept_overlay._concept_cache = orig_cache
+            concept_overlay._cache_loaded = orig_loaded
+        first = pool["stocks"][0]
+        self.assertEqual(first["board_display"], "白酒")
+        self.assertNotIn("concept", first)
+        # 其余 5 票照常随 旅游概念 簇改名，证明只收口了跨子桶/THS 尾巴路径
+        for other in pool["stocks"][1:]:
+            self.assertEqual(other["board_display"], "旅游概念")
+
 
 if __name__ == "__main__":
     unittest.main()

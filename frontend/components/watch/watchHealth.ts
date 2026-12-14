@@ -36,7 +36,7 @@ export function holdingDaysText(days: number | null, max: number | null): string
 
 const VERDICT_LABELS: Record<WatchVerdict["verdict"], string> = {
   real: "真拉", doubt: "存疑", trap: "疑似诱多", unknown: "判不了", flat: "未拉升",
-  dump: "疑似出货", washout: "疑似洗盘", pullback_doubt: "回落存疑",
+  dump: "疑似出货", washout: "疑似洗盘(已降级)", pullback_doubt: "回落存疑",
 };
 const VOTE_NAMES: Record<string, string> = { flow: "资金", vwap: "均价", volume: "量价", sector: "板块", seal: "封板" };
 const VOTE_MARKS: Record<string, string> = { "1": "+", "0": "0", "-1": "−" };

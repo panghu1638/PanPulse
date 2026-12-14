@@ -113,6 +113,17 @@ describe("关键字线索分章", () => {
   it("空输入给空章节列表", () => {
     expect(buildNewsChapters([])).toEqual([]);
   });
+
+  it("优先按 canonical_entities 归章，同义实体不再分裂成多章（P1-5）", () => {
+    const chapters = buildNewsChapters([
+      item("2026-12-09 09:31:00", { matched_entities: ["谷歌"], canonical_entities: ["谷歌"] }),
+      item("2026-12-09 10:00:00", { matched_entities: ["Alphabet"], canonical_entities: ["谷歌"] }),
+      item("2026-12-09 10:30:00", { matched_entities: ["TPU"], canonical_entities: ["谷歌"] }),
+    ]);
+    expect(chapters).toHaveLength(1);
+    expect(chapters[0].keyword).toBe("谷歌");
+    expect(chapters[0].items).toHaveLength(3);
+  });
 });
 
 describe("日期标签", () => {

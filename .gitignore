@@ -2,6 +2,8 @@
 .env
 *.env
 backend/.env
+account.session
+**/account.session
 .claude_brief.md
 .*-brief.md
 .claude/settings.local.json

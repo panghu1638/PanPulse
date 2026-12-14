@@ -2,7 +2,7 @@
 
 覆盖：
 1. _parse_tx_minute_rows：时间格式（HHMM int / "HHMM" str）、累计量额差分（2026-11-20）、
-   均价线计算、午休缺口剔除
+   均价线计算、午休缺口剔除、科创板累计量「股」口径归一（2026-12-10）
 2. get_stock_intraday 腾讯备源回退：东财三主机全挂时走腾讯、腾讯也挂时保持
    原降级语义（available=false + reason）
 """
@@ -49,6 +49,26 @@ class ParseTxMinuteRowsTest(unittest.TestCase):
         self.assertEqual(out[1]["vol"], 1111.0)
         self.assertAlmostEqual(out[1]["amount"], 195712740.10 - 34095914.67, places=2)
         self.assertAlmostEqual(out[1]["avg"], 1454.032, delta=0.05)  # 旧逻辑把累计再累加，均价被前段权重带偏
+
+    def test_star_market_shares_rows_avg_not_shrunk_100x(self):
+        # 2026-12-10 修复：腾讯 minute 对科创板 688 累计量按「股」返回（688811 实测 0931 收 15.18、
+        # 当分钟 62700 股 / 950129 元；生产库 644/644 行实证），主板才是「手」。旧逻辑写死 ×100 把股
+        # 当手 → 均价缩水 100 倍（0.1515）。现按量纲整组判定：科创板 vol /100 归一为手，
+        # cum_shares = 累计量（不再 ×100），avg 与真实价格一致；主板用例（600519）口径不变。
+        rows = [
+            _tx_row("0930", "15.10", "3600", "54360.00"),      # 累计 3600 股 → 36 手
+            _tx_row("0931", "15.18", "66300", "1004489.00"),   # 当分钟 62700 股 / 950129 元 → 627 手
+            _tx_row("0932", "15.06", "114309", "1728981.00"),  # 当分钟 48009 股 / 724492 元 → 480.09 手
+        ]
+        out = stock_indicators._parse_tx_minute_rows(rows)
+        self.assertEqual([m["time"] for m in out], ["09:30", "09:31", "09:32"])
+        self.assertEqual([m["vol"] for m in out[:2]], [36.0, 627.0])   # 统一「手」
+        self.assertAlmostEqual(out[2]["vol"], 480.09)
+        self.assertAlmostEqual(out[1]["amount"], 950129.00)
+        self.assertAlmostEqual(out[0]["avg"], 15.10)
+        self.assertAlmostEqual(out[1]["avg"], round(1004489.00 / 66300, 3))   # 15.148（旧逻辑 0.1515）
+        self.assertAlmostEqual(out[2]["avg"], round(1728981.00 / 114309, 3))
+        self.assertTrue(all(15.0 < m["avg"] < 15.2 for m in out))          # 均价落在当日价格带内
 
     def test_int_time_and_string_time_both_accepted(self):
         rows = [
@@ -108,6 +128,35 @@ class IntradayTxSourceFallbackTest(unittest.TestCase):
         self.assertEqual(result["minutes"][0]["time"], "09:30")
         self.assertIn("backup_source", result)
         self.assertEqual(result["backup_source"], "tencent")
+
+    def test_star_market_tx_fallback_avg_is_real_price(self):
+        # 2026-12-10：东财断供走腾讯备源时，科创板（累计量为「股」）均价不得缩水 100 倍
+        em_call = mock.Mock(side_effect=RuntimeError("Remote end closed"))
+        payload = {
+            "code": 0,
+            "data": {
+                "sh688811": {
+                    "data": {
+                        "date": "20260929",
+                        "data": [
+                            _tx_row("0930", "15.10", "3600", "54360.00"),
+                            _tx_row("0931", "15.18", "66300", "1004489.00"),
+                        ],
+                    },
+                    "qt": {"sh688811": [None, None, None, "15.18", "15.00"]},
+                },
+            },
+        }
+        tx_call = mock.Mock(return_value=payload)
+        with mock.patch.object(emhttp, "get_json_first_ok", em_call), \
+             mock.patch.object(emhttp, "get_json", tx_call):
+            result = stock_indicators.get_stock_intraday("688811", "2026-09-29")
+        self.assertTrue(result["available"])
+        self.assertEqual(result["backup_source"], "tencent")
+        self.assertEqual(result["prev_close"], 15.0)
+        last = result["minutes"][-1]
+        self.assertEqual(last["vol"], 627.0)                              # 手
+        self.assertAlmostEqual(last["avg"], round(1004489.00 / 66300, 3))   # 15.148，非 0.1515
 
     def test_still_unavailable_when_both_sources_fail(self):
         em_call = mock.Mock(side_effect=RuntimeError("Remote end closed"))

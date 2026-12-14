@@ -365,6 +365,73 @@ def test_build_review_falls_back_to_latest_ready_day(temp_db):
     assert review["divergence"]["status"] == "unavailable"
 
 
+def _seed_excluded_db(days, rows_by_day):
+    with db.get_conn() as conn:
+        esr.ensure_tables(conn)
+        for td in days:
+            esr._mark_day(conn, td, "ready", 2, None)
+            conn.executemany("INSERT INTO etf_share_daily VALUES (?,?,?,?,?)", rows_by_day[td])
+
+
+def _excluded_basic():
+    return pd.DataFrame([
+        ("510300.SH", "沪深300ETF", "沪深300指数", "股票型", "20120528"),
+        ("588999.SH", "科创新ETF", "科创50指数", "股票型", "20261103"),
+        ("588998.SH", "当日新ETF", "科创信息指数", "股票型", "20261105"),
+    ], columns=["ts_code", "name", "benchmark", "fund_type", "list_date"])
+
+
+def test_build_review_excluded_today_zero_but_window_total_disclosed(temp_db):
+    """2026-12-10 进化审 P1：excluded 原实现 count 统计整个回填区间的 listing/split 剔除总数，
+    items 却只截当日——前端「当日剔除 N 条假跳变」与明细条数口径错配。
+    count/today_count 必须与 items 同为当日口径；历史剔除只进区间累计 total_count。"""
+    esr._review_cache.clear()
+    days = CAL[-4:]   # 20261102 ~ 20261105
+    # 588999 于 20261103 上市：当日=上市首日且前一交易日无份额 → 历史日 listing 剔除
+    rows_by_day = {
+        td: [(td, "510300.SH", 1000.0 + i * 10, 4.0, 1.0)]
+        + ([(td, "588999.SH", 500.0 + i, 2.0, 1.0)] if td >= "20261103" else [])
+        for i, td in enumerate(days)
+    }
+    _seed_excluded_db(days, rows_by_day)
+    with patch.object(esr, "_trade_days", return_value=days), \
+         patch.object(esr, "_get_basic", return_value=_excluded_basic()), \
+         patch.object(esr, "_sector_pct", return_value={}):
+        review = esr.build_review("20261105")
+    esr._review_cache.clear()
+    assert review["trade_date"] == "20261105" and review["stale"] is False
+    excluded = review["excluded"]
+    # 当日（20261105）没有任何剔除：count 与 items 严格一致
+    assert excluded["count"] == 0 and excluded["today_count"] == 0 and excluded["items"] == []
+    # 区间累计如实披露 20261103 的 listing 剔除，不被当日口径吞掉
+    assert excluded["total_count"] == 1
+
+
+def test_build_review_excluded_today_count_matches_items(temp_db):
+    """当日有 listing 剔除时：count = today_count = len(items)，total_count 另计区间累计。"""
+    esr._review_cache.clear()
+    days = CAL[-4:]
+    rows_by_day = {
+        td: [(td, "510300.SH", 1000.0 + i * 10, 4.0, 1.0)]
+        # 588999：20261103 上市（历史剔除）；588998：20261105 上市（当日成立剔除）
+        + ([(td, "588999.SH", 500.0 + i, 2.0, 1.0)] if td >= "20261103" else [])
+        + ([(td, "588998.SH", 300.0, 1.5, 1.0)] if td == "20261105" else [])
+        for i, td in enumerate(days)
+    }
+    _seed_excluded_db(days, rows_by_day)
+    with patch.object(esr, "_trade_days", return_value=days), \
+         patch.object(esr, "_get_basic", return_value=_excluded_basic()), \
+         patch.object(esr, "_sector_pct", return_value={}):
+        review = esr.build_review("20261105")
+    esr._review_cache.clear()
+    excluded = review["excluded"]
+    assert excluded["today_count"] == excluded["count"] == len(excluded["items"]) == 1
+    assert excluded["items"][0]["ts_code"] == "588998.SH"
+    assert excluded["items"][0]["trade_date"] == "20261105"
+    assert excluded["items"][0]["rule"] == "listing"
+    assert excluded["total_count"] == 2   # 20261103 的 588999 + 20261105 的 588998
+
+
 def test_build_review_cache_hit_skips_table_read(temp_db):
     """2026-11-11：缓存判断原在整表读取 + 净变化计算之后，命中也要读 ~45 万行，
     后端一忙首个超时。命中须只查 ready 小表，不读份额表、不拉交易日历；新增已归档日则失效。"""

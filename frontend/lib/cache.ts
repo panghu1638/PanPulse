@@ -11,28 +11,49 @@
 
 type Entry = { ts: number; data: unknown };
 
+const MAX_STORE_ENTRIES = 256;
 const store = new Map<string, Entry>();
-const inflight = new Map<string, Promise<unknown>>();
+const inflight = new Map<string, { gen: number; promise: Promise<unknown> }>();
+// 2026-12-08 Wave 4：按代际号作废写前在途 GET（防写操作后旧 GET 晚归覆盖新数据）
+let generation = 0;
+
+function setEntry(key: string, entry: Entry) {
+  if (store.has(key)) store.delete(key);
+  store.set(key, entry);
+  while (store.size > MAX_STORE_ENTRIES) {
+    const oldest = store.keys().next().value;
+    if (oldest === undefined) break;
+    store.delete(oldest);
+  }
+}
 
 export async function cached<T>(key: string, ttlMs: number, loader: () => Promise<T>): Promise<T> {
   const hit = store.get(key);
   if (hit && Date.now() - hit.ts < ttlMs) return hit.data as T;
   const pending = inflight.get(key);
-  if (pending) return pending as Promise<T>;
+  if (pending && pending.gen === generation) return pending.promise as Promise<T>;
+  const reqGen = generation;
   const request = loader()
     .then((data) => {
-      store.set(key, { ts: Date.now(), data });
+      if (reqGen === generation) {
+        setEntry(key, { ts: Date.now(), data });
+      }
       return data;
     })
     .finally(() => {
-      inflight.delete(key);
+      const cur = inflight.get(key);
+      if (cur && cur.promise === request) inflight.delete(key);
     });
-  inflight.set(key, request);
+  inflight.set(key, { gen: reqGen, promise: request });
   return request;
 }
 
 export function invalidate(prefix = "") {
+  generation += 1;
   for (const key of [...store.keys()]) {
     if (key.startsWith(prefix)) store.delete(key);
+  }
+  for (const key of [...inflight.keys()]) {
+    if (key.startsWith(prefix)) inflight.delete(key);
   }
 }

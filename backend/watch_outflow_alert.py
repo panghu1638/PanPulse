@@ -525,7 +525,7 @@ async def run_watch_outflow_scheduler(stop_event) -> None:
             if slot:
                 await asyncio.wait_for(asyncio.to_thread(run_check, slot, now), timeout=_RUN_TIMEOUT_SECONDS)
                 _done.add((now.date().isoformat(), slot))
-                scheduler_health.record_success("watch_outflow_alert")
+                await asyncio.to_thread(scheduler_health.record_success, "watch_outflow_alert")
         except asyncio.CancelledError:
             raise
         except Exception as exc:

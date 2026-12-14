@@ -53,19 +53,26 @@ def _holding_days(entry_date: str, today: str, trade_dates_after) -> int | None:
 
 
 def _holding_layer(code: str, row: dict, today: str, conn_factory, trade_dates_after) -> dict:
+    from reviews_api import _symbol_variants
+
+    variants = _symbol_variants(code)
+    placeholders = ",".join("?" for _ in variants)
     conn = conn_factory()
     try:
         review = conn.execute(
-            "SELECT position_status, holding_cost, stop_price, entry_date, max_holding_days, logic_status"
-            " FROM reviews WHERE symbol=? ORDER BY review_date DESC, id DESC LIMIT 1",
-            (code,),
+            f"SELECT * FROM reviews WHERE symbol IN ({placeholders}) ORDER BY review_date DESC, id DESC LIMIT 1",
+            variants,
         ).fetchone()
     finally:
         conn.close()
     if review is None or review["position_status"] != "holding":
         return _ok(held=False)
     price = row.get("price")
-    cost, stop = review["holding_cost"], review["stop_price"]
+    cost = review["holding_cost"]
+    keys = set(review.keys())
+    init_stop = review["initial_stop_price"] if "initial_stop_price" in keys else None
+    # 2026-12-08 进化审 Wave 2：与全仓口径对齐，stop_price 缺失时用 initial_stop_price 兜底
+    stop = review["stop_price"] if (review["stop_price"] or 0) > 0 else init_stop
     return _ok(
         held=True, cost=cost, price=price, pnl_pct=_pct(price, cost),
         stop=stop, stop_gap_pct=_pct(stop, price),
@@ -145,7 +152,8 @@ def _sector_layer(row: dict, conn_factory) -> dict:
 
 def _market_layer(today: str, market_verdict, sentiment) -> dict:
     verdict = market_verdict() or {}
-    return _ok(posture=verdict.get("posture") or "", phase_label=verdict.get("phase_label") or "",
+    return _ok(posture=verdict.get("posture") or "", posture_class=verdict.get("posture_class") or "",
+               phase_label=verdict.get("phase_label") or "",
                permission=verdict.get("effective_permission") or "", sentiment=sentiment(today))
 
 

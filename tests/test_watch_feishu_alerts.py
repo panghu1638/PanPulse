@@ -280,6 +280,41 @@ def test_lunch_break_closed_bucket_recovers_after_restart(alert_db, monkeypatch)
     assert "补发" in rows[0][2]
 
 
+def test_lunch_break_label_only_for_pre_close_backlog(alert_db, monkeypatch):
+    """2026-12-09：「午休补发」只给真正跨午休积压（事件在 11:30 前）的 important 桶；
+    午休后才产生的事件与 info 桶不再误标。"""
+    connection, path = alert_db
+    _wire(monkeypatch, path)
+    _rule(conn=connection)
+    _event(
+        conn=connection,
+        dedup_key="after-close",
+        ts="11:31:00",
+        severity="important",
+        detail="收盘后触发",
+    )
+    _event(
+        conn=connection,
+        dedup_key="info-backlog",
+        ts="11:20:00",
+        severity="info",
+        detail="信息积压",
+    )
+
+    result = dispatcher.dispatch_watch_feishu_alerts(_at(13, 30), lambda: SNAPSHOT)
+    assert result["important"] == 1 and result["info"] == 1
+    rows = {row[0].split(":")[1]: row[2] for row in _states(path)}
+    assert "收盘后触发" in rows["i5"] and "补发" not in rows["i5"]
+    assert "信息积压" in rows["i30"] and "补发" not in rows["i30"]
+
+    # 真跨午休的 important 桶照旧标注
+    _event(conn=connection, dedup_key="real-backlog", ts="11:29:00", severity="important",
+           detail="临收盘触发")
+    dispatcher.dispatch_watch_feishu_alerts(_at(13, 35), lambda: SNAPSHOT)
+    rows = {row[0]: row[2] for row in _states(path)}
+    assert any("临收盘触发" in m and "补发" in m for m in rows.values())
+
+
 def test_catchup_bucket_does_not_duplicate_previous_buckets(
     alert_db, monkeypatch
 ):
@@ -421,7 +456,9 @@ def test_limited_urgent_does_not_duplicate_pending_immediate_alert(
     assert _states(path, "watch_rule:u5:%") == []
 
 
-def test_scheduler_uses_one_shared_snapshot_and_trading_gate():
+def test_scheduler_uses_one_shared_snapshot_and_trading_gate(alert_db, monkeypatch):
+    _connection, path = alert_db
+    _wire(monkeypatch, path)
     provider = mock.Mock(return_value=SNAPSHOT)
     dispatcher.dispatch_watch_feishu_alerts(_at(10, 0), provider)
     assert provider.call_count == 1

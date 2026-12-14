@@ -286,6 +286,9 @@ def main() -> None:
             f"/api/stocks/market/opening-signals?date={trade_date}",
             f"/api/stocks/market/gps?date={trade_date}",
             f"/api/stocks/market/skyeye?date={trade_date}",
+            f"/api/stocks/market/sector-balance-timeline?date={trade_date}&mode=full",
+            f"/api/stocks/market/intraday-reversal-unlock?date={trade_date}",
+            f"/api/stocks/market/daily-plan-sync?date={trade_date}",
             f"/api/stocks/market/decision-workbench?date={trade_date}",
             f"/api/stocks/market/decision-history?date={trade_date}&days=40",
             f"/api/stocks/market/verification-matrix?date={trade_date}",
@@ -320,6 +323,8 @@ def main() -> None:
             "/api/screeners/attribution",
             "/api/screeners/scan-status",
             "/api/screeners/dxc",
+            "/api/screeners/court",
+            "/api/screeners/court/snapshots",
             "/api/radar/ledger/stats",
             "/api/radar/ledger",
             f"/api/radar/turning-point-pool?date={trade_date}",
@@ -337,6 +342,14 @@ def main() -> None:
             if key == "/api/news/realtime" and isinstance(data, dict) and isinstance(data.get("items"), list):
                 data["items"] = data["items"][:60]
             routes[key] = data
+
+        # 盘中特别版多空制衡力场（同路径按 mode 区分键）
+        delta_key, delta_data = _capture_get(
+            client,
+            f"/api/stocks/market/sector-balance-timeline?date={trade_date}&mode=intraday_delta",
+            store_key="/api/stocks/market/sector-balance-timeline?mode=intraday_delta",
+        )
+        routes[delta_key] = delta_data
 
         for stock in DEMO_STOCKS:
             sym = stock["symbol"]

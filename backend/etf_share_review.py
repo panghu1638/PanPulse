@@ -14,6 +14,7 @@ import json
 import logging
 import re
 import time
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -42,7 +43,9 @@ SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 
 _DATA_DIR = Path(__file__).resolve().parent / "data"
 _basic_cache: tuple[float, pd.DataFrame] | None = None
+_trade_days_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
 _review_cache: dict[tuple, dict] = {}
+_TRADE_DAYS_CACHE_TTL_S = 6 * 3600
 
 
 # ---------------- 存储 ----------------
@@ -80,7 +83,19 @@ def _mark_day(conn, trade_date: str, status: str, rows: int, reason: str | None)
 
 
 def _fetch_share(trade_date: str) -> pd.DataFrame:
-    return tc.pro.fund_share(trade_date=trade_date, fields="ts_code,trade_date,fd_share")
+    frame = tc.pro.fund_share(trade_date=trade_date, fields="ts_code,trade_date,fd_share")
+    if frame is not None and len(frame) >= MIN_DAY_ROWS:
+        return frame
+    # 2026-12-09：Tushare fund_share 晚至 T+1 白天同步；当日未就绪时自动回退沪深两所官网直连
+    # （日期强校验 + 沪深双所齐备才放行，任一所当日未发布仍 fail-closed）
+    try:
+        import exchange_etf_share
+        fallback = exchange_etf_share.fetch_exchange_etf_shares(trade_date)
+        if fallback is not None and len(fallback) >= MIN_DAY_ROWS:
+            return fallback
+    except Exception as exc:
+        logger.warning("etf_share_review exchange fallback failed date=%s err=%s", trade_date, exc)
+    return frame
 
 
 def _fetch_daily(trade_date: str) -> pd.DataFrame:
@@ -88,8 +103,16 @@ def _fetch_daily(trade_date: str) -> pd.DataFrame:
 
 
 def _trade_days(start: str, end: str) -> list[str]:
+    # 2026-12-09 L2 进化审 P1-1：交易日历是静/慢变量，加 6h 进程内缓存避免每次冷查重打 Tushare
+    key = (str(start), str(end))
+    hit = _trade_days_cache.get(key)
+    if hit and (time.monotonic() - hit[0]) < _TRADE_DAYS_CACHE_TTL_S:
+        return list(hit[1])
     cal = tc.pro.trade_cal(exchange="SSE", start_date=start, end_date=end, is_open="1", fields="cal_date")
-    return sorted(str(v) for v in cal["cal_date"].tolist()) if cal is not None else []
+    days = sorted(str(v) for v in cal["cal_date"].tolist()) if cal is not None else []
+    if days:
+        _trade_days_cache[key] = (time.monotonic(), days)
+    return days
 
 
 def archive_day(trade_date: str, conn=None) -> dict:
@@ -107,7 +130,7 @@ def archive_day(trade_date: str, conn=None) -> dict:
         merged["fd_share"] = pd.to_numeric(merged["fd_share"], errors="coerce")
         merged = merged.dropna(subset=["fd_share"])
     except Exception as exc:
-        with db.get_conn() as c:
+        with closing(db.get_conn()) as c, c:
             ensure_tables(c)
             _mark_day(c, trade_date, "failed", 0, str(exc)[:200])
         raise screener_base.ScanDataUnavailable(f"ETF 份额 {trade_date} 未就绪：{exc}") from exc
@@ -117,7 +140,7 @@ def archive_day(trade_date: str, conn=None) -> dict:
          None if pd.isna(r.close) else float(r.close), None if pd.isna(r.amount) else float(r.amount))
         for r in merged.itertuples(index=False)
     ]
-    with db.get_conn() as c:   # 同一事务：份额行与 ready 标记一起提交
+    with closing(db.get_conn()) as c, c:   # 同一事务：份额行与 ready 标记一起提交
         ensure_tables(c)
         c.execute("DELETE FROM etf_share_daily WHERE trade_date=?", (trade_date,))
         c.executemany("INSERT INTO etf_share_daily VALUES (?,?,?,?,?)", rows)
@@ -136,7 +159,7 @@ def sync_etf_share_today(compact: str) -> dict:
     （fund_share 晚间/T+1 发布，当日常未就绪；2026-11-10 曾因当日抛错中断补档，前一日缺口永远补不上。）"""
     start = time.monotonic()
     calendar = _trade_days(BACKFILL_START, compact)
-    with db.get_conn() as c:
+    with closing(db.get_conn()) as c:
         ready = _ready_days(c)
     added = 0
     today_error: screener_base.ScanDataUnavailable | None = None
@@ -174,7 +197,7 @@ def _retry_cutoff(compact: str) -> datetime:
 
 
 def _last_failed_at(compact: str) -> datetime | None:
-    with db.get_conn() as conn:
+    with closing(db.get_conn()) as conn:
         ensure_tables(conn)
         row = conn.execute(
             "SELECT status, as_of FROM etf_share_days WHERE trade_date=?",
@@ -425,16 +448,18 @@ def _to_ts(code: str) -> str:
 
 
 def build_review(requested: str) -> dict:
-    with db.get_conn() as c:
+    with closing(db.get_conn()) as c:
         ready = _ready_days(c)
         # 缓存判断前置（2026-11-11）：结果只取决于 requested 与其前的已归档日集合；
         # 同进程重归档由 archive_day 清缓存，跨进程补档会改变集合 → 自然失效。
         cache_key = (requested, tuple(sorted(d for d in ready if d <= requested)))
         if cache_key in _review_cache:
             return _review_cache[cache_key]
+        # 2026-12-09 L2 进化审 P1-1：明确加 BACKFILL_START 下界走主键范围扫描
         frame = pd.read_sql_query(
-            "SELECT trade_date, ts_code, fd_share, close, amount FROM etf_share_daily WHERE trade_date <= ?",
-            c, params=(requested,),
+            "SELECT trade_date, ts_code, fd_share, close, amount FROM etf_share_daily "
+            "WHERE trade_date >= ? AND trade_date <= ?",
+            c, params=(BACKFILL_START, requested),
         )
     calendar = _trade_days(BACKFILL_START, requested)
     base = {"requested_date": requested, "gaps": [d for d in calendar[1:] if d not in ready]}
@@ -506,6 +531,10 @@ def build_review(requested: str) -> dict:
 
     window_days = calendar[-max(WINDOWS):]
     stale = end != requested
+    # 2026-12-10 进化审 P1：excluded 口径对齐——原 count 统计的是整个回填区间的 listing/split
+    # 剔除总数，items 却只截当日（≤50），前端「剔除 N 条假跳变」里的 N 与明细条数对不上。
+    # 改为 count/today_count 与 items 同为当日口径，区间累计另以 total_count 披露。
+    today_excluded = [e for e in excluded if e["trade_date"] == end]
     result = {
         **base,
         "status": "partial" if stale or any(d in base["gaps"] for d in window_days) else "ready",
@@ -522,7 +551,12 @@ def build_review(requested: str) -> dict:
         },
         "themes": themes,
         "divergence": divergence,
-        "excluded": {"count": len(excluded), "items": [e for e in excluded if e["trade_date"] == end][:50]},
+        "excluded": {
+            "count": len(today_excluded),
+            "today_count": len(today_excluded),
+            "total_count": len(excluded),
+            "items": today_excluded[:50],
+        },
         "source": "tushare_fund_share",
     }
     _review_cache[cache_key] = result

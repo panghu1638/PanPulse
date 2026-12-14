@@ -59,7 +59,8 @@ describe("intraday innovations wiring (A/C/B/D/F)", () => {
     // stageMode 单源），主舞台恒在渲染——旧版「先拉回两栏」补丁逻辑退场
     // 2026-10-17 换用共享 useAnchorNumberKeys（键位=STAGE_TABS 序推导，
     // STAGE_KEYS 表退场；守卫逻辑收敛进 hook）
-    expect(page).toContain("useAnchorNumberKeys(STAGE_TABS.map(({ value }) => SECTION_ID_OF[value]))");
+    // 2026-12-09 瘦身主包：锚点序提为模块级常量 + onNavigate 接管（复用 scrollToStage）
+    expect(page).toContain("useAnchorNumberKeys(STAGE_SECTION_IDS, handleAnchorKey)");
     expect(page).not.toContain("STAGE_KEYS");
     expect(page).not.toContain("RIGHT_VIEW_KEYS");
     expect(page).not.toContain('setLayoutMode("dual-column")');

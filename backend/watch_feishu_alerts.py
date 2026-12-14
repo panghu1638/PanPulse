@@ -301,9 +301,18 @@ def dispatch_watch_feishu_alerts(
                 )
                 continue
             title = f"{label}{'30' if severity == 'info' else '5'}分钟闭桶"
-            if severity == "important" and now_epoch >= _cn_datetime(
-                current.replace(hour=13, minute=0, second=0, microsecond=0)
-            ).timestamp():
+            # 2026-12-09：「午休补发」只给真正跨午休积压的 important 桶（事件发生在 11:30 前）；
+            # 午休后新产生的桶/info 桶不再误标
+            lunch_close_epoch = _cn_datetime(
+                current.replace(hour=11, minute=30, second=0, microsecond=0)
+            ).timestamp()
+            if (
+                severity == "important"
+                and now_epoch >= _cn_datetime(
+                    current.replace(hour=13, minute=0, second=0, microsecond=0)
+                ).timestamp()
+                and any(_event_epoch(ev) < lunch_close_epoch for ev in group_events)
+            ):
                 title += "（午休补发）"
             message = _format_message(title, group_events, names, data_time)
             action = _deliver(trade_date, alert_key, severity, message)
@@ -388,7 +397,7 @@ async def run_watch_feishu_alert_scheduler(stop_event: asyncio.Event) -> None:
                         asyncio.to_thread(dispatch_watch_feishu_alerts, now),
                         timeout=SCHEDULER_RUN_TIMEOUT_SECONDS,
                     )
-                    scheduler_health.record_success("watch_feishu_alerts")
+                    await asyncio.to_thread(scheduler_health.record_success, "watch_feishu_alerts")
                 else:
                     await asyncio.sleep(3600)
                     continue

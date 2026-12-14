@@ -26,6 +26,7 @@ import logging
 import threading
 import time
 from datetime import datetime
+from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 import emhttp
@@ -36,11 +37,46 @@ _CN_TZ = ZoneInfo("Asia/Shanghai")
 
 # ts_code（响应 code）→ 东财 secid → 展示名。指数 secid 与个股 secid 空间
 # 不相交（上证指数 1.000001 ≠ 平安银行 0.000001），不与个股分时缓存冲突。
+# 2026-12-08 拍板：补入上证50（000016.SH）权重防雷锚 + 中证1000（000852.SH）小盘题材锚。
 _INDEXES: tuple[tuple[str, str, str], ...] = (
     ("000001.SH", "1.000001", "上证指数"),
     ("399001.SZ", "0.399001", "深证成指"),
     ("399006.SZ", "0.399006", "创业板指"),
+    ("000016.SH", "1.000016", "上证50"),
+    ("000852.SH", "1.000852", "中证1000"),
 )
+
+STYLE_SPREAD_THRESHOLD_PCT = 0.80  # 大小盘剪刀差显著阈值（%）
+
+
+def _build_style_spread(indexes: list[dict]) -> dict | None:
+    """大小盘风格剪刀差：中证1000 涨幅 − 上证50 涨幅（2026-12-08）。"""
+    by_code = {str(item.get("code") or ""): item for item in indexes}
+    small = by_code.get("000852.SH")
+    large = by_code.get("000016.SH")
+    if not small or not large:
+        return None
+    try:
+        small_pct = float(small["pct_chg"])
+        large_pct = float(large["pct_chg"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    spread = round(small_pct - large_pct, 2)
+    if spread >= STYLE_SPREAD_THRESHOLD_PCT:
+        regime, label = "small_lead", "小盘题材占优"
+    elif spread <= -STYLE_SPREAD_THRESHOLD_PCT:
+        regime, label = "large_lead", "权重压小盘"
+    else:
+        regime, label = "balanced", "大小盘均衡"
+    return {
+        "small_code": "000852.SH",
+        "large_code": "000016.SH",
+        "small_pct": round(small_pct, 2),
+        "large_pct": round(large_pct, 2),
+        "spread_pct": spread,
+        "regime": regime,
+        "label": label,
+    }
 
 # 与 stock_indicators._TRENDS_HOSTS 同款三主机回退（push2his 历史 + push2/
 # push2delay 双主机）；HTTP 层完全走 emhttp 既有封装，不新写 HTTP 代码。
@@ -50,12 +86,10 @@ _TRENDS_HOSTS = (
     "https://push2delay.eastmoney.com",
 )
 
-# 腾讯 minute 备源（2026-09-30 实测：东财 push2 对本进程 TLS 指纹全天掐连，
-# urllib 全被 RemoteDisconnected——个股侧已回退腾讯）。备源沿用既有封装与
-# 接口（先例：stock_indicators._TX_MINUTE_URL / _fetch_tx_minute），不算
-# 新上游；指数符号与个股同空间：上证 sh000001 / 深成 sz399001 / 创业板
-# sz399006（与东财 secid 的 1.000001 指数口径一一对应）。
-_TX_MINUTE_URL = "https://web.ifzq.gtimg.cn/appstock/app/minute/query"
+# 腾讯 minute 备源（2026-12-14 L2 审查收口）：统一走 emhttp.get_tx_minute_json
+# （ifzq → proxy.finance.qq → web.ifzq 多域回退 + 分域 WAF 501 熔断，去东财 Referer）；
+# 指数符号与个股同空间：上证 sh000001 / 深成 sz399001 / 创业板 sz399006 /
+# 上证50 sh000016 / 中证1000 sh000852。
 
 SOURCE = "eastmoney"
 SOURCE_TENCENT = "tencent"
@@ -70,8 +104,13 @@ _SOURCE_NOTES = {
 }
 
 _CACHE_TTL_SECONDS = 60.0
+_CLOSED_CACHE_TTL_SECONDS = 300.0
+# 2026-12-14 L2 审查修复：短负缓存（15s）+ singleflight 阻断 opening-signals 四连调与
+# 并发轮询在故障期把请求放大 7.5× 持续续封腾讯云 WAF；过期后仍能快速自愈，不钉死 60s。
+_DEGRADED_CACHE_TTL_SECONDS = 15.0
 _cache_lock = threading.Lock()
-_cache: tuple[float, dict] | None = None  # (写入时刻, 完整 payload)
+_cache: tuple[float, dict] | None = None  # (写入时刻, payload；正常与降级同槽，清空 _cache 即全清)
+_inflight_event: threading.Event | None = None
 
 # 当日线可能仍在走的截止时刻：15:00 收盘 +5 分钟缓冲（对齐 5 分钟桶快照惯例）
 _LIVE_CUTOFF_HHMM = "1505"
@@ -114,10 +153,14 @@ def _fetch_index_trend_tx(ts_code: str) -> tuple[str, list[dict], float]:
     同位）。昨收缺失/非法即抛错——涨跌幅不可算的线不冒充成功（零补零）。
     """
     tx_symbol = _tx_symbol(ts_code)
-    payload = emhttp.get_json(_TX_MINUTE_URL, params={"code": tx_symbol}, timeout=8)
+    payload = emhttp.get_tx_minute_json(tx_symbol, timeout=8)
     node = ((payload or {}).get("data") or {}).get(tx_symbol) or {}
     data_node = node.get("data") or {}
     points: list[dict] = []
+    prev_cum_vol: float | None = None
+    weighted_sum = 0.0
+    total_dvol = 0.0
+    price_sum = 0.0
     for line in data_node.get("data") or []:
         parts = str(line).split()
         if len(parts) < 2:
@@ -130,7 +173,29 @@ def _fetch_index_trend_tx(ts_code: str) -> tuple[str, list[dict], float]:
         hh_mm = f"{hhmm[:2]}:{hhmm[2:]}"
         if not ("09:30" <= hh_mm <= "15:00"):
             continue
-        points.append({"t": hh_mm, "price": price})
+        # 腾讯分钟线第 3 列为当日累计成交量（手），差分计算指数分时价量加权均线；
+        # 不可用时退化为时间加权均价（绝不用成交额/成交量，指数口径不适用）。
+        dvol = 0.0
+        if len(parts) >= 3:
+            try:
+                cum_vol = float(parts[2])
+                if prev_cum_vol is None:
+                    dvol = max(cum_vol, 0.0)
+                else:
+                    dvol = max(cum_vol - prev_cum_vol, 0.0)
+                prev_cum_vol = cum_vol
+            except ValueError:
+                pass
+        if dvol > 0:
+            weighted_sum += price * dvol
+            total_dvol += dvol
+        price_sum += price
+        avg_price = (
+            weighted_sum / total_dvol
+            if total_dvol > 0
+            else price_sum / (len(points) + 1)
+        )
+        points.append({"t": hh_mm, "price": price, "avg": round(avg_price, 2)})
     date_compact = str(data_node.get("date") or "")
     if not points or len(date_compact) != 8:
         raise ValueError("empty tx index minute data")
@@ -153,6 +218,7 @@ def _parse_trend_lines(data: dict) -> tuple[str, list[dict]]:
     只含一日；防御性按日分组取最新日，异常多日不混线。
     """
     by_date: dict[str, list[dict]] = {}
+    sums_by_date: dict[str, tuple[float, int]] = {}
     for line in data.get("trends") or []:
         parts = str(line).split(",")
         if len(parts) < 8:
@@ -162,45 +228,122 @@ def _parse_trend_lines(data: dict) -> tuple[str, list[dict]]:
         except ValueError:
             continue
         stamp = parts[0]
-        by_date.setdefault(stamp[:10], []).append({"t": stamp[-5:], "price": price})
+        day_key = stamp[:10]
+        prev_sum, prev_cnt = sums_by_date.get(day_key, (0.0, 0))
+        cur_sum, cur_cnt = prev_sum + price, prev_cnt + 1
+        sums_by_date[day_key] = (cur_sum, cur_cnt)
+        try:
+            raw_avg = float(parts[7])
+            # 防御性校验：东财 avg 应贴近指数点位，异常（<=0 或偏离 >15%）则退化为简单均价
+            avg_price = (
+                raw_avg
+                if raw_avg > 0 and abs(raw_avg - price) / max(price, 1e-6) <= 0.15
+                else cur_sum / cur_cnt
+            )
+        except ValueError:
+            avg_price = cur_sum / cur_cnt
+        by_date.setdefault(day_key, []).append(
+            {"t": stamp[-5:], "price": price, "avg": round(avg_price, 2)}
+        )
     if not by_date:
         raise ValueError("trends 无可解析行")
     latest_day = max(by_date)
     return latest_day, by_date[latest_day]
 
 
-def _degraded(reasons: list[str], now: datetime) -> dict:
+def _short_err(exc: BaseException) -> str:
+    if isinstance(exc, emhttp.EastmoneyCircuitOpen):
+        return "东财熔断冷却"
+    if isinstance(exc, emhttp.TencentCircuitOpen):
+        return "腾讯分时熔断冷却"
+    if isinstance(exc, HTTPError):
+        return f"HTTP {exc.code}"
+    return type(exc).__name__
+
+
+def _is_paused_session(resolved_now: datetime) -> bool:
+    """非连续竞价时段：周末、盘前(<09:15)、午休(11:31–12:59)、盘后(>=15:05)。"""
+    hhmm = resolved_now.strftime("%H%M")
+    return (
+        resolved_now.weekday() >= 5
+        or hhmm >= "1505"
+        or hhmm < "0915"
+        or "1131" <= hhmm <= "1259"
+    )
+
+
+def _cache_ttl_for(cached_payload: dict, resolved_now: datetime) -> float:
+    if cached_payload.get("degraded") is not None:
+        return _DEGRADED_CACHE_TTL_SECONDS
+    if _is_paused_session(resolved_now):
+        hhmm = resolved_now.strftime("%H%M")
+        # 15:05 收盘缓冲刚过时若缓存仍是 live 态，维持 60s 以便尽快刷新终态 closed；
+        # 午休或已落定 closed 终态一律走 300s，避免下游显式传 now=as_of 把缓存退化回 60s。
+        if cached_payload.get("session") == "closed" or "1131" <= hhmm <= "1259":
+            return _CLOSED_CACHE_TTL_SECONDS
+    return _CACHE_TTL_SECONDS
+
+
+def _degraded(
+    reasons: list[str],
+    now: datetime,
+    details: list[str] | None = None,
+) -> dict:
     """降级 payload：与完整负载同构（degraded parity），indexes 空、不补零。"""
+    unique_details = list(dict.fromkeys(d for d in (details or []) if d))
+    detail_text = "；".join(unique_details[:2])
+    if any(r.startswith("date_mismatch:") for r in reasons):
+        note = "指数分时跨日失配（各指数返回交易日不一致），不补零不伪造线，请稍后重试"
+    elif detail_text:
+        note = f"指数分时源不可用（{detail_text}），不补零不伪造线，请稍后重试"
+    else:
+        note = "指数分时源不可用（东财 trends2 与腾讯 minute 备源均故障），不补零不伪造线，请稍后重试"
+    degraded_block: dict = {
+        "reason": reasons[0] if reasons else "fetch_failed",
+        "reasons": list(reasons) or ["fetch_failed"],
+        "note": note,
+    }
+    if detail_text:
+        degraded_block["detail"] = detail_text
     return {
         "source": SOURCE,
         "source_note": SOURCE_NOTE,
         "session": "closed",
         "trade_date": "",
         "indexes": [],
-        "degraded": {
-            "reason": reasons[0] if reasons else "fetch_failed",
-            "reasons": list(reasons) or ["fetch_failed"],
-            "note": "指数分时源不可用（东财 trends2 与腾讯 minute 备源均故障），不补零不伪造线，请稍后重试",
-        },
+        "style_spread": None,
+        "degraded": degraded_block,
         "generated_at": now.isoformat(timespec="seconds"),
     }
 
 
 def get_index_trends(now: datetime | None = None) -> dict:
-    """三指数分时主入口（60s 内存缓存；失败/失配返回同构 degraded）。"""
-    global _cache
-    resolved_now = (now or datetime.now(_CN_TZ)).astimezone(_CN_TZ)
-    with _cache_lock:
-        cached = _cache
-    if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
-        return cached[1]
+    """五指数分时主入口（盘中 60s / 午休与盘后 300s / 降级 15s 短负缓存 + singleflight 防雪崩）。"""
+    global _cache, _inflight_event
+    from concurrent.futures import ThreadPoolExecutor
 
-    results: list[dict] = []
-    days: set[str] = set()
-    used_sources: set[str] = set()
-    reasons: list[str] = []
-    for ts_code, secid, name in _INDEXES:
+    resolved_now = (now or datetime.now(_CN_TZ)).astimezone(_CN_TZ)
+    while True:
+        with _cache_lock:
+            cached = _cache
+            if cached and time.monotonic() - cached[0] < _cache_ttl_for(cached[1], resolved_now):
+                return cached[1]
+            waiter = _inflight_event
+            if waiter is None:
+                my_event = threading.Event()
+                _inflight_event = my_event
+                break
+        if not waiter.wait(timeout=20.0):
+            with _cache_lock:
+                cached = _cache
+                if cached and time.monotonic() - cached[0] < _cache_ttl_for(cached[1], resolved_now):
+                    return cached[1]
+            return _degraded(["inflight_timeout"], resolved_now, ["上游并发等待超时"])
+
+    def _fetch_one(spec: tuple[str, str, str]):
+        ts_code, secid, name = spec
         item_source = SOURCE
+        em_exc: Exception | None = None
         try:
             try:
                 data = _fetch_index_trend(secid)
@@ -208,54 +351,93 @@ def get_index_trends(now: datetime | None = None) -> dict:
                 prev_close = float(data.get("preClose") or 0)
                 if prev_close <= 0:
                     raise ValueError("preClose 缺失/非法，涨跌幅不可算")
-            except Exception as em_exc:
-                # 东财挂（掐连/空线/昨收缺失）→ 腾讯 minute 备源逐指数回退
-                # （先例：stock_indicators.get_stock_intraday 同款优先级）
+            except Exception as err:
+                em_exc = err
                 trade_day, points, prev_close = _fetch_index_trend_tx(ts_code)
                 item_source = SOURCE_TENCENT
                 logger.info(
                     "index_trends_tx_backup code=%s em_err=%s", ts_code, em_exc,
                 )
             last = points[-1]["price"]
-            days.add(trade_day)
-            used_sources.add(item_source)
-            results.append({
-                "code": ts_code,
-                "name": name,
-                "points": points,
-                "last": last,
-                "prev_close": prev_close,
-                "pct_chg": round((last / prev_close - 1) * 100, 2),
-            })
-        except Exception as exc:  # noqa: BLE001 - 双源全败进降级 reasons
-            logger.warning("index_trends_fetch_failed code=%s err=%s", ts_code, exc)
-            reasons.append(f"{ts_code}:fetch_failed")
+            last_avg = points[-1].get("avg")
+            return (
+                {
+                    "code": ts_code,
+                    "name": name,
+                    "points": points,
+                    "last": last,
+                    "avg": last_avg,
+                    "prev_close": prev_close,
+                    "pct_chg": round((last / prev_close - 1) * 100, 2),
+                },
+                trade_day,
+                item_source,
+                None,
+                None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            detail = (
+                f"东财:{_short_err(em_exc)} / 腾讯:{_short_err(exc)}"
+                if em_exc is not None
+                else _short_err(exc)
+            )
+            logger.warning(
+                "index_trends_fetch_failed code=%s em_err=%s tx_err=%s",
+                ts_code, em_exc, exc,
+            )
+            return (None, None, None, f"{ts_code}:fetch_failed", detail)
 
-    # 三指数必须同一交易日：单源滞留昨日（跨日混线）不许合成一条「大盘」
-    if len(days) > 1:
-        reasons.append(f"date_mismatch:{','.join(sorted(days))}")
-    if reasons or not results:
-        return _degraded(reasons, resolved_now)
+    try:
+        results: list[dict] = []
+        days: set[str] = set()
+        used_sources: set[str] = set()
+        reasons: list[str] = []
+        details: list[str] = []
+        with ThreadPoolExecutor(max_workers=len(_INDEXES)) as pool:
+            for item, trade_day, item_source, err, detail in pool.map(_fetch_one, _INDEXES):
+                if item is not None:
+                    results.append(item)
+                    if trade_day:
+                        days.add(trade_day)
+                    if item_source:
+                        used_sources.add(item_source)
+                elif err:
+                    reasons.append(err)
+                    if detail:
+                        details.append(detail)
 
-    source_value = (
-        next(iter(used_sources)) if len(used_sources) == 1 else SOURCE_MIXED
-    )
-    trade_day = next(iter(days))
-    session = (
-        "live"
-        if trade_day == resolved_now.strftime("%Y-%m-%d")
-        and resolved_now.strftime("%H%M") <= _LIVE_CUTOFF_HHMM
-        else "closed"
-    )
-    payload = {
-        "source": source_value,
-        "source_note": _SOURCE_NOTES[source_value],
-        "session": session,
-        "trade_date": trade_day,
-        "indexes": [{**item, "session": session} for item in results],
-        "degraded": None,
-        "generated_at": resolved_now.isoformat(timespec="seconds"),
-    }
-    with _cache_lock:
-        _cache = (time.monotonic(), payload)
-    return payload
+        # 五指数必须同一交易日：单源滞留昨日（跨日混线）不许合成一条「大盘」
+        if len(days) > 1:
+            reasons.append(f"date_mismatch:{','.join(sorted(days))}")
+        if reasons or not results:
+            payload = _degraded(reasons, resolved_now, details)
+        else:
+            source_value = (
+                next(iter(used_sources)) if len(used_sources) == 1 else SOURCE_MIXED
+            )
+            trade_day = next(iter(days))
+            session = (
+                "live"
+                if trade_day == resolved_now.strftime("%Y-%m-%d")
+                and resolved_now.strftime("%H%M") <= _LIVE_CUTOFF_HHMM
+                else "closed"
+            )
+            final_indexes = [{**item, "session": session} for item in results]
+            payload = {
+                "source": source_value,
+                "source_note": _SOURCE_NOTES[source_value],
+                "session": session,
+                "trade_date": trade_day,
+                "indexes": final_indexes,
+                "style_spread": _build_style_spread(final_indexes),
+                "degraded": None,
+                "generated_at": resolved_now.isoformat(timespec="seconds"),
+            }
+        with _cache_lock:
+            _cache = (time.monotonic(), payload)
+        return payload
+    finally:
+        with _cache_lock:
+            if _inflight_event is my_event:
+                _inflight_event = None
+        my_event.set()

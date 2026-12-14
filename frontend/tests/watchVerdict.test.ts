@@ -4,10 +4,11 @@ import { describe, expect, it } from "vitest";
 import { formatLeaderTag, formatVerdictStats } from "@/components/watch/watchVerdict";
 import type { VerdictStatsBucket, VerdictStatsResponse } from "@/types";
 
-/** 盘中判词 + 板块龙头区（2026-11-03）：
+/** 盘中判词 + 板块龙头区（2026-11-03 上线，2026-12-09 下线渲染与轮询）：
  *  1. 战绩行零样本不编造胜率；
- *  2. 龙头区是宿主外包层，复用 WatchTable，不给共享组件加 props；
- *  3. 数据层单例轮询，不在页面裸 setInterval。 */
+ *  2. 龙头区曾是宿主外包层，复用 WatchTable 不给共享组件加 props（文件保留、纯函数仍锁）；
+ *  3. 数据层单例轮询，不在页面裸 setInterval；
+ *  4. 盯单页已不再挂载 <WatchLeadersPanel（下线锁：不得复现）。 */
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -78,14 +79,23 @@ describe("龙头区源码契约", () => {
   const panel = () => read("../components/watch/WatchLeadersPanel.tsx");
   const table = () => read("../components/watch/WatchTable.tsx");
 
-  it("页面挂载龙头区，且在自选表之后、规则提醒流之前", () => {
+  it("页面已下线 <WatchLeadersPanel 渲染且不再轮询龙头区（2026-12-09 下线锁）", () => {
     const source = page();
+    expect(source).toContain("<WatchTable");
+    // 渲染与 import 一并下线（文件保留）：页面源码不得再出现龙头面板标记
+    expect(source).not.toContain("<WatchLeadersPanel");
+    expect(source).not.toMatch(/^import\s+WatchLeadersPanel\s+from/m);
+    // 规则提醒流仍在自选表之后（页尾布局不因下线漂移）
     const table_ = source.indexOf("<WatchTable");
-    const leaders = source.indexOf("<WatchLeadersPanel");
     const feed = source.indexOf("watch-rule-feed");
     expect(table_).toBeGreaterThan(-1);
-    expect(leaders).toBeGreaterThan(table_);
-    expect(feed).toBeGreaterThan(leaders);
+    expect(feed).toBeGreaterThan(table_);
+  });
+
+  it("页面不再轮询龙头区：不引 useWatchLeaders / getWatchlistLeaders", () => {
+    const source = page();
+    expect(source).not.toContain("useWatchLeaders");
+    expect(source).not.toContain("getWatchlistLeaders");
   });
 
   it("龙头区复用 WatchTable，共享组件 props 不变", () => {

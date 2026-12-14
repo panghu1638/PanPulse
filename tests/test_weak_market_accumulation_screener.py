@@ -157,6 +157,77 @@ def test_settle_waits_for_ten_days_and_voids_on_gap(tmp_path):
     assert factory().execute("SELECT status FROM weak_accum_ledger").fetchone()[0] == "void"
 
 
+def test_settle_ledger_releases_sqlite_write_lock_during_fetch_and_caches_trade_cal(tmp_path, monkeypatch):
+    """Wave 1 回归：外网取数期间不得持有 SQLite 写锁，且默认路径跨行仅查一次 trade_cal。"""
+    factory = _conn_factory(tmp_path)
+    picks = [
+        {"code": "000001", "ts_code": "000001.SZ", "name": "a", "tier": "强", "strength": 0.01,
+         "mkt_dd": -0.03, "weak_days": 1, "mkt_up_ratio": 0.4},
+        {"code": "000002", "ts_code": "000002.SZ", "name": "b", "tier": "常", "strength": 0.003,
+         "mkt_dd": -0.03, "weak_days": 1, "mkt_up_ratio": 0.4},
+    ]
+    assert wma.record_ledger(factory, "2026-11-18", picks) == 2
+
+    # 1) 验证 bars_fetcher 执行期间（包含第一行结算完之后的第二行）不持有写锁：
+    # 另开零超时连接做写事务必须立即成功，绝不触发 database is locked
+    seq = bars((12.0, 13.2, 11.9, 13.2), (13.4, 14.5, 13.3, 14.5),
+               FLAT, FLAT, FLAT, FLAT, FLAT, FLAT, FLAT, FLAT)
+    concurrent_writes = 0
+
+    def fetch_with_concurrent_writer(ts_code, after, n):
+        nonlocal concurrent_writes
+        c2 = sqlite3.connect(tmp_path / "w.db", timeout=0.05)
+        try:
+            c2.execute("CREATE TABLE IF NOT EXISTS probe_lock (k INTEGER)")
+            c2.execute("INSERT INTO probe_lock VALUES (?)", (concurrent_writes,))
+            c2.commit()
+            concurrent_writes += 1
+        finally:
+            c2.close()
+        return [{**b, "up_limit": 13.2} for b in seq[:n]], None
+
+    assert wma.settle_ledger(factory, bars_fetcher=fetch_with_concurrent_writer) == 2
+    assert concurrent_writes == 2
+
+    # 2) 验证默认取数路径对多行未结算记录只调一次 trade_cal
+    picks2 = [
+        {"code": "600001", "ts_code": "600001.SH", "name": "c", "tier": "强", "strength": 0.01,
+         "mkt_dd": -0.03, "weak_days": 2, "mkt_up_ratio": 0.4},
+        {"code": "600002", "ts_code": "600002.SH", "name": "d", "tier": "常", "strength": 0.003,
+         "mkt_dd": -0.03, "weak_days": 2, "mkt_up_ratio": 0.4},
+    ]
+    assert wma.record_ledger(factory, "2026-11-19", picks2) == 2
+
+    trade_cal_calls = 0
+
+    class _CountingPro:
+        def trade_cal(self, **kw):
+            nonlocal trade_cal_calls
+            trade_cal_calls += 1
+            return pd.DataFrame({
+                "cal_date": [f"202611{d:02d}" for d in range(20, 30)],
+                "is_open": [1] * 10,
+            })
+
+        def daily(self, ts_code, start_date, end_date, fields):
+            return pd.DataFrame({
+                "trade_date": [f"202611{d:02d}" for d in range(20, 30)],
+                "open": [10.0] * 10,
+                "high": [10.5] * 10,
+                "low": [9.8] * 10,
+                "close": [10.2] * 10,
+            })
+
+        def stk_limit(self, ts_code, start_date, end_date, fields):
+            return pd.DataFrame({"trade_date": [start_date], "up_limit": [11.0]})
+
+    import tushare_client as tc
+
+    monkeypatch.setattr(tc, "pro", _CountingPro())
+    assert wma.settle_ledger(factory) == 2
+    assert trade_cal_calls == 1
+
+
 # ---------------------------------------------------------------- 扫描（离线假数据源）
 
 

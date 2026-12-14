@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+from datetime import date
 import json
 import logging
 
@@ -19,6 +20,7 @@ SECTOR_WEAK_EXCESS = -3.0                  # 个股超额 ≤ −3pp
 MARKET_DEFENSIVE_POSTURES = ("防守等待", "等待拐点")
 MISSING_LAYERS_UNKNOWN = 2                 # 四层中缺 ≥2 层 → 判不了
 NEGATIVE_LAYERS_REDUCE = 3                 # 四层中 ≥3 层为 − → 减仓
+ZOMBIE_CLEAR_MAX_GAP_DAYS = 15             # 无 entry_date 时，连续 clear 间隔 ≤15 自然日视为僵尸续记
 INTRADAY_NEGATIVE = {"trap": "疑似诱多", "dump": "疑似出货"}
 RECORD_FROM_HHMM = "14:50"                 # 每日 14:50 起首个快照入台账
 ROUND_TRIP_COST_PCT = 0.3                  # 与盘中判词台账同口径
@@ -76,10 +78,13 @@ def _vote_market(layer: dict) -> int | None:
     if not _ok(layer):
         return None
     posture = layer.get("posture") or ""
+    posture_class = layer.get("posture_class") or ""
     sentiment = layer.get("sentiment") or {}
-    if not posture and not sentiment.get("available"):
+    if not posture and not posture_class and not sentiment.get("available"):
         return None
-    if posture in MARKET_DEFENSIVE_POSTURES or (sentiment.get("available") and sentiment.get("factor") == 0):
+    # 2026-12-08 进化审 Wave 2：优先按结构化 posture_class == "defend" 判防守，兼容旧中文文案兜底
+    is_defensive = posture_class == "defend" or posture in MARKET_DEFENSIVE_POSTURES
+    if is_defensive or (sentiment.get("available") and sentiment.get("factor") == 0):
         return -1
     return 0
 
@@ -95,9 +100,12 @@ def _layer_reason(name: str, health: dict) -> str:
 
 
 def _red_line(h: dict) -> tuple[str, str] | None:
-    price, stop = h.get("price"), h.get("stop")
+    price, stop, cost = h.get("price"), h.get("stop"), h.get("cost")
     if price is not None and stop and price <= stop:
         return "clear", "破防守价"
+    # 2026-12-08 进化审 Wave 2：补齐 5% 最大亏损价格止损红线（与复盘纪律同口径）
+    if price is not None and cost and price <= cost * 0.95 + 1e-9:
+        return "clear", "亏损达5%止损线"
     if h.get("logic_status") == "invalid":
         return "clear", "逻辑失效"
     return None
@@ -140,12 +148,17 @@ def compute_conclusion(health: dict) -> dict | None:
         return done("reduce", discipline)
     if dump:
         return done("reduce", "疑似出货")
+    # 2026-12-14 L2 实盘审计拍板（53条台账复核）：
+    # 1. 主力连流出(flow=-1)或疑似诱多(intraday=-1)叠加任一其他负票(≥2层负)直降 reduce；
+    # 2. 任一单层为负均降 hold_watch 并列明风险原因，仅四层零负票给绿色 hold（不再粉饰诱多/弱板块）。
     negatives = [name for name in _LAYERS if votes[name] == -1]
     if len(negatives) >= NEGATIVE_LAYERS_REDUCE:
         return done("reduce", _layer_reason(negatives[0], health))
+    if (votes["flow"] == -1 or votes["intraday"] == -1) and len(negatives) >= 2:
+        return done("reduce", "、".join(_layer_reason(n, health) for n in negatives))
     if sum(1 for v in votes.values() if v is None) >= MISSING_LAYERS_UNKNOWN:
         return done("unknown", "按纪律执行")
-    if votes["flow"] != -1 and len(negatives) <= 1:
+    if not negatives:
         return done("hold", "")
     return done("hold_watch", "、".join(_layer_reason(n, health) for n in negatives))
 
@@ -169,21 +182,32 @@ def _now_hhmm() -> str:
 
 
 def _held_codes(codes: list[str], conn_factory) -> set[str]:
-    """reviews 中每票最新一条为 holding 的代码。"""
+    """reviews 中每票最新一条为 holding 的代码（2026-12-14 对齐 watch_health._holding_layer 后缀变体）。"""
     if not codes:
         return set()
+    from reviews_api import _symbol_variants
+
+    variant_to_code: dict[str, str] = {}
+    for code in codes:
+        for variant in _symbol_variants(code):
+            variant_to_code[variant] = code
+    variants = list(variant_to_code)
     conn = conn_factory()
     try:
-        marks = ",".join("?" for _ in codes)
+        marks = ",".join("?" for _ in variants)
         rows = conn.execute(
-            f"SELECT r.symbol FROM reviews r WHERE r.symbol IN ({marks}) AND r.position_status='holding'"
-            " AND r.id = (SELECT r2.id FROM reviews r2 WHERE r2.symbol=r.symbol"
-            " ORDER BY r2.review_date DESC, r2.id DESC LIMIT 1)",
-            codes,
+            f"SELECT symbol, position_status FROM reviews WHERE symbol IN ({marks})"
+            " ORDER BY review_date DESC, id DESC",
+            variants,
         ).fetchall()
     finally:
         conn.close()
-    return {str(r[0]) for r in rows}
+    latest: dict[str, str] = {}
+    for sym, status in rows:
+        canon = variant_to_code.get(str(sym))
+        if canon and canon not in latest:
+            latest[canon] = str(status or "")
+    return {code for code, status in latest.items() if status == "holding"}
 
 
 def attach_position_verdicts(stocks: list[dict], payload: dict, conn_factory) -> None:
@@ -199,13 +223,15 @@ def attach_position_verdicts(stocks: list[dict], payload: dict, conn_factory) ->
         code = str(row.get("code"))
         if code not in held:
             continue
-        conclusion = watch_health.build_health(code, snapshot=snapshot, conn_factory=conn_factory)["conclusion"]
+        health = watch_health.build_health(code, snapshot=snapshot, conn_factory=conn_factory)
+        conclusion = health["conclusion"]
         row["position_verdict"] = conclusion
         if conclusion is None:
             continue
         others = [s for s in row.get("signals") or [] if s.get("key") != "verdict"]
         row["signals"] = [conclusion_signal(conclusion)] + others
         entries.append({"code": code, "name": row.get("name") or "", "price": row.get("price"),
+                        "entry_date": (health.get("holding") or {}).get("entry_date") or "",
                         "conclusion": conclusion})
     if payload.get("in_session") and entries:
         record_conclusions(entries, payload["today"], _now_hhmm(), conn_factory)
@@ -224,6 +250,7 @@ CREATE TABLE IF NOT EXISTS position_verdict_ledger (
     reason      TEXT DEFAULT '',
     price       REAL,
     votes_json  TEXT DEFAULT '{}',
+    entry_date  TEXT DEFAULT '',
     t1_ret_net  REAL,
     t3_ret_net  REAL,
     settled     INTEGER DEFAULT 0,
@@ -232,11 +259,57 @@ CREATE TABLE IF NOT EXISTS position_verdict_ledger (
 """
 
 
+def _ensure_ledger_schema(conn) -> None:
+    conn.execute(_LEDGER_SQL)
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(position_verdict_ledger)").fetchall()}
+    if "entry_date" not in cols:
+        conn.execute("ALTER TABLE position_verdict_ledger ADD COLUMN entry_date TEXT DEFAULT ''")
+        conn.commit()
+
+
+def _day_gap(prev_iso: str, cur_iso: str) -> int:
+    try:
+        return (date.fromisoformat(cur_iso) - date.fromisoformat(prev_iso)).days
+    except ValueError:
+        return ZOMBIE_CLEAR_MAX_GAP_DAYS + 1
+
+
+def _dedup_zombie_clears(rows: list[dict]) -> tuple[list[dict], int]:
+    """2026-12-14 L2 审计修复：在全量台账行上按 (code, date) 剔除同笔持仓连续僵尸 clear。
+    有 entry_date 时按 prev_date >= entry_date 精确判同笔持仓（新开仓即使 ≤15 日亦保留）；
+    历史旧行缺 entry_date 时退化为相邻 clear 间隔 ≤15 自然日。返回 (保留行, 其中已结算跳过数)。"""
+    ordered = sorted(rows, key=lambda r: (str(r.get("code") or ""), str(r.get("date") or "")))
+    kept: list[dict] = []
+    skipped_settled = 0
+    prev_by_code: dict[str, tuple[str, str]] = {}
+    for row in ordered:
+        code = str(row.get("code") or "")
+        day = str(row.get("date") or "")
+        verdict = str(row.get("verdict") or "")
+        entry_date = str(row.get("entry_date") or "")
+        prev = prev_by_code.get(code)
+        is_zombie = False
+        if code and verdict == "clear" and prev is not None and prev[1] == "clear":
+            if entry_date:
+                is_zombie = prev[0] >= entry_date
+            else:
+                is_zombie = _day_gap(prev[0], day) <= ZOMBIE_CLEAR_MAX_GAP_DAYS
+        if is_zombie:
+            if row.get("settled") == 1:
+                skipped_settled += 1
+            prev_by_code[code] = (day, verdict)
+            continue
+        kept.append(row)
+        if code:
+            prev_by_code[code] = (day, verdict)
+    return kept, skipped_settled
+
+
 def record_conclusions(entries: list[dict], date_iso: str, hhmm: str, conn_factory) -> int:
-    """14:50 起首个快照每票每日一行（INSERT OR IGNORE）；判不了不入账。"""
+    """14:50 起首个快照每票每日一行（INSERT OR IGNORE）；判不了与同笔持仓僵尸续记 clear 不入账。"""
     conn = conn_factory()
     try:
-        conn.execute(_LEDGER_SQL)
+        _ensure_ledger_schema(conn)
         if hhmm < RECORD_FROM_HHMM:
             return 0
         written = 0
@@ -244,11 +317,26 @@ def record_conclusions(entries: list[dict], date_iso: str, hhmm: str, conn_facto
             c = e["conclusion"]
             if c["verdict"] == "unknown":
                 continue
+            code = str(e["code"])
+            entry_date = str(e.get("entry_date") or "")
+            # 2026-12-14 L2 审计：同票上一条已是 clear 且仍属同一持仓（无新 entry_date）不再重复入账
+            if c["verdict"] == "clear":
+                prev = conn.execute(
+                    "SELECT date, verdict FROM position_verdict_ledger"
+                    " WHERE code=? AND date<? ORDER BY date DESC LIMIT 1",
+                    (code, date_iso),
+                ).fetchone()
+                if prev is not None and prev[1] == "clear":
+                    prev_date = str(prev[0] or "")
+                    same_trade = (not entry_date) or (prev_date >= entry_date)
+                    if same_trade:
+                        continue
             cur = conn.execute(
                 "INSERT OR IGNORE INTO position_verdict_ledger"
-                " (date, code, name, hhmm, verdict, reason, price, votes_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (date_iso, str(e["code"]), e.get("name") or "", hhmm, c["verdict"], c.get("reason") or "",
-                 e.get("price"), json.dumps(c.get("votes") or {}, ensure_ascii=False)),
+                " (date, code, name, hhmm, verdict, reason, price, votes_json, entry_date)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (date_iso, code, e.get("name") or "", hhmm, c["verdict"], c.get("reason") or "",
+                 e.get("price"), json.dumps(c.get("votes") or {}, ensure_ascii=False), entry_date),
             )
             written += cur.rowcount
         conn.commit()
@@ -266,7 +354,7 @@ def settle_conclusions(conn_factory, bars_fetcher=None, *, trade_dates_after=Non
     bars_fetcher = bars_fetcher or pull_trap_verdict._default_bars
     conn = conn_factory()
     try:
-        conn.execute(_LEDGER_SQL)
+        _ensure_ledger_schema(conn)
         pending = [dict(r) for r in conn.execute(
             "SELECT id, date, code FROM position_verdict_ledger WHERE settled=0")]
         settled = 0
@@ -319,14 +407,18 @@ def _boot_ci(pairs: list[tuple[str, float]], alpha: float) -> list[float]:
 
 
 def conclusion_stats(conn_factory) -> dict:
-    """「减/清」组 vs「持有/持有·警惕」组；任一组交易日 <MIN_DAYS → 样本不足，不出区间。"""
+    """「减/清」组 vs「持有/持有·警惕」组；先在全量行上剔除僵尸 clear 再滤 settled=1；任一组交易日 <MIN_DAYS → 样本不足。"""
     conn = conn_factory()
     try:
-        conn.execute(_LEDGER_SQL)
-        rows = [dict(r) for r in conn.execute(
-            "SELECT date, verdict, t1_ret_net, t3_ret_net FROM position_verdict_ledger WHERE settled=1")]
+        _ensure_ledger_schema(conn)
+        all_rows = [dict(r) for r in conn.execute(
+            "SELECT date, code, verdict, entry_date, t1_ret_net, t3_ret_net, settled"
+            " FROM position_verdict_ledger")]
     finally:
         conn.close()
+
+    deduped, zombie_skipped = _dedup_zombie_clears(all_rows)
+    rows = [r for r in deduped if r["settled"] == 1]
 
     def mean(values):
         return round(sum(values) / len(values), 2) if values else None
@@ -347,4 +439,5 @@ def conclusion_stats(conn_factory) -> dict:
                 if len({d for d, _ in pairs}) >= 2:
                     groups[name][key] = _boot_ci(pairs, alpha)
     return {"groups": groups, "min_days": MIN_DAYS, "cost_pct": ROUND_TRIP_COST_PCT,
-            "verdict": "已达样本门槛" if enough else "样本不足"}
+            "verdict": "已达样本门槛" if enough else "样本不足",
+            "zombie_clears_skipped": zombie_skipped}

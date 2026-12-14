@@ -12,6 +12,8 @@ interface Props {
   // 历史判词已冻结（后端只为最新已发布交易日生成智能复盘）：批量按钮
   // 提前禁用，而不是让用户点了才收 409（8/22 审计 P2#5）
   frozen?: boolean;
+  /** default=经典宽表形态；sidebar=2026-12-09 三段流水线左侧常驻待审队列 */
+  variant?: "default" | "sidebar";
   mainlineSectors?: string[];
   onAddCodes: (codes: string[]) => Promise<void>;
   onAutoReviewAll: () => Promise<void>;
@@ -35,12 +37,14 @@ const PRIORITY_LABEL = {
 };
 
 export default function ReviewPool({
-  items, date, currentSymbol, adding, frozen = false, mainlineSectors = [], onAddCodes, onAutoReviewAll, onApplyAutoDraft, onPick, onPriorityChange, onStopOrderConfirm, onRemove,
+  items, date, currentSymbol, adding, frozen = false, variant = "default", mainlineSectors = [], onAddCodes, onAutoReviewAll, onApplyAutoDraft, onPick, onPriorityChange, onStopOrderConfirm, onRemove,
 }: Props) {
   const [rawCodes, setRawCodes] = useState("");
   const [inputError, setInputError] = useState("");
   const completed = items.filter((item) => item.status === "done").length;
   const orderedItems = sortActionItems(items);
+  const holdingItems = orderedItems.filter((item) => item.latest_position_status === "holding");
+  const watchItems = orderedItems.filter((item) => item.latest_position_status !== "holding");
 
   const submitCodes = async () => {
     const codes = [...new Set(rawCodes.match(/\d{6}/g) || [])];
@@ -52,6 +56,143 @@ export default function ReviewPool({
     await onAddCodes(codes);
     setRawCodes("");
   };
+
+  if (variant === "sidebar") {
+    const renderQueueRow = (item: ReviewPoolItem) => {
+      const isHolding = item.latest_position_status === "holding";
+      const isActive = item.symbol === currentSymbol;
+      const isMainline = mainlineSectors.includes(item.auto_sector || "");
+      const needsStop = isHolding && item.active_stop_price <= 0;
+      const needsOrderConfirm = isHolding && item.active_stop_price > 0 && !item.stop_order_confirmed;
+      return (
+        <div
+          key={item.id}
+          className={`rv-queue-row${isActive ? " is-active" : ""}${item.status === "done" ? " is-done" : ""}${item.auto_stop_triggered ? " is-triggered" : ""}`}
+        >
+          <button
+            type="button"
+            className="rv-queue-pick"
+            onClick={() => onPick(item)}
+            title={`${item.name || item.symbol} (${item.symbol}) · ${item.suggested_action_reason || ""}`}
+          >
+            <span className="rv-queue-line1">
+              <strong className="truncate">{item.name || item.symbol}</strong>
+              {isMainline && (
+                <em className="rv-queue-mainline" title={`所属 ${item.auto_sector} 为今日确认主线`}>主线</em>
+              )}
+              <b className={`pool-suggestion ${item.suggested_action}`}>
+                {item.auto_stop_triggered ? "破防守" : item.suggested_action_label}
+              </b>
+            </span>
+            <span className="rv-queue-line2">
+              <span className="font-mono">{item.symbol}</span>
+              {item.risk_score > 0 && (
+                <span className={item.risk_score >= 60 ? "text-red-600" : item.risk_score >= 30 ? "text-amber-700" : "text-gray-500"}>
+                  险{item.risk_score}
+                </span>
+              )}
+              <span className={`rv-queue-status ${item.status}`}>{STATUS_LABEL[item.status]}</span>
+            </span>
+          </button>
+
+          <div className="rv-queue-controls">
+            {isHolding && (
+              needsStop ? (
+                <button type="button" className="rv-queue-stop missing" onClick={() => onPick(item)} title="进入复盘补防守价">
+                  缺防守
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={`rv-queue-stop ${needsOrderConfirm ? "pending" : "confirmed"}`}
+                  onClick={() => onStopOrderConfirm(item, !item.stop_order_confirmed)}
+                  title={item.stop_order_confirmed ? `防守价 ${item.active_stop_price} 条件单已确认` : `防守价 ${item.active_stop_price}，点击确认券商条件单`}
+                >
+                  {item.stop_order_confirmed ? "已挂单" : "待挂单"}
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              className="rv-queue-remove"
+              onClick={() => onRemove(item)}
+              disabled={isHolding}
+              aria-label={`移除${item.name || item.symbol}`}
+              title={isHolding ? "持仓由系统自动加入，不能移除" : "移出复盘池"}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      );
+    };
+
+    return (
+      <aside className="rv-queue-sidebar" id="review-pool" aria-label="今日待审队列">
+        <header className="rv-queue-head">
+          <div className="rv-queue-title-row">
+            <h2>待审队列</h2>
+            <span className="rv-queue-count font-mono">{completed}/{items.length}</span>
+          </div>
+          <button
+            type="button"
+            className="rv-queue-auto-btn"
+            onClick={() => void onAutoReviewAll()}
+            disabled={adding || items.length === 0 || frozen}
+            title={frozen ? "历史判词已冻结：只有最新已发布交易日能生成智能复盘" : undefined}
+          >
+            {adding ? "复盘中..." : frozen ? "历史判词已冻结" : "全部智能复盘"}
+          </button>
+        </header>
+
+        <div className="rv-queue-add">
+          <input
+            className="input rv-queue-input"
+            value={rawCodes}
+            onChange={(event) => setRawCodes(event.target.value)}
+            onKeyDown={(event) => event.key === "Enter" && void submitCodes()}
+            placeholder="输入6位代码空格分隔，回车入池"
+            aria-label="批量添加股票代码"
+          />
+          <button type="button" className="rv-queue-add-btn" onClick={() => void submitCodes()} disabled={adding}>
+            {adding ? "…" : "+入池"}
+          </button>
+        </div>
+        {inputError && <div className="px-3 pb-2 text-[11px] text-red-600">{inputError}</div>}
+
+        <div className="rv-queue-list">
+          {items.length === 0 ? (
+            <div className="rv-queue-empty">复盘池为空，输入代码或在总览/选股页点入池</div>
+          ) : (
+            <>
+              {holdingItems.length > 0 && (
+                <div className="rv-queue-group">
+                  <div className="rv-queue-group-head is-holding">
+                    <span>持仓 · 必须日清</span>
+                    <b className="font-mono">{holdingItems.length}</b>
+                  </div>
+                  {holdingItems.map(renderQueueRow)}
+                </div>
+              )}
+              {watchItems.length > 0 && (
+                <div className="rv-queue-group">
+                  <div className="rv-queue-group-head">
+                    <span>观察候选</span>
+                    <b className="font-mono">{watchItems.length}</b>
+                  </div>
+                  {watchItems.map(renderQueueRow)}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+        <div className="rv-queue-foot">
+          <span>快捷键 <code>[</code> 上一只 · <code>]</code> 下一只</span>
+          <span className="font-mono">{date}</span>
+        </div>
+      </aside>
+    );
+  }
 
   return (
     <section className="tool-panel p-0 overflow-hidden mt-5" id="review-pool">

@@ -93,15 +93,12 @@ describe("TurningPointPoolPanel", () => {
     expect(render({ data: null, error: "接口失败" })).toBeNull();
   });
 
-  it("面板挂载在主线决策区（沙盘与判词工作台之间）+ hash 直达白名单（不加导航 chip，遵循 8-22 板块雷达先例）", () => {
+  it("面板挂载在 02 一屏终端工作区（主画布底栏）+ hash 直达白名单（不加导航 chip，遵循 8-22 板块雷达先例）", () => {
     const dashboard = read("../components/MarketHeatDashboard.tsx");
-    const battleIdx = dashboard.indexOf("<MainlineBattleMap");
-    const poolIdx = dashboard.indexOf("<TurningPointPoolPanel");
-    // <DecisionWorkbench 首次出现在早期注释/引用里，取 JSX 实际挂载处（最后一次）
-    const wbIdx = dashboard.lastIndexOf("<DecisionWorkbench");
-    expect(battleIdx).toBeGreaterThan(-1);
-    expect(poolIdx).toBeGreaterThan(battleIdx);
-    expect(wbIdx).toBeGreaterThan(poolIdx);
+    const cockpit = read("../components/market-heat/cockpit/OverviewCockpitWorkspace.tsx");
+    expect(cockpit).toContain("<MainlineBattleMap");
+    expect(cockpit).toContain("<TurningPointPoolPanel");
+    expect(cockpit).toContain("<BalanceBubbles");
     // 数据链：useResource 接线 + 日期驱动加载
     expect(dashboard).toContain('"turning-point-pool", getTurningPointPool');
     expect(dashboard).toContain("turningPointPool.load(result.trade_date, parentGuard)");

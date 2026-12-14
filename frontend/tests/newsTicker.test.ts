@@ -51,6 +51,11 @@ describe("电报流纯函数", () => {
     expect(isFlashItem(item("2026-09-06 10:00:00", { title: "CPI超预期" }))).toBe(true);
   });
 
+  it("ETF 溢价例行停牌不标红（P1-6），普通停牌仍标红", () => {
+    expect(isFlashItem(item("2026-12-09 18:00:00", { title: "纳指ETF易方达将于明日开市起至10:30停牌" }))).toBe(false);
+    expect(isFlashItem(item("2026-12-09 18:00:00", { title: "某上市公司筹划重大事项明日停牌" }))).toBe(true);
+  });
+
   it("强信号词保持窄集：全集高亮等于没有高亮", () => {
     // 重点池每条都命中后端 117 词信号层，红字子集必须显著更小
     expect(FLASH_SIGNALS.length).toBeLessThanOrEqual(16);

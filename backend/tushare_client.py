@@ -1277,6 +1277,65 @@ def _board_type(first_limit_time: str | None, open_count: int) -> str:
     return "盘中"
 
 
+def _fetch_tx_live_quotes(stocks: list[dict]) -> dict[str, dict[str, float | None]]:
+    """腾讯 qt.gtimg.cn 批量行情兜底（东财 push2 熔断/断连时保住涨跌停池 open_pct）。
+
+    腾讯字段：f[2]=代码 f[4]=昨收 f[5]=今开（无主力 f62，main_net_yi 置 None 符合既有契约）。
+    """
+    import urllib.request
+
+    symbols: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for s in stocks:
+        sym = str(s.get("symbol") or "").strip()
+        ts = str(s.get("ts_code") or "").upper()
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+        if ts.endswith(".SH"):
+            prefix = "sh"
+        elif ts.endswith(".BJ"):
+            prefix = "bj"
+        elif ts.endswith(".SZ"):
+            prefix = "sz"
+        else:
+            prefix = "sh" if sym.startswith(("6", "9")) else "sz"
+        symbols.append((f"{prefix}{sym}", sym))
+    if not symbols:
+        return {}
+
+    result: dict[str, dict[str, float | None]] = {}
+    for i in range(0, len(symbols), 60):
+        chunk = symbols[i:i + 60]
+        query = ",".join(tx_code for tx_code, _ in chunk)
+        req = urllib.request.Request(
+            f"https://qt.gtimg.cn/q={query}",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read().decode("gbk", errors="replace")
+        for line in raw.split(";"):
+            line = line.strip()
+            if not line or '="' not in line:
+                continue
+            body = line.split('="', 1)[1].rstrip('"')
+            parts = body.split("~")
+            if len(parts) < 6 or not parts[2]:
+                continue
+            code = str(parts[2]).strip()
+            pre_close = _safe_float(parts[4])
+            open_price = _safe_float(parts[5])
+            result[code] = {
+                "open_pct": (
+                    round((open_price / pre_close - 1) * 100, 2)
+                    if open_price and pre_close and open_price > 0 and pre_close > 0
+                    else None
+                ),
+                "main_net_yi": None,
+            }
+    return result
+
+
 def _live_quote_map(trade_date: str, direction: str, stocks: list[dict]) -> dict[str, dict[str, float | None]]:
     """最新交易日涨跌停池个股的批量快照：开盘涨幅（今开 vs 昨收，仅涨停池用）+ 主力净流入额（f62，元）。
 
@@ -1293,8 +1352,6 @@ def _live_quote_map(trade_date: str, direction: str, stocks: list[dict]) -> dict
         return cached
     # 东财 push2 对完整浏览器UA+Accept的请求特征会直接掐连接（2026-08-17 实测），
     # 与 _get_eastmoney_limit_pool 同款短 UA 直连稳定可用，不复用 concept_overlay.batch_quotes
-    from urllib.parse import urlencode as _urlencode
-
     secids = [
         f"{0 if str(s.get('ts_code') or '').endswith(('.SZ', '.BJ')) else 1}.{s['symbol']}"
         for s in stocks
@@ -1316,6 +1373,7 @@ def _live_quote_map(trade_date: str, direction: str, stocks: list[dict]) -> dict
         return diff if isinstance(diff, list) else []
 
     quotes: dict[str, dict] = {}
+    em_failed_exc: Exception | None = None
     for i in range(0, len(secids), 40):
         chunk = secids[i:i + 40]
         for attempt in range(2):
@@ -1325,23 +1383,62 @@ def _live_quote_map(trade_date: str, direction: str, stocks: list[dict]) -> dict
                     if code:
                         quotes[code] = item
                 break
-            except Exception:
+            except emhttp.EastmoneyCircuitOpen as exc:
+                # 2026-12-09 L2 进化审 P0-2：push2 已熔断时立刻短路，不再 sleep(1) 重试与刷屏
+                em_failed_exc = exc
+                break
+            except Exception as exc:
                 if attempt == 1:
-                    raise
+                    em_failed_exc = exc
+                    break
                 time.sleep(1)
+        if em_failed_exc is not None:
+            break
+
     result: dict[str, dict[str, float | None]] = {}
-    for code, quote in quotes.items():
-        open_price = _safe_float(quote.get("f17"))
-        pre_close = _safe_float(quote.get("f18"))
-        main_net = _safe_float(quote.get("f62"))
-        result[code] = {
-            "open_pct": (
-                round((open_price / pre_close - 1) * 100, 2)
-                if open_price and pre_close
-                else None
-            ),
-            "main_net_yi": round(main_net / 1e8, 2) if main_net is not None else None,
-        }
+    if (em_failed_exc is not None or not quotes) and secids:
+        # 东财熔断/全挂/软限流返回空 diff → 腾讯 qt.gtimg.cn 兜底保住 open_pct（符合三族稳定源铁律）
+        reason_text = str(em_failed_exc)[:120] if em_failed_exc is not None else "empty_eastmoney_diff"
+        try:
+            result = _fetch_tx_live_quotes(stocks)
+            if result:
+                logger.warning(
+                    "limit_pool_live_quotes_tx_fallback date=%s direction=%s count=%d reason=%s",
+                    trade_date,
+                    direction,
+                    len(result),
+                    reason_text,
+                )
+        except Exception as tx_exc:
+            logger.warning(
+                "limit_pool_live_quotes_all_failed date=%s direction=%s em=%s tx=%s",
+                trade_date,
+                direction,
+                reason_text[:100],
+                str(tx_exc)[:100],
+            )
+            return {}
+        if not result:
+            logger.warning(
+                "limit_pool_live_quotes_degraded date=%s direction=%s reason=%s",
+                trade_date,
+                direction,
+                reason_text,
+            )
+            return {}
+    else:
+        for code, quote in quotes.items():
+            open_price = _safe_float(quote.get("f17"))
+            pre_close = _safe_float(quote.get("f18"))
+            main_net = _safe_float(quote.get("f62"))
+            result[code] = {
+                "open_pct": (
+                    round((open_price / pre_close - 1) * 100, 2)
+                    if open_price and pre_close
+                    else None
+                ),
+                "main_net_yi": round(main_net / 1e8, 2) if main_net is not None else None,
+            }
     # 富化字段专用 4 分钟 TTL（不随池 1 分钟轮询放大批量行情请求频率）
     _cache_set(key, result, ttl=240.0 if trade_date == datetime.now(_CN_TZ).strftime("%Y%m%d") else float(CACHE_TTL))
     return result
@@ -2517,6 +2614,24 @@ def _eastmoney_board_rows(kind: str, sort_fid: str = "f3") -> list[dict]:
     return boards
 
 
+def _open_db_conn():
+    """统一打开 SQLite 连接并确保真实 sqlite3.Connection 退出即 close，同时兼容测试的 contextmanager mock。"""
+    import sqlite3
+    from contextlib import closing, contextmanager
+
+    @contextmanager
+    def _cm():
+        obj = db_get_conn()
+        if isinstance(obj, sqlite3.Connection):
+            with closing(obj) as conn:
+                yield conn
+        else:
+            with obj as conn:
+                yield conn
+
+    return _cm()
+
+
 def _market_boards_from_radar_archive() -> dict:
     """Read the latest ready sector-radar close payload as a board-list fallback.
 
@@ -2525,7 +2640,7 @@ def _market_boards_from_radar_archive() -> dict:
     code/name/kind, pct, amount and fund fields.  This is intentionally an
     explicit degraded source rather than an API 500.
     """
-    with db_get_conn() as conn:
+    with _open_db_conn() as conn:
         rows = conn.execute(
             "SELECT trade_date, payload FROM sector_radar_history "
             "WHERE snapshot_key='close' AND status='ready' "
@@ -2713,7 +2828,7 @@ def get_daily_close_map(td: str) -> dict[str, float]:
     与 get_daily_pct_map 共用同一份日线帧缓存。
     """
     frame = _cache_get(f"stock-daily-frame:{td}")
-    if frame is None:
+    if frame is None or "close" not in getattr(frame, "columns", ()):
         if _should_use_tushare("daily"):
             frame = pro.daily(trade_date=td, fields="ts_code,trade_date,close,pct_chg,amount")
         else:
@@ -2737,7 +2852,7 @@ def _is_beijing_exchange_code(code: str) -> bool:
 def _market_board_stocks_from_archive(board_code: str, limit: int) -> dict:
     """Build a degraded board-stock list from archived constituents + Tencent quotes."""
     today_compact = datetime.now(_CN_TZ).strftime("%Y%m%d")
-    with db_get_conn() as conn:
+    with _open_db_conn() as conn:
         row = conn.execute(
             "SELECT trade_date, codes_json FROM board_constituents_archive "
             "WHERE board_code=? AND trade_date<=? "
@@ -4638,18 +4753,66 @@ def _build_sector_market_stats(
     return stats
 
 
+_FUND_SHARE_EMPTY_CACHE_TTL_S = 180.0
+_FUND_SHARE_MIN_ROWS = 500
+
+
+def _read_local_fund_share_frame(trade_date: str) -> pd.DataFrame | None:
+    """2026-12-09 L2 进化审 P1-1：优先读取本地 SQLite 已归档(ready)的 etf_share_daily，
+    打通 etf_share_review 与 tushare_client 双轨存储，消除历史日重复并发打 Tushare/交易所。"""
+    try:
+        from contextlib import closing
+        with closing(db_get_conn()) as conn:
+            status_row = conn.execute(
+                "SELECT status FROM etf_share_days WHERE trade_date=?",
+                (trade_date,),
+            ).fetchone()
+            if not status_row or str(status_row[0]) != "ready":
+                return None
+            rows = conn.execute(
+                "SELECT ts_code, trade_date, fd_share FROM etf_share_daily WHERE trade_date=?",
+                (trade_date,),
+            ).fetchall()
+        if len(rows) < _FUND_SHARE_MIN_ROWS:
+            return None
+        return pd.DataFrame(
+            [(str(r[0]), str(r[1]), float(r[2])) for r in rows],
+            columns=["ts_code", "trade_date", "fd_share"],
+        )
+    except Exception:
+        return None
+
+
 def _get_fund_share_frame(trade_date: str) -> pd.DataFrame:
     key = f"fund-share-frame:{trade_date}"
     cached = _cache_get(key)
     if cached is not None:
         return cached
+    local_frame = _read_local_fund_share_frame(trade_date)
+    if local_frame is not None:
+        _cache_set(key, local_frame)
+        return local_frame
     frame = pro.fund_share(
         trade_date=trade_date,
         fields="ts_code,trade_date,fd_share",
     )
+    if frame is None or len(frame) < _FUND_SHARE_MIN_ROWS:
+        # 2026-12-09：Tushare fund_share 物理上滞后到 T+1 白天；当日缺档/半截档时自动回退
+        # 沪深两所官网双所直连替补（日期强校验+双所齐备才放行，fail-closed）
+        try:
+            import exchange_etf_share
+            ex_frame = exchange_etf_share.fetch_exchange_etf_shares(trade_date)
+            if ex_frame is not None and len(ex_frame) >= _FUND_SHARE_MIN_ROWS:
+                frame = ex_frame
+        except Exception as exc:
+            logger.warning("fund_share exchange fallback failed date=%s err=%s", trade_date, exc)
     if frame is None:
         frame = pd.DataFrame(columns=["ts_code", "trade_date", "fd_share"])
-    _cache_set(key, frame)
+    # 空表/半截档只短缓存 180s，避免清算前锁死全晚导致发布后仍显示缺档
+    if len(frame) < _FUND_SHARE_MIN_ROWS:
+        _cache_set(key, frame, ttl=_FUND_SHARE_EMPTY_CACHE_TTL_S)
+    else:
+        _cache_set(key, frame)
     return frame
 
 
@@ -6210,8 +6373,9 @@ def _classify_market_phase(market: dict) -> tuple[str, str]:
     else:
         if (_safe_float(market_fund.get("main_net_yi")) or 0) <= 0:
             blockers.append("全A主动大单未回流")
-        if (_safe_float(market_fund.get("etf_broad_net_yi")) or 0) <= 0:
-            blockers.append("宽基ETF未回流")
+        # 2026-12-09 实证拍板：A股宽基ETF份额物理上属中登夜间/T+1清算且呈逆势申赎特征
+        # （本地267日实证：普涨日均值-17.7亿、仅45%为正；叠加收盘当日缺档把主升期锁死328天），
+        # 移出主升期确认阻断链，宽基份额统一交由 03 折叠区「ETF份额复盘」作中周期托底参考。
 
     confirmed_funds = sum(
         1 for item in (market.get("sector_flow_validation") or [])
@@ -7392,7 +7556,8 @@ def get_market_overview(date_iso: str | None = None):
         previous_td = resolve_trade_date(previous_target)
         previous_daily = pro.daily(
             trade_date=previous_td,
-            fields="ts_code,trade_date,pct_chg,amount",
+            # 2026-12-08 Wave A：必须含 close 列，避免投毒共享缓存 stock-daily-frame:{td} 导致强趋红开/持仓破位崩溃
+            fields="ts_code,trade_date,close,pct_chg,amount",
         )
         if previous_daily is not None and len(previous_daily):
             _cache_set(f"stock-daily-frame:{previous_td}", previous_daily)

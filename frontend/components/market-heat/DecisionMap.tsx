@@ -1,19 +1,20 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useState } from "react";
 import type { DecisionItem, DecisionState, Group } from "./shared";
 
 function DecisionMap({
   items,
   selectedSector,
   onSelect,
-  onGroupChange,
 }: {
   items: DecisionItem[];
   selectedSector: string;
   onSelect: (sector: string) => void;
-  onGroupChange: (group: Group) => void;
+  onGroupChange?: (group: Group) => void;
 }) {
+  // 2026-12-09 L2 进化审 P1-1：泳道原地展开/收起，替代原先只切 group 仍被 slice(0,6) 截断的死按钮
+  const [expandedLanes, setExpandedLanes] = useState<Record<string, boolean>>({});
   const lanes: Array<{ label: string; states: DecisionState[]; group: Group }> = [
     { label: "共振确认", states: ["mainline"], group: "confirmed" },
     { label: "主动回流", states: ["reflow"], group: "watch" },
@@ -25,7 +26,9 @@ function DecisionMap({
     <div className="decision-map" aria-label="板块赚钱效应证据分层">
       {lanes.map((lane) => {
         const laneItems = items.filter((item) => lane.states.includes(item.decisionState));
-        const visibleLaneItems = laneItems.slice(0, 6);
+        const isExpanded = Boolean(expandedLanes[lane.label]);
+        const visibleLaneItems = isExpanded ? laneItems : laneItems.slice(0, 6);
+        const hiddenCount = laneItems.length - 6;
         return (
           <section key={lane.label} className={`decision-lane ${lane.states[0]}`}>
             <div><strong>{lane.label}</strong><b>{laneItems.length}</b></div>
@@ -43,9 +46,14 @@ function DecisionMap({
                 </button>
               ))}
             </div>
-            {laneItems.length > visibleLaneItems.length && (
-              <button type="button" className="decision-lane-more" onClick={() => onGroupChange(lane.group)}>
-                查看其余 {laneItems.length - visibleLaneItems.length}
+            {hiddenCount > 0 && (
+              <button
+                type="button"
+                className="decision-lane-more"
+                aria-expanded={isExpanded}
+                onClick={() => setExpandedLanes((prev) => ({ ...prev, [lane.label]: !prev[lane.label] }))}
+              >
+                {isExpanded ? "收起列表" : `展开其余 ${hiddenCount}`}
               </button>
             )}
           </section>

@@ -216,6 +216,8 @@ class BondTest(unittest.TestCase):
     def test_market_frame_accepts_structural_nulls_of_loss_makers_and_non_payers(self):
         # 实测 2026-11-03：pe_ttm 69% / pb 99% / dv_ttm 67%，四列全齐仅 60%——
         # 亏损股无 PE、不分红无股息是业务空值，不是数据缺失。
+        # P0-3（2026-12-09）：fetch_market_rows 保留全部 4000 行（缺项置 None），
+        # 供池内硬事件与周期股日更使用；新入池仍由 pool_eligible_without_dividends 滤出有效行。
         from unittest.mock import patch
 
         snap, basic = self._market_frames(pe_null=1240, pb_null=44, dv_null=1320)
@@ -223,8 +225,47 @@ class BondTest(unittest.TestCase):
              patch.object(dxc.tc.pro, "stock_basic", return_value=basic), \
              patch.object(dxc, "_index_valuation_base", return_value=(15.0, 1.4)):
             rows, pe_base, pb_base = dxc.fetch_market_rows("20261103")
-        self.assertEqual(len(rows), 4000 - 1240 - 1320)
+        self.assertEqual(len(rows), 4000)
+        self.assertIsNone(rows[0]["pe"])
+        self.assertIsNone(rows[-1]["dv"])
+        eligible = [r for r in rows if dxc.pool_eligible_without_dividends(r, "20251103")]
+        self.assertEqual(len(eligible), 4000 - 1240 - 1320)
         self.assertEqual((pe_base, pb_base), (15.0, 1.4))
+
+    def test_market_frame_allows_small_stock_basic_sync_lag_under_2pct(self):
+        # P1-1（2026-12-09）：12-02 线上因 1 只新股同步差连坐阻塞 2.5 小时；
+        # 匹配率 >=98% 应放行，大面积缺档(<98%)才拒收。
+        codes = [f"{i:06d}.SH" for i in range(4500)]
+        snap = pd.DataFrame({
+            "ts_code": codes, "close": 1.0, "pe_ttm": 5.0, "pb": 0.5,
+            "dv_ttm": 5.0, "total_mv": 1_000_000.0,
+        })
+        basic = pd.DataFrame({
+            "ts_code": codes, "symbol": [c[:6] for c in codes],
+            "name": "甲", "list_date": "20100101", "industry": "银行",
+        })
+        basic_lag = basic.iloc[:-5].copy()  # 缺失 5/4500 = 0.11%（仍 >= MIN_MARKET_ROWS=4000）
+        with patch.object(dxc.tc.pro, "daily_basic", return_value=snap), \
+             patch.object(dxc.tc.pro, "stock_basic", return_value=basic_lag), \
+             patch.object(dxc, "_index_valuation_base", return_value=(15.0, 1.4)):
+            rows, _, _ = dxc.fetch_market_rows("20261202")
+        self.assertEqual(len(rows), 4495)
+
+        basic_broken = basic.iloc[:-120].copy()  # 缺失 2.67% > 2%
+        with patch.object(dxc.tc.pro, "daily_basic", return_value=snap), \
+             patch.object(dxc.tc.pro, "stock_basic", return_value=basic_broken):
+            with self.assertRaisesRegex(Exception, "DXC 股票信息覆盖不足"):
+                dxc.fetch_market_rows("20261202")
+
+    def test_bond_html_supports_standard_thead_table(self):
+        # P1-5（2026-12-09）：标准 <thead> 表头应直接解析成功。
+        html = """<html><body><table>
+          <thead><tr><th>曲线名称</th><th>日期</th><th>10年</th></tr></thead>
+          <tbody>
+            <tr><td>中债国债收益率曲线</td><td>2026-12-09</td><td>1.5368</td></tr>
+          </tbody>
+        </table></body></html>"""
+        self.assertEqual(dxc.parse_bond_yield_html(html), {"2026-12-09": 1.5368})
 
     def test_market_frame_rejects_when_dividend_column_drops_out(self):
         from unittest.mock import patch
@@ -252,6 +293,7 @@ class SyncAndApiTest(unittest.TestCase):
             for name in (
                 "fetch_bond_yields", "fetch_market_rows", "_enrich_with_dividends",
                 "ensure_bond_yield", "_recent_trade_dates", "_fetch_history",
+                "_first_trade_date_on_or_after",
             )
         }
         dxc.get_conn = connect
@@ -269,9 +311,10 @@ class SyncAndApiTest(unittest.TestCase):
             "pe_ttm": [8] * 1300, "pb": [.8] * 1300, "dv_ttm": [5] * 1300,
         })
         dxc.fetch_market_rows = Mock(return_value=([current], 17.0, 1.5))
-        dxc._enrich_with_dividends = Mock(side_effect=lambda rows: (rows, 0))
+        dxc._enrich_with_dividends = Mock(side_effect=lambda rows, **kw: (rows, 0))
         dxc.ensure_bond_yield = Mock(return_value=(1.5, "2026-10-24", False))
         dxc._recent_trade_dates = Mock(return_value=["2026-10-24"])
+        dxc._first_trade_date_on_or_after = Mock(return_value="2027-05-06")
         dxc._fetch_history = Mock(return_value=history)
         with closing(self.connect()) as conn:
             conn.execute(dxc._BOND_CREATE_SQL)
@@ -280,10 +323,12 @@ class SyncAndApiTest(unittest.TestCase):
         result = dxc.sync_dxc("20261024")
         self.assertEqual(result["date"], "2026-10-24")
         self.assertEqual(result["total"], 1)
+        # P1-2：get_dxc_overview 必须纯只读，绝不调外部 trade_cal / _recent_trade_dates
+        dxc._recent_trade_dates = Mock(side_effect=AssertionError("read path must not call trade_cal"))
         overview = dxc.get_dxc_overview()
         self.assertEqual(overview["pool"][0]["symbol"], "600001")
         self.assertEqual(overview["pool"][0]["market"], "sh")
-        self.assertEqual(overview["next_rescreen"], "2027-05-01")
+        self.assertEqual(overview["next_rescreen"], "2027-05-06")
         self.assertEqual(overview["bond_y10"], 1.5)
         self.assertFalse(overview["bond_stale"])
 
@@ -294,13 +339,16 @@ class SyncAndApiTest(unittest.TestCase):
         history = pd.DataFrame({
             "pe_ttm": [8] * 1300, "pb": [.8] * 1300, "dv_ttm": [5] * 1300,
         })
-        dxc._enrich_with_dividends = Mock(side_effect=lambda rows: (rows, 0))
+        dxc._enrich_with_dividends = Mock(side_effect=lambda rows, **kw: (rows, 0))
         dxc.ensure_bond_yield = Mock(return_value=(1.5, "2026-10-24", False))
+        dxc._first_trade_date_on_or_after = Mock(return_value="2027-05-06")
         dxc._fetch_history = Mock(return_value=history)
         dxc.fetch_market_rows = Mock(return_value=([a, b], 17.0, 1.5))
         dxc.sync_dxc("20261024")
 
-        st_a, st_b = {**a, "name": "ST甲"}, {**b, "name": "*ST乙"}
+        # P0-3：即使股票同时亏损(pe=None)与停息(dv=None)，变 ST 仍必须被硬事件检出并移出
+        st_a = {**a, "name": "ST甲", "pe": None, "dv": None}
+        st_b = {**b, "name": "*ST乙", "pe": None}
         dxc.fetch_market_rows = Mock(return_value=([st_a, st_b], 17.0, 1.5))
         dxc.sync_dxc("20261103")
 
@@ -431,6 +479,154 @@ class SyncAndApiTest(unittest.TestCase):
 
     def test_bond_timeout_matches_prd(self):
         self.assertEqual(dxc.BOND_TIMEOUT_SECONDS, 90)
+
+    def test_stale_bond_never_leaks_into_spread_or_zone(self):
+        # P0-2（2026-12-09）：bond_stale=True 时，即使返回了旧锚值，落库 spread 必须为 None，
+        # cheap_zone 退化为只看估值分位。
+        current = _row(ts_code="600001.SH", dv=0.5, pe=5.0, pb=0.5)
+        # 故意把 dv 设为 0.5（低于过期锚 2.0，如果错误用旧锚算 spread=-1.5 会把 buy 判成 rich！）
+        history = pd.DataFrame({
+            "pe_ttm": [10.0] * 1300, "pb": [1.0] * 1300, "dv_ttm": [5.0] * 1300,
+        })
+        dxc._store_pool([current | {"tier": "broad"}], date(2026, 9, 1), "p1")
+        dxc.fetch_market_rows = Mock(return_value=([current], 17.0, 1.5))
+        dxc._enrich_with_dividends = Mock(side_effect=lambda rows, **kw: (rows, 0))
+        dxc.ensure_bond_yield = Mock(return_value=(2.0, "2026-10-01", True))
+        dxc._first_trade_date_on_or_after = Mock(return_value="2027-05-06")
+        dxc._fetch_history = Mock(return_value=history)
+        dxc.sync_dxc("20261209")
+        overview = dxc.get_dxc_overview()
+        self.assertTrue(overview["bond_stale"])
+        self.assertIsNone(overview["pool"][0]["spread"])
+        self.assertEqual(overview["pool"][0]["cheap_zone"], "buy")
+
+    def test_cyclical_stock_missing_pe_still_produces_pb_zone_and_div_quality(self):
+        # P0-3 + P1-4：周期股某季亏损(pe=None)仍可按 PB 算分位并透传分红质量标记。
+        cyc = _row("600019", "宝钢", industry="普钢", pe=None, pb=0.6, dv=5.0)
+        cyc["div_warning"] = "special"
+        cyc["div_note"] = None
+        cyc["div_streak_5y"] = 5
+        history = pd.DataFrame({
+            "pe_ttm": [10.0] * 1300, "pb": [0.9] * 1300, "dv_ttm": [4.0] * 1300,
+        })
+        dxc._store_pool([cyc | {"tier": "core"}], date(2026, 9, 1), "p1")
+        dxc.fetch_market_rows = Mock(return_value=([cyc], 17.0, 1.5))
+        dxc._enrich_with_dividends = Mock(side_effect=lambda rows, **kw: (rows, 0))
+        dxc.ensure_bond_yield = Mock(return_value=(1.5, "2026-12-09", False))
+        dxc._first_trade_date_on_or_after = Mock(return_value="2027-05-06")
+        dxc._fetch_history = Mock(return_value=history)
+        dxc.sync_dxc("20261209")
+        overview = dxc.get_dxc_overview()
+        row = overview["pool"][0]
+        self.assertEqual(row["cheap_zone"], "buy")
+        self.assertIsNone(row["pe"])
+        self.assertEqual(row["div_warning"], "special")
+        self.assertEqual(row["div_streak_5y"], 5)
+
+    def test_daily_metrics_coverage_gate_protects_existing_snapshot(self):
+        # P1-3（2026-12-09）：池内 10 只票，若 2 只拉历史失败(覆盖率 80% < 90%)，
+        # 必须抛 ScanDataUnavailable 且不清空旧快照。
+        pool = [_row(f"60000{i}", f"票{i}", ts_code=f"60000{i}.SH") for i in range(10)]
+        dxc._store_pool([r | {"tier": "broad"} for r in pool], date(2026, 9, 1), "p1")
+        dxc._store_metrics("2026-12-09", [
+            ("2026-12-09", r["symbol"], 8.0, 0.8, 5.0, 200.0, 10.0, 10.0, 80.0, 3.5, "buy", 0, None, None, 5)
+            for r in pool
+        ])
+        history = pd.DataFrame({"pe_ttm": [10.0] * 1300, "pb": [1.0] * 1300, "dv_ttm": [5.0] * 1300})
+        def flaky_hist(ts_code, _td):
+            if ts_code in {"600008.SH", "600009.SH"}:
+                raise RuntimeError("tushare limit")
+            return history
+        dxc.fetch_market_rows = Mock(return_value=(pool, 17.0, 1.5))
+        dxc._enrich_with_dividends = Mock(side_effect=lambda rows, **kw: (rows, 0))
+        dxc.ensure_bond_yield = Mock(return_value=(1.5, "2026-12-09", False))
+        dxc._fetch_history = flaky_hist
+        with self.assertRaisesRegex(Exception, "DXC 每日指标覆盖不足"):
+            dxc.sync_dxc("20261209")
+        with closing(self.connect()) as conn:
+            cnt = conn.execute(
+                "SELECT count(*) FROM dxc_daily_metrics WHERE trade_date='2026-12-09'"
+            ).fetchone()[0]
+        self.assertEqual(cnt, 10)
+
+    def test_bond_fetch_window_backfills_recent_gap_automatically(self):
+        # P1-5（2026-12-09）：库内止于 12-07，12-09 运行应自动拉 12-08~12-09 补洞。
+        with closing(self.connect()) as conn:
+            conn.execute(dxc._BOND_CREATE_SQL)
+            conn.execute("INSERT INTO dxc_bond_yield(date,y10) VALUES ('2026-12-07', 1.5484)")
+            conn.commit()
+        self.assertEqual(dxc._bond_fetch_window("2026-12-09"), ("2026-12-08", "2026-12-09"))
+
+
+class DividendPersistenceRegressionTest(unittest.TestCase):
+    """P0-1 / P2-1 分红清洗、完整年与送转复权防退化回归测试。"""
+
+    def test_filters_only_implemented_rows_and_deduplicates(self):
+        # 复现 600741 华域汽车 2026-11-03 误杀：2022~2024 各有预案/股东大会/实施3行，
+        # 2025 实际涨息至 1.00 元但仅 1 条实施行，修复后绝不能判 shrinking。
+        rows = [
+            {"end_date": "20251231", "div_proc": "实施", "cash_div_tax": 1.0, "ex_date": "20260728"},
+            {"end_date": "20241231", "div_proc": "预案", "cash_div_tax": 0.8, "ex_date": "nan"},
+            {"end_date": "20241231", "div_proc": "股东大会通过", "cash_div_tax": 0.8, "ex_date": "nan"},
+            {"end_date": "20241231", "div_proc": "实施", "cash_div_tax": 0.8, "ex_date": "20250725"},
+            {"end_date": "20241231", "div_proc": "实施", "cash_div_tax": 0.8, "ex_date": "20250725"},  # 重复实施行
+            {"end_date": "20231231", "div_proc": "预案", "cash_div_tax": 0.75, "ex_date": "nan"},
+            {"end_date": "20231231", "div_proc": "实施", "cash_div_tax": 0.75, "ex_date": "20240712"},
+            {"end_date": "20221231", "div_proc": "预案", "cash_div_tax": 0.88, "ex_date": "nan"},
+            {"end_date": "20221231", "div_proc": "实施", "cash_div_tax": 0.88, "ex_date": "20230714"},
+            {"end_date": "20211231", "div_proc": "实施", "cash_div_tax": 0.85, "ex_date": "20220715"},
+        ]
+        res = dxc.dividend_persistence(rows, today="2026-11-03")
+        self.assertEqual(res["div_streak_5y"], 5)
+        self.assertIsNone(res["div_warning"])
+
+    def test_interim_dividend_over_90_days_is_not_treated_as_full_year(self):
+        # 复现 601318 中国平安（2026-12-10 险被误杀）与 000672 上峰材料（2026-12-08 已被误杀）：
+        # 2026 年仅发了中报(20260630)且除权日满 90 天，绝不能拿半年分红与前 3 年全年比较！
+        rows = [
+            {"end_date": "20260630", "div_proc": "预案", "cash_div_tax": 0.98, "ex_date": "20260910"},
+            {"end_date": "20260630", "div_proc": "实施", "cash_div_tax": 0.98, "ex_date": "20260910"},
+            {"end_date": "20251231", "div_proc": "实施", "cash_div_tax": 1.75, "ex_date": "20260610"},
+            {"end_date": "20250630", "div_proc": "实施", "cash_div_tax": 0.95, "ex_date": "20251024"},
+            {"end_date": "20241231", "div_proc": "实施", "cash_div_tax": 1.62, "ex_date": "20250630"},
+            {"end_date": "20240630", "div_proc": "实施", "cash_div_tax": 0.93, "ex_date": "20241018"},
+            {"end_date": "20231231", "div_proc": "实施", "cash_div_tax": 1.50, "ex_date": "20240726"},
+            {"end_date": "20230630", "div_proc": "实施", "cash_div_tax": 0.93, "ex_date": "20231025"},
+            {"end_date": "20221231", "div_proc": "实施", "cash_div_tax": 1.50, "ex_date": "20230715"},
+        ]
+        # 2026-12-10 时 20260910 已满 91 天，但 2026 年报未出，必须不判 shrinking
+        res_dec = dxc.dividend_persistence(rows, today="2026-12-10")
+        self.assertIsNone(res_dec["div_warning"])
+
+        # 若到 2027-09-01 仍未发 2026 年报（真缩水：全年只剩 0.98 vs 前3年均 ~2.56），才识别为 shrinking
+        res_next_sep = dxc.dividend_persistence(rows, today="2027-09-01")
+        self.assertEqual(res_next_sep["div_warning"], "shrinking")
+
+    def test_stock_dividend_split_adjustment_avoids_false_shrinking(self):
+        # P2-1：10送10(stk_div=1.0) 后每股现金从 1.0 变 0.5（派息总额未降），不应判 shrinking。
+        rows = [
+            {"end_date": "20251231", "div_proc": "实施", "cash_div_tax": 0.5, "stk_div": 0.0, "ex_date": "20260601"},
+            {"end_date": "20241231", "div_proc": "实施", "cash_div_tax": 1.0, "stk_div": 1.0, "ex_date": "20250601"},
+            {"end_date": "20231231", "div_proc": "实施", "cash_div_tax": 1.0, "stk_div": 0.0, "ex_date": "20240601"},
+            {"end_date": "20221231", "div_proc": "实施", "cash_div_tax": 1.0, "stk_div": 0.0, "ex_date": "20230601"},
+        ]
+        res = dxc.dividend_persistence(rows, today="2026-11-01")
+        self.assertIsNone(res["div_warning"])
+
+    def test_special_dividend_triggers_cleanly_after_deduplication(self):
+        # 去重后分子(recent_12m)与分母(avg_prev3)同为 1x 口径，特别分红正常触发。
+        rows = [
+            {"end_date": "20260630", "div_proc": "预案", "cash_div_tax": 1.0, "ex_date": "nan"},
+            {"end_date": "20260630", "div_proc": "实施", "cash_div_tax": 1.0, "ex_date": "20261015"},
+            {"end_date": "20251231", "div_proc": "实施", "cash_div_tax": 0.3, "ex_date": "20260520"},
+            {"end_date": "20241231", "div_proc": "预案", "cash_div_tax": 0.3, "ex_date": "nan"},
+            {"end_date": "20241231", "div_proc": "实施", "cash_div_tax": 0.3, "ex_date": "20250520"},
+            {"end_date": "20231231", "div_proc": "预案", "cash_div_tax": 0.3, "ex_date": "nan"},
+            {"end_date": "20231231", "div_proc": "实施", "cash_div_tax": 0.3, "ex_date": "20240520"},
+            {"end_date": "20221231", "div_proc": "实施", "cash_div_tax": 0.3, "ex_date": "20230520"},
+        ]
+        res = dxc.dividend_persistence(rows, today="2026-12-09")
+        self.assertEqual(res["div_warning"], "special")
 
 
 if __name__ == "__main__":

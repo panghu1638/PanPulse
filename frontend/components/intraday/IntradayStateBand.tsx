@@ -1,9 +1,16 @@
 "use client";
 
+// 状态注记（2026-12-11 方案 A 拍板）：本组件已从 /intraday 挂载下线——页面零 import，
+// 锚点 9 → 8（「节奏带」chip/数字键退场，热力/情绪前移）。两项唯一资产已迁出：
+// 09:25 竞价留档条 + 竞价三榜 → AuctionArchiveStrip（纪律卡之后常驻，与竞价预演同槽互斥）；
+// rhythm_summary 一句话导读与板块下钻 → IntradaySectorHeatmap。文件保留供存量纯函数单测
+// （bandDirectionSignals / intradayKplBoards / defaultView 等）与回退——重新挂载需后端
+// /market/intraday-state 传 include_band_timeline=true，请勿新增引用（参照 SectorTable / RoundChangeDigest 先例）。
+
 import { memo, useCallback, useRef, useState, type ReactNode } from "react";
-import { toPng } from "html-to-image";
 import type { IntradayAuctionBoardRow, IntradayCampSubgroupFlow, IntradaySectorCue, IntradayStateMonitor, IntradayStatePoint } from "@/types";
 import { dynamicFlowStatus, rankDynamicMembers } from "@/lib/intradayDynamicRank";
+import { downloadPngBlob, renderNodeToPngBlob } from "@/lib/exportPng";
 
 // ---- 四档资金结构/个股贡献文本（原 shared.ts 下沉，本组件是唯一消费者）----
 type TierFlowSource = {
@@ -234,12 +241,14 @@ function IntradayStateBand({
   // html-to-image 对复杂 SVG/偶发字体加载失败并非小概率：静默失败会让用户
   // 以为导出成功了——失败时给可见反馈（8/23 审计#2）
   const [exportFailed, setExportFailed] = useState(false);
-  // 成员明细（如动态新方向16板）默认展开、可一键收起——面板高度由使用者掌控
-  const [collapsedCamps, setCollapsedCamps] = useState<Set<string>>(new Set());
-  // 竞价异动三榜同规则：默认展开（9:25-9:30 是第一决策窗），过时可收起
-  const [boardsCollapsed, setBoardsCollapsed] = useState(false);
+  // 阵营成员明细默认收起（2026-12-09 瘦身主包）：原「默认全开、逐个收起」的收起集合
+  // 反转为展开集合 expandedCamps——初始为空，点「成员N ▸」才展开单个阵营，压缩全览纵高
+  const [expandedCamps, setExpandedCamps] = useState<Set<string>>(new Set());
+  // 竞价异动三榜默认收起（2026-12-09 瘦身主包）：9:30 前由 AuctionPreviewPanel 专职
+  // 展示竞价个股，开盘后节奏带不再默认铺开 30 只竞价股；需要时点「展开 ▸」
+  const [boardsCollapsed, setBoardsCollapsed] = useState(true);
   const toggleCampMembers = useCallback((camp: string) => {
-    setCollapsedCamps((prev) => {
+    setExpandedCamps((prev) => {
       const next = new Set(prev);
       if (next.has(camp)) next.delete(camp);
       else next.add(camp);
@@ -253,19 +262,13 @@ function IntradayStateBand({
     setExporting(true);
     setExportFailed(false);
     try {
-      const dataUrl = await toPng(node, {
-        pixelRatio: 2,
-        backgroundColor: "#ffffff",
-        cacheBust: true,
+      const blob = await renderNodeToPngBlob(node, {
         filter: (n) => !n.classList?.contains("intraday-export-btn"),
       });
       const stamp = data?.trade_date || tradeDate || "latest";
-      const link = document.createElement("a");
-      link.download = `盘中节奏_${stamp}.png`;
-      link.href = dataUrl;
-      link.click();
+      downloadPngBlob(blob, `盘中节奏带_${stamp}`);
     } catch (err) {
-      console.error("导出盘中节奏 PNG 失败", err);
+      console.error("导出盘中节奏带 PNG 失败", err);
       setExportFailed(true);
     } finally {
       setExporting(false);
@@ -404,8 +407,8 @@ function IntradayStateBand({
       <div><h2>盘中节奏</h2><p>{timelineMode === "checkpoints" ? "固定时点扫描 · 竞价与连续资金分口径" : "历史窗口口径 · 原始记录保留"}</p></div>
       <div className="intraday-head-actions">
         <div className={`intraday-state-status ${data?.status || "waiting"}`}><strong>{data?.status_label || (loading ? "等待首个扫描时点" : "盘中状态暂不可用")}</strong><small>{latestWindowLabel || "--"} · {data?.recorded_point_count ?? data?.snapshot_count ?? 0}/{data?.expected_point_count ?? 9}个时点</small></div>
-        <button type="button" className="intraday-export-btn" onClick={handleExport} disabled={!data || exporting} title="把色带与时间线表格导出为 PNG 图片">{exporting ? "导出中…" : "导出 PNG"}</button>
-        {exportFailed && <small className="intraday-export-error" role="alert">导出失败，请重试</small>}
+        <button type="button" className="intraday-export-btn" data-export-ignore="true" onClick={handleExport} disabled={!data || exporting} title="把色带与时间线表格单独导出为 PNG 图片">{exporting ? "导出中…" : "导出 PNG"}</button>
+        {exportFailed && <small className="intraday-export-error" data-export-ignore="true" role="alert">导出失败，请重试</small>}
       </div>
     </div>
   );
@@ -458,6 +461,7 @@ function IntradayStateBand({
               className={`intraday-auction-boards-toggle${boardsCollapsed ? " is-collapsed" : ""}`}
               onClick={() => setBoardsCollapsed((prev) => !prev)}
               title={boardsCollapsed ? "展开竞价异动三榜" : "收起竞价异动三榜（数据保留在09:25快照里）"}
+              aria-expanded={!boardsCollapsed}
             >
               {boardsCollapsed ? "展开 ▸" : "收起 ▾"}
             </button>
@@ -506,11 +510,12 @@ function IntradayStateBand({
                   {members.length > 0 && (
                     <button
                       type="button"
-                      className={`intraday-camp-toggle${collapsedCamps.has(campEntry.camp) ? " is-collapsed" : ""}`}
+                      className={`intraday-camp-toggle${expandedCamps.has(campEntry.camp) ? "" : " is-collapsed"}`}
                       onClick={() => toggleCampMembers(campEntry.camp)}
-                      title={collapsedCamps.has(campEntry.camp) ? `展开${campEntry.camp_label}成员明细（${members.length}板）` : `收起${campEntry.camp_label}成员明细（${members.length}板）`}
+                      aria-expanded={expandedCamps.has(campEntry.camp)}
+                      title={expandedCamps.has(campEntry.camp) ? `收起${campEntry.camp_label}成员明细（${members.length}板）` : `展开${campEntry.camp_label}成员明细（${members.length}板）`}
                     >
-                      成员{members.length}{collapsedCamps.has(campEntry.camp) ? " ▸" : " ▾"}
+                      成员{members.length}{expandedCamps.has(campEntry.camp) ? " ▾" : " ▸"}
                     </button>
                   )}
                 </span>
@@ -585,7 +590,7 @@ function IntradayStateBand({
                     </div>
                   </div>
                 )}
-                {members.length > 0 && !collapsedCamps.has(campEntry.camp) && (
+                {members.length > 0 && expandedCamps.has(campEntry.camp) && (
                   <div className="intraday-camp-members" aria-label={`${campEntry.camp_label}真实成员`}>
                     {members.map((member) => {
                       const memberTiers = tierStructureText(member, "window");

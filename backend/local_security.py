@@ -132,7 +132,8 @@ async def remote_readonly_guard(request: Request, call_next):
         if origin or referer:
             origin_ok = bool(origin) and _header_host_is_local(origin)
             referer_ok = bool(referer) and _header_host_is_local(referer)
-            if not (origin_ok or referer_ok):
+            # 2026-12-08 Wave 4：凡携带 Origin 或 Referer 均须各自指向本地（堵跨站 Origin + 伪造本地 Referer 绕过）
+            if (origin and not origin_ok) or (referer and not referer_ok):
                 return JSONResponse(status_code=403, content={"detail": REMOTE_READONLY_DETAIL})
         elif not _proxy_secret_ok(request):
             # loopback 且无浏览器头：远程非浏览器请求经代理也是这个形状

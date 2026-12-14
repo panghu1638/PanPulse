@@ -172,21 +172,54 @@ def _fetch_concepts_raw(symbol: str) -> list[str]:
 _A_SHARE_PATTERN = re.compile(r"^(?:60|00|30|68)\d{4}$")
 
 
+def _valid_f10_count(value: object) -> int | None:
+    """合法的非负整数 f10_count（排除 bool，Python 中 isinstance(True, int) 为 True）。"""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def _needs_f10_refresh(entry: dict | None, trade_date: str) -> bool:
+    """缓存是否需要重拉东财 F10（2026-12-10 L2 深度审查拍板）。
+
+    三种需要：①无缓存；②缓存非当日；③老格式条目 `ths=True` 且缺
+    `f10_count`——F10/THS 边界不可辨，必须补拉一次把边界写回来。
+    无 `ths` 的当日正常条目不受影响（不重复刷新）。
+    """
+    if not entry:
+        return True
+    date = str(entry.get("date") or "")
+    if date > trade_date:
+        return False  # 已有更新日期的缓存：历史审查/回填不得用旧日覆盖
+    if date != trade_date:
+        return True
+    return bool(entry.get("ths")) and "f10_count" not in entry
+
+
 def get_stock_concepts(symbol: str, trade_date: str) -> list[str]:
     """个股精确概念（当日缓存，文件持久化，重启不重拉）。
 
     F10 偶发限流/抖动，失败隔 1 秒重试一次；仍失败返回 []（不缓存，下次再试）。
     非 A 股主体（可转债/北交所等）直接返回 []。
+
+    2026-12-10 L2 深度审查拍板：写盘记 `f10_count`（东财 F10 精确概念条数），
+    供 `peek_stock_concepts(prefer_f10=True)` 切出纯 F10 边界；历史老格式
+    （`ths=True` 且缺 `f10_count`）命中当日时补拉一次 F10 恢复边界，失败则
+    保留原缓存原样返回。
     """
     symbol = str(symbol).split(".")[0]
     if not symbol or not _A_SHARE_PATTERN.match(symbol):
         return []
     _ensure_cache_loaded()
+    legacy_hit: dict | None = None
     with _cache_lock:
         hit = _concept_cache.get(symbol)
         if hit and hit.get("date") == trade_date:
-            return _canonical_concept_list(list(hit.get("concepts") or []))
-        if hit and hit.get("date", "") > trade_date:
+            if hit.get("ths") and "f10_count" not in hit:
+                legacy_hit = hit
+            else:
+                return _canonical_concept_list(list(hit.get("concepts") or []))
+        elif hit and hit.get("date", "") > trade_date:
             # 已有更新日期的缓存：历史审查/回填不得用旧日覆盖当日概念
             return _canonical_concept_list(list(hit.get("concepts") or []))
     concepts: list[str] = []
@@ -199,14 +232,25 @@ def get_stock_concepts(symbol: str, trade_date: str) -> list[str]:
                 time.sleep(1.0)
     if not concepts:
         logger.warning("F10概念反查失败 symbol=%s", symbol)
+        if legacy_hit is not None:
+            # 补拉失败：老格式缓存原样保留，不清空、不改写
+            return _canonical_concept_list(list(legacy_hit.get("concepts") or []))
         return []
     with _cache_lock:
-        _concept_cache[symbol] = {"date": trade_date, "concepts": concepts}
+        _concept_cache[symbol] = {
+            "date": trade_date, "concepts": concepts, "f10_count": len(concepts),
+        }
         _save_cache()
     return concepts
 
 
-def peek_stock_concepts(symbol: str, trade_date: str, *, allow_stale: bool = False) -> list[str]:
+def peek_stock_concepts(
+    symbol: str,
+    trade_date: str,
+    *,
+    allow_stale: bool = False,
+    prefer_f10: bool = False,
+) -> list[str]:
     """只读缓存的概念查询：未命中/过期返回 []，绝不发起网络请求。
 
     供 limit-pool 这类高频展示接口做尽力富化——概念缓存由判词引擎的
@@ -215,12 +259,21 @@ def peek_stock_concepts(symbol: str, trade_date: str, *, allow_stale: bool = Fal
     allow_stale=True：当日未命中时用该票任意日期的缓存（概念成分是慢变量）。
     仅涨停池改判路径开启——2026-11-10 盘中实锤：池内大批票缓存停在前一日，
     只认当日导致整批票不参与聚集计数、直接退回行业。
+
+    prefer_f10=True：缓存带正整数 `f10_count` 时只返回前 `f10_count` 条
+    （纯东财 F10 精确概念），切掉同花顺第二信源追加的尾巴——2026-12-10
+    L2 深度审查实锤：桂林旅游被 THS 尾巴「影视概念」拖进传媒组。
+    `f10_count` 缺失/为 0/非正整数（纯 THS 兜底或老格式）时降级返回全量。
     """
     _ensure_cache_loaded()
     with _cache_lock:
         hit = _concept_cache.get(str(symbol).split(".")[0])
         if hit and (allow_stale or hit.get("date") == trade_date):
-            return _canonical_concept_list(list(hit.get("concepts") or []))
+            raw_concepts = list(hit.get("concepts") or [])
+            f10_count = _valid_f10_count(hit.get("f10_count"))
+            if prefer_f10 and f10_count and f10_count > 0:
+                return _canonical_concept_list(raw_concepts[:f10_count])
+            return _canonical_concept_list(raw_concepts)
     return []
 
 
@@ -230,8 +283,7 @@ def prefetch_concepts(symbols: list[str], trade_date: str, max_workers: int = 6)
     with _cache_lock:
         missing = [
             s for s in symbols
-            if s and (s not in _concept_cache
-                      or _concept_cache[s].get("date") != trade_date)
+            if s and _needs_f10_refresh(_concept_cache.get(s), trade_date)
         ]
     if not missing:
         return
@@ -253,6 +305,10 @@ GENERIC_ATTRIBUTE_CONCEPTS = frozenset({
     "互联网金融",
     # 2026-09-14 拍板：风格/资格标签三连（破发股、反转股=风格；科创板做市商=业务资格）
     "破发股", "反转股", "科创板做市商",
+    # 2026-12-10 L2 深度审查拍板：伪伞补齐——摘帽/板块资格/资本运作属性标签，
+    # 涨停聚集再多也说明不了交易线（与 sector_family 宽概念黑名单同源）
+    "摘帽", "北交所概念", "中字头股票", "科创次新股", "新股与次新股",
+    "股权转让", "股权转让(并购重组)", "并购重组概念", "创投",
 })
 
 # 泛概念伞/属性标签：覆盖面极广（国资/地域/指数成分/次新/风格/解禁类），
@@ -284,11 +340,20 @@ UMBRELLA_CONCEPTS = frozenset({
 # 车路云一体化这类真实交易线）
 # 2026-09-14 拍板补根：京津冀/上海自贸 变体绕过实锤（9/8 经京津冀入选两只票）
 UMBRELLA_KEYWORD_ROOTS = ("国企改革", "自贸", "京津冀")
+# 财报伪伞（2026-12-10 L2 深度审查拍板）：带年份前缀的定期报告/业绩标签
+# （「2026中报预增」「2025年报」）是财报属性不是交易线；无年份前缀的
+# 「中报预增」「业绩预增」「年报」不误伤（可能是真实交易名）
+_REPORT_UMBRELLA_RE = re.compile(r"^\d{4}(?:一季|中报|三季|年报|业绩|Q[1-4]|H[12])")
 
 
 def is_umbrella_concept(concept: str) -> bool:
     """精确伞表 + 政策伞子串根判伞：归属/改挂/聚集各路径统一走这里。"""
-    return concept in UMBRELLA_CONCEPTS or any(root in concept for root in UMBRELLA_KEYWORD_ROOTS)
+    text = str(concept or "")
+    return (
+        text in UMBRELLA_CONCEPTS
+        or any(root in text for root in UMBRELLA_KEYWORD_ROOTS)
+        or bool(_REPORT_UMBRELLA_RE.search(text))
+    )
 
 
 # 泛/壳行业：桶标签说明不了交易身份（一般零售×3 各涨各的不是一条线）。
@@ -314,6 +379,47 @@ _THS_NOISE = {"常规概念", "缺少概念,我要投诉", "添加概念", "编�
 # 已做过同花顺补全的 (symbol, date)，避免分钟级轮询反复打同花顺
 _ths_enriched: set[tuple[str, str]] = set()
 _enrich_lock = threading.Lock()
+
+
+# 消费白酒宽家族内的互斥子桶（2026-12-10 L2 深度审查拍板）：家族表只到
+# 「消费白酒」一层，旅游/传媒/酒饮/商贸其实是互不相干的线。窄同族判定
+# 用于涨停池覆盖路径——「旅游及景区」不得被同家族的「文娱消费」改判。
+_CONSUMER_FAMILY_SUBBUCKETS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("食品酒饮", ("白酒", "啤酒", "食品", "饮料", "乳业", "预制菜", "调味", "人造肉", "味蕾")),
+    ("旅游酒店", ("旅游", "酒店", "景区", "冰雪")),
+    ("传媒文娱", ("影视", "游戏", "传媒", "短剧", "出版", "广告")),
+    ("零售商贸", ("零售", "百货", "商贸")),
+    ("服装鞋帽", ("服装", "纺织", "鞋帽")),
+    ("家电", ("家电",)),
+    ("宠物", ("宠物",)),
+    ("婴童", ("婴童",)),
+)
+
+
+def _overlay_same_family(industry: str, concept: str) -> bool:
+    """涨停池同族校验：先比家族，宽家族「消费白酒」再按互斥子桶收窄。
+
+    sector_family.family_of 把 旅游/传媒/白酒/商贸 全塞进「消费白酒」宽家族，
+    涨停池覆盖路径若直接比家族，「旅游及景区×2」会被同家族的宽拼盘概念
+    「文娱消费」改判（2026-12-10 实锤）。子桶互斥：各命中不同明确子桶即不同族。
+    """
+    industry_family = family_of(industry)
+    if industry_family != family_of(concept):
+        return False
+    if industry_family != "消费白酒":
+        return True
+
+    def bucket_of(name: str) -> str | None:
+        for bucket, keys in _CONSUMER_FAMILY_SUBBUCKETS:
+            if any(key in name for key in keys):
+                return bucket
+        return None
+
+    industry_bucket = bucket_of(industry)
+    concept_bucket = bucket_of(concept)
+    if industry_bucket and concept_bucket:
+        return industry_bucket == concept_bucket
+    return True
 
 
 def _ths_concepts_raw(symbol: str) -> list[str]:
@@ -342,11 +448,20 @@ def _enrich_concepts_background(symbols: list[str], trade_date: str) -> None:
 
     fire-and-forget：接口返回不受影响，下一分钟轮询自然吃到富化结果
     （盘中轮询已是分钟级）。异常静默——补不上就维持行业口径诚实回退。
+
+    2026-12-10 L2 深度审查拍板（F10/THS 边界隔离）：
+    - F10 成功（hit.date==trade_date）：`concepts` = 东财 F10（正整数 f10_count）
+      + THS 追加去重，写回 `f10_count` 不变——THS 只补尾巴，不得销毁 F10 边界；
+    - F10 失败但有旧日缓存：**严禁丢弃旧日东财概念、严禁把 date 伪改成
+      trade_date**——保留旧 date 与旧 `f10_count`，THS 追加去重到尾部并标
+      `ths=True`，下次 F10 恢复后自动重拉；
+    - 冷缓存且 F10 失败：写 `date=""`、`f10_count=0`、纯 THS 概念（供
+      `allow_stale=True` 救壳票，`date=""` 确保 F10 恢复后必补拉）。
     """
     try:
         missing = [
             s for s in symbols
-            if s and (s not in _concept_cache or _concept_cache[s].get("date") != trade_date)
+            if s and _needs_f10_refresh(_concept_cache.get(s), trade_date)
         ]
         if missing:
             prefetch_concepts(missing, trade_date)
@@ -365,9 +480,34 @@ def _enrich_concepts_background(symbols: list[str], trade_date: str) -> None:
                     continue
                 with _cache_lock:
                     hit = _concept_cache.get(symbol)
-                    merged = list(hit.get("concepts") or []) if hit and hit.get("date") == trade_date else []
-                    merged = _canonical_concept_list(merged + ths)
-                    _concept_cache[symbol] = {"date": trade_date, "concepts": merged, "ths": True}
+                    if hit:
+                        raw = list(hit.get("concepts") or [])
+                        known_count = _valid_f10_count(hit.get("f10_count"))
+                        entry_date = trade_date if hit.get("date") == trade_date else str(hit.get("date") or "")
+                        if known_count is not None:
+                            # 明确 F10 前缀边界：只对前 known_count 计 f10_count，绝不把旧 THS 尾巴吞进 F10
+                            f10_canon = _canonical_concept_list(raw[:known_count])
+                            old_tail = raw[known_count:]
+                            merged = _canonical_concept_list(f10_canon + old_tail + ths)
+                            new_f10_count: int | None = len(f10_canon)
+                        elif hit.get("ths"):
+                            # 老格式 ths=True 且缺 f10_count（F10 补拉失败）：边界不可辨，仅追加去重不伪造
+                            merged = _canonical_concept_list(raw + ths)
+                            new_f10_count = None
+                        else:
+                            # 无 ths 标记的纯东财旧条目：全量皆为 F10
+                            f10_canon = _canonical_concept_list(raw)
+                            merged = _canonical_concept_list(f10_canon + ths)
+                            new_f10_count = len(f10_canon)
+                    else:
+                        # 冷缓存且 F10 失败：纯 THS 救壳，date="" 确保 F10 恢复后必补拉
+                        merged = _canonical_concept_list(ths)
+                        entry_date = ""
+                        new_f10_count = 0
+                    entry: dict = {"date": entry_date, "concepts": merged, "ths": True}
+                    if new_f10_count is not None:
+                        entry["f10_count"] = new_f10_count
+                    _concept_cache[symbol] = entry
                 _save_cache()
             except Exception:
                 logger.exception("ths_concept_enrich_failed symbol=%s", symbol)
@@ -415,6 +555,7 @@ def overlay_limit_pool_boards(
     industry_count: Counter = Counter()
     concept_count: Counter = Counter()
     concepts_by_symbol: dict[str, list[str]] = {}
+    f10_concepts_by_symbol: dict[str, list[str]] = {}
     for stock in stocks:
         industry = str(stock.get("industry") or "")
         stock["board_display"] = industry
@@ -427,6 +568,15 @@ def overlay_limit_pool_boards(
             for concept in set(concepts):
                 if not is_umbrella_concept(concept):
                     concept_count[concept] += 1
+        # 非壳真行业票只认纯 F10 精确概念候选（切掉 THS 追加的宽标签尾巴）；
+        # 壳行业与 F10 为空的票仍从全部 concepts 选，保障汇通能源类壳票兜底
+        f10_concepts = (
+            peek_stock_concepts(symbol, trade_date, allow_stale=True, prefer_f10=True)
+            if industry not in GENERIC_SHELL_INDUSTRIES
+            else concepts
+        )
+        if f10_concepts:
+            f10_concepts_by_symbol[symbol] = f10_concepts
     for stock in stocks:
         industry = str(stock.get("industry") or "")
         # 行业 ≥2 家涨停：行业本身就是今日的线，不再拆到概念；
@@ -454,7 +604,7 @@ def overlay_limit_pool_boards(
         symbol = str(stock.get("symbol") or "").split(".")[0]
         candidates = [
             (concept_count[concept], 1 if concept in members else 0, concept)
-            for concept in concepts_by_symbol.get(symbol, [])
+            for concept in f10_concepts_by_symbol.get(symbol, concepts_by_symbol.get(symbol, []))
             if concept_count.get(concept, 0) >= min_cluster
         ]
         if not candidates:
@@ -464,19 +614,20 @@ def overlay_limit_pool_boards(
         if covering:
             # 覆盖路径只认同族概念（给同一条线起市场名），跨家族宽标签不抢——
             # 9/3 美诺华案第二刀：减肥药×2 覆盖化学制药×2，不得被机器人概念×10
-            # （全场最强簇、美诺华 F10 边缘挂着）抢走；无同族覆盖概念则保行业
-            industry_family = family_of(industry)
+            # （全场最强簇、美诺华 F10 边缘挂着）抢走；无同族覆盖概念则保行业。
+            # 宽拼盘概念（DIGEST_BROAD_CONCEPTS，如「文娱消费」）不参与覆盖：
+            # 2026-12-10 实锤——旅游及景区×2 被「文娱消费」改判成跨类大杂烩
             candidates = [
                 candidate for candidate in candidates
-                if family_of(candidate[2]) == industry_family
+                if candidate[2] not in DIGEST_BROAD_CONCEPTS
+                and _overlay_same_family(industry, candidate[2])
             ]
             if not candidates:
                 continue
         elif not shell_industry:
-            industry_family = family_of(industry)
             same_family_candidates = [
                 candidate for candidate in candidates
-                if family_of(candidate[2]) == industry_family
+                if _overlay_same_family(industry, candidate[2])
             ]
             best_count = max(candidate[0] for candidate in candidates)
             if (
@@ -503,7 +654,7 @@ def overlay_limit_pool_boards(
                 symbol for symbol in (
                     str(stock.get("symbol") or "").split(".")[0] for stock in stocks
                 )
-                if (_concept_cache.get(symbol) or {}).get("date") != trade_date
+                if _needs_f10_refresh(_concept_cache.get(symbol), trade_date)
             }
         suspect = [
             str(stock.get("symbol") or "").split(".")[0]
@@ -538,13 +689,16 @@ LINE_FAMILIES = {
     "机器人": ("机器人概念", "人形机器人", "减速器"),
     "AI应用": ("人工智能", "AI应用", "AIGC概念"),
     # 2026-11-10 用户拍板：传媒题材并一条线（11-10 回放拆成 文娱消费/短剧/
-    # 谷子经济/传媒 四组）；线名取同花顺一级「传媒」，未入线的传媒散票同组
-    "传媒": ("文娱消费", "影视概念", "短剧互动游戏", "谷子经济", "网络游戏", "手机游戏", "文化传媒概念"),
+    # 谷子经济/传媒 四组）；线名取同花顺一级「传媒」，未入线的传媒散票同组。
+    # 2026-12-10 L2 深度审查拍板：「文娱消费」移出线族——它是横跨旅游/影视/
+    # 零售的宽拼盘（桂林旅游被拖进传媒组的根因），改入 DIGEST_BROAD_CONCEPTS
+    "传媒": ("影视概念", "短剧互动游戏", "谷子经济", "网络游戏", "手机游戏", "文化传媒概念"),
 }
 _LINE_OF = {concept: line for line, members in LINE_FAMILIES.items() for concept in members}
 # 定格专用宽标签（D11，不进全局伞表）：11-10 模拟中它们排进前 3 把散票聚成假线
 DIGEST_BROAD_CONCEPTS = frozenset({"电池技术", "通信技术", "新能源车", "新型工业化",
-                                   "新股与次新股"})  # 11-04 回放成线：次新属性（全局伞表已收「次新股」）
+                                   "新股与次新股",  # 11-04 回放成线：次新属性（全局伞表已收「次新股」）
+                                   "文娱消费"})  # 2026-12-10 L2 深度审查拍板：旅游/影视/零售宽拼盘
 DIGEST_CORE_TOP_N = 3  # D2：剔伞/宽标签后的前 3 位才算核心概念
 STRONG_LINE_MIN = 3    # D5/D10：按核心概念挂标与实际组员都要 ≥3 家才成线
 # 一级大类 → 东财资金板块（子任务 C）：只收高置信同指，拿不准不进表——
@@ -608,11 +762,16 @@ def assign_digest_boards(
         symbol = str(stock.get("symbol") or "").split(".")[0]
         if direction != "up" or symbol in protected:
             continue
-        core_by_index[index] = _digest_core_lines(peek_stock_concepts(symbol, trade_date, allow_stale=True))
+        core_by_index[index] = _digest_core_lines(
+            peek_stock_concepts(symbol, trade_date, allow_stale=True, prefer_f10=True)
+        )
 
     # 第 3 位跨大类不入线（用户拍板）：线的主体大类=第 1/2 位挂标票最多的一级
     # 行业（无第 1/2 位挂标的线退用全部挂标票——10-30 氢能源×3 全是跨大类
-    # 第 3 位）；第 3 位挂标且自身一级≠主体大类 → 不算核心（锦江酒店→AI应用 类）
+    # 第 3 位）；第 3 位挂标且自身一级≠主体大类 → 不算核心（锦江酒店→AI应用 类）。
+    # 豁免（2026-12-10 L2 深度审查拍板）：股票自身一级行业 == 该概念线名时保留——
+    # 线名本就是同花顺一级大类（如「传媒」），真本大类票挂第 3 位不得被
+    # 异大类临时占多数反杀
     strong_l1: dict[str, Counter] = {}
     any_l1: dict[str, Counter] = {}
     for index, core in core_by_index.items():
@@ -626,7 +785,8 @@ def assign_digest_boards(
     line_count: Counter = Counter()
     for index, core in core_by_index.items():
         if len(core) >= 3 and core[2] in main_l1 and l1_of(stocks[index]) != main_l1[core[2]]:
-            del core[2]
+            if l1_of(stocks[index]) != core[2]:
+                del core[2]
         line_count.update(core)
 
     active = {line for line, count in line_count.items() if count >= STRONG_LINE_MIN}
@@ -643,12 +803,22 @@ def assign_digest_boards(
         # 一次只解散最弱的一条：它的票改投后可能把别的弱线补足
         active.discard(min(weak, key=lambda line: (members[line], line_count[line], line)))
 
-    # 小线并大类：组员各回自己的一级大类（不改投别的线）；线名与主体大类
-    # 同名（传媒）时本就同组，保留入线证据
+    # 小线并大类：组员各回自己的一级大类（不改投别的线）。
+    # 同名一级大类线防反客为主（2026-12-10 L2 深度审查拍板）：线名本身是
+    # 同花顺一级大类（如「传媒」）且实际组员中本大类占比严格 <50%（异大类
+    # 临时占多数反客为主）时，无论人数是否已达 DIGEST_FOLD_MAX_MEMBERS 一律
+    # 强制解散——真传媒票回「传媒」组，旅游/商贸票各回各自一级大类
     by_line: dict[str, list[int]] = {}
     for index, line in chosen.items():
         by_line.setdefault(line, []).append(index)
+    l1_names = set(l1_map.values())
     for line, indexes in by_line.items():
+        if line in l1_names:
+            l1_counts = Counter(l1_of(stocks[i]) for i in indexes)
+            if l1_counts.get(line, 0) * 2 < len(indexes):
+                for index in indexes:
+                    del chosen[index]
+                continue
         if len(indexes) >= DIGEST_FOLD_MAX_MEMBERS:
             continue
         top, top_n = min(Counter(l1_of(stocks[i]) for i in indexes).items(), key=lambda kv: (-kv[1], kv[0]))
@@ -953,13 +1123,18 @@ def get_board_constituents(board_code: str, trade_date: str) -> list[str]:
     def _compact(d: str) -> str:
         return str(d).replace("-", "")
 
-    if latest_open and _compact(trade_date) != latest_open:
-        archived = _load_archived_constituents(board_code, _compact(trade_date))
-        if archived is not None:
-            _constituents_cache[board_code] = (trade_date, archived)
-            return archived
+    # 2026-12-09 L2 进化审 P0-2/P1：不论是否当日，只要本地 board_constituents_archive
+    # 已有当日存档直接命中（概念成分为日级慢变量），避免盘后重算反复撞东财 push2。
+    archived = _load_archived_constituents(board_code, _compact(trade_date))
+    if archived is not None:
+        _constituents_cache[board_code] = (trade_date, archived)
+        return archived
+
+    import emhttp
 
     codes: list[str] = []
+    expected_total = 0
+    truncated = False
     try:
         page = 1
         while page <= 6:  # 大板块 ~300 只，100/页三页收口
@@ -971,16 +1146,27 @@ def get_board_constituents(board_code: str, trade_date: str) -> list[str]:
             diff = payload.get("diff") or []
             codes.extend(str(item.get("f12") or "") for item in diff)
             total = int(payload.get("total") or 0)
-            if page * 100 >= total or not diff:
+            if total > expected_total:
+                expected_total = total
+            if page * 100 >= total:
+                break
+            if not diff:
+                truncated = True
                 break
             page += 1
         codes = [c for c in dict.fromkeys(codes) if len(c) == 6 and c.isdigit()]
+    except emhttp.EastmoneyCircuitOpen as exc:
+        # 熔断冷却期不再打印全量 Traceback（此前单日刷屏 972 次），直落最近存档兜底
+        logger.warning("板块成分东财熔断跳过 board=%s date=%s: %s", board_code, trade_date, exc)
+        codes = []
     except Exception:
         logger.exception("板块成分拉取失败 board=%s", board_code)
         codes = []
     if codes:
         _constituents_cache[board_code] = (trade_date, codes)
-        if latest_open and _compact(trade_date) == latest_open:
+        # 2026-12-09 盲审 P2-5：避免分页被软限流截断的半截成分写死当日存档
+        complete_enough = (not truncated) and (expected_total <= 0 or len(codes) >= min(expected_total, 600) * 0.8)
+        if latest_open and _compact(trade_date) == latest_open and complete_enough:
             _archive_constituents(board_code, latest_open, codes)
         elif latest_open and _compact(trade_date) < latest_open:
             logger.warning(
@@ -1005,11 +1191,12 @@ def _load_recent_archived_constituents(
     board_code: str, trade_date_compact: str,
 ) -> tuple[str, list[str]] | None:
     """≤trade_date 的最近一份成分日档 (存档日, 成分)；无档返回 None。"""
+    from contextlib import closing
     import json as _json
 
     try:
-        _ensure_constituents_archive()
-        with get_conn() as conn:
+        with closing(get_conn()) as conn:
+            _ensure_constituents_archive(conn)
             row = conn.execute(
                 "SELECT trade_date, codes_json FROM board_constituents_archive "
                 "WHERE board_code=? AND trade_date<=? ORDER BY trade_date DESC LIMIT 1",
@@ -1028,8 +1215,10 @@ def _load_recent_archived_constituents(
         return None
 
 
-def _ensure_constituents_archive() -> None:
-    with get_conn() as conn:
+def _ensure_constituents_archive(conn=None) -> None:
+    from contextlib import closing
+
+    if conn is not None:
         conn.execute(
             """CREATE TABLE IF NOT EXISTS board_constituents_archive (
                 board_code TEXT NOT NULL, trade_date TEXT NOT NULL,
@@ -1038,15 +1227,20 @@ def _ensure_constituents_archive() -> None:
             )""",
         )
         conn.commit()
+        return
+
+    with closing(get_conn()) as own_conn:
+        _ensure_constituents_archive(own_conn)
 
 
 def _archive_constituents(board_code: str, trade_date: str, codes: list[str]) -> None:
     """当日成分落日档——从落档日起积累时点一致的历史成分（幂等，失败不阻塞）。"""
+    from contextlib import closing
     import json as _json
 
     try:
-        _ensure_constituents_archive()
-        with get_conn() as conn:
+        with closing(get_conn()) as conn:
+            _ensure_constituents_archive(conn)
             conn.execute(
                 """INSERT INTO board_constituents_archive (board_code, trade_date, codes_json)
                    VALUES (?, ?, ?)
@@ -1060,11 +1254,12 @@ def _archive_constituents(board_code: str, trade_date: str, codes: list[str]) ->
 
 def _load_archived_constituents(board_code: str, trade_date: str) -> list[str] | None:
     """历史日的存档成分；无存档返回 None（调用方降级当前成分并警告）。"""
+    from contextlib import closing
     import json as _json
 
     try:
-        _ensure_constituents_archive()
-        with get_conn() as conn:
+        with closing(get_conn()) as conn:
+            _ensure_constituents_archive(conn)
             row = conn.execute(
                 "SELECT codes_json FROM board_constituents_archive "
                 "WHERE board_code=? AND trade_date=?",

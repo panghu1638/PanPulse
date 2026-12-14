@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from contextlib import closing
 
 from fastapi import APIRouter, Query
 
@@ -34,49 +35,67 @@ router = APIRouter()
 
 EXCESS_RECOMMEND = 0.5   # 均超额 ≥ +0.5% → 推荐
 EXCESS_REST = -0.5       # 均超额 ≤ -0.5% → 歇菜
-MIN_BUCKET_N = 20        # 分桶样本门槛（不足=攒样本不表态）
+MIN_BUCKET_N = 20        # 分桶样本笔数门槛（不足=攒样本不表态）
+MIN_BUCKET_DAYS = 10     # 2026-12-08 进化审 Wave 3：分桶最低交易日数（防单日/数日极端爆发误判推荐）
 POSTURE_LABELS = {"attack": "进攻", "trial": "试错", "defend": "防守"}
 
 
-def compute_regime_labels() -> dict:
-    """全器 × 姿态分桶 → 标签表。返回 {screener_id: {name, buckets: {posture: {n, avg_exc, label}}}}。
+def compute_regime_labels(*, min_days: int = MIN_BUCKET_DAYS) -> dict:
+    """全器 × 姿态分桶 → 标签表。返回 {screener_id: {name, buckets: {posture: {n, days, avg_exc, label}}}}。
 
-    样本资格单源（2026-10-17 Phase 1-C）：此前本器 SQL 完全没有旧规/影子/
-    一字过滤（分轨家族第五处漏配，2026-10-17 复核实锤：197 张旧规/影子·
-    已结算票混进 active 器路由标签）——现收敛到 screener_metrics.in_scope，
-    仅保留 archived=0 活跃器宇宙。标签阈值（±0.5%/n≥20）不变。
+    样本资格单源（2026-10-17 Phase 1-C + 2026-12-08 Wave 3）：
+    - 收敛到 screener_metrics.in_scope，仅保留 archived=0 活跃器宇宙；
+    - 存在 scan_batches 表时仅认 sample_kind='live'（剔除 rebuilt 历史回填混入）；
+    - 同时要求 n ≥ MIN_BUCKET_N 且去重交易日 days ≥ min_days 才表态，否则归 collecting。
     """
-    from screener_metrics import in_scope
+    from screener_metrics import has_scan_batches_table, in_scope
 
-    with get_conn() as conn:
+    with closing(get_conn()) as conn:
         posts = {r[0]: (r[1] or "") for r in conn.execute(
             "SELECT trade_date, posture_class FROM market_pulse_history")}
-        rows = conn.execute(
-            """
-            SELECT s.id, s.name, p.pick_date, p.end_excess_pct,
-                   p.settled, p.unbuyable, p.note
-            FROM screeners s JOIN screener_picks p ON p.screener_id = s.id
-            WHERE s.archived = 0
-            """
-        ).fetchall()
-    buckets: dict[int, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+        use_batches = has_scan_batches_table(conn)
+        if use_batches:
+            rows = conn.execute(
+                """
+                SELECT s.id, s.name, p.pick_date, p.end_excess_pct,
+                       p.settled, p.unbuyable, p.note,
+                       COALESCE(b.sample_kind, 'none') AS sample_kind
+                FROM screeners s
+                JOIN screener_picks p ON p.screener_id = s.id
+                LEFT JOIN scan_batches b
+                  ON b.screener_id = p.screener_id AND b.pick_date = p.pick_date
+                WHERE s.archived = 0
+                """
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT s.id, s.name, p.pick_date, p.end_excess_pct,
+                       p.settled, p.unbuyable, p.note
+                FROM screeners s JOIN screener_picks p ON p.screener_id = s.id
+                WHERE s.archived = 0
+                """
+            ).fetchall()
+    buckets: dict[int, dict[str, list[tuple[str, float]]]] = defaultdict(lambda: defaultdict(list))
     names: dict[int, str] = {}
     for r in rows:
         sid, name = r["id"], r["name"]
-        if not in_scope(r):
+        if not in_scope(r, require_live=use_batches):
             continue
         exc = r["end_excess_pct"]
         names[sid] = name
         posture = posts.get(r["pick_date"], "")
         if posture and exc is not None:
-            buckets[sid][posture].append(float(exc))
+            buckets[sid][posture].append((str(r["pick_date"]), float(exc)))
     out: dict[int, dict] = {}
     for sid, name in names.items():
         per_posture = {}
-        for posture, values in buckets[sid].items():
+        for posture, pairs in buckets[sid].items():
+            values = [v for _, v in pairs]
             n = len(values)
+            days = len({d for d, _ in pairs})
             avg = round(sum(values) / n, 2)
-            if n < MIN_BUCKET_N:
+            if n < MIN_BUCKET_N or days < min_days:
                 label = "collecting"
             elif avg >= EXCESS_RECOMMEND:
                 label = "recommend"
@@ -85,7 +104,7 @@ def compute_regime_labels() -> dict:
             else:
                 label = "neutral"
             per_posture[posture] = {
-                "n": n, "avg_excess": avg, "label": label,
+                "n": n, "days": days, "avg_excess": avg, "label": label,
                 "label_text": {"recommend": "推荐", "rest": "歇菜",
                                "neutral": "中性", "collecting": "攒样本"}[label],
             }
@@ -93,10 +112,43 @@ def compute_regime_labels() -> dict:
     return out
 
 
-def get_today_route(date_iso: str | None = None) -> dict:
-    """今日盘面 → 各器路由分组（推荐/歇菜/中性/攒样本）。"""
-    with get_conn() as conn:
-        if date_iso:
+def get_pulse_for_date(date_iso: str, *, exact: bool = True) -> tuple[str, str]:
+    """轻量读取指定日期的 (posture_class, phase)，不重算全库选股器战绩。
+
+    2026-12-08 Wave 3：供 screener_base 分轨守卫高频调用（<0.2ms）；exact=True 时
+    当日未落库直接返回 ("", "")，绝不静默借用前日姿态污染分轨。"""
+    with closing(get_conn()) as conn:
+        if exact:
+            row = conn.execute(
+                "SELECT posture_class, phase FROM market_pulse_history "
+                "WHERE trade_date = ? LIMIT 1",
+                (date_iso,),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT posture_class, phase FROM market_pulse_history "
+                "WHERE trade_date <= ? ORDER BY trade_date DESC LIMIT 1",
+                (date_iso,),
+            ).fetchone()
+    if not row:
+        return "", ""
+    return str(row[0] or ""), str(row[1] or "")
+
+
+def get_today_route(date_iso: str | None = None, *, exact: bool = False) -> dict:
+    """今日盘面 → 各器路由分组（推荐/歇菜/中性/攒样本）。
+
+    exact=True（2026-12-08 Wave 3）：严格查 trade_date = date_iso，当日未落库直接
+    返回 status='unavailable'，绝不静默借用前一日姿态污染分轨（修复 #19 8 日全错轨）。
+    """
+    with closing(get_conn()) as conn:
+        if date_iso and exact:
+            row = conn.execute(
+                "SELECT trade_date, posture_class, phase FROM market_pulse_history "
+                "WHERE trade_date = ? LIMIT 1",
+                (date_iso,),
+            ).fetchone()
+        elif date_iso:
             row = conn.execute(
                 "SELECT trade_date, posture_class, phase FROM market_pulse_history "
                 "WHERE trade_date <= ? ORDER BY trade_date DESC LIMIT 1",
@@ -126,6 +178,7 @@ def get_today_route(date_iso: str | None = None) -> dict:
         bucket = info["buckets"].get(posture)
         entry = {"id": sid, "name": info["name"],
                  "n": bucket["n"] if bucket else 0,
+                 "days": bucket.get("days", 0) if bucket else 0,
                  "avg_excess": bucket["avg_excess"] if bucket else None}
         if not bucket:
             collecting.append(entry)  # 今日姿态下零样本
@@ -152,6 +205,7 @@ def get_today_route(date_iso: str | None = None) -> dict:
             "excess_recommend_min": EXCESS_RECOMMEND,
             "excess_rest_max": EXCESS_REST,
             "min_bucket_n": MIN_BUCKET_N,
+            "min_bucket_days": MIN_BUCKET_DAYS,
             "mode": "v1-提示不拦截",
         },
     }

@@ -1,14 +1,18 @@
 "use client";
 
 import { memo, useState } from "react";
-import DecisionMap from "./DecisionMap";
-import QuadrantChart from "./QuadrantChart";
 import SelectedSector from "./SelectedSector";
-import type { DecisionWorkbenchItem, MarketBoardStock } from "@/types";
+import BalanceBubbles from "./balance/BalanceBubbles";
+import type { BalanceBubbleDatum } from "./balance/balanceModel";
+import type { DecisionWorkbenchItem, MarketBoardStock, StyleIndexComparison } from "@/types";
 import { groupLabels, isDecisionRepair, type DecisionItem, type Group } from "./shared";
 
-type DecisionView = "quadrant" | "stages";
-
+/**
+ * 02 板块决策视图（2026-12-09 方案 B 瘦身）：
+ * 阶段分组（DecisionMap，与主线作战沙盘及分组按钮三重重复）与
+ * 价格×主力散点（QuadrantChart，85%被多空制衡上位覆盖，余下「跌中承接」已由
+ * BalanceBubbles「承」角标吸收）退出日常挂载，组件文件留档防回滚。
+ */
 function DecisionWorkbench({
   loading,
   workbenchError,
@@ -16,6 +20,7 @@ function DecisionWorkbench({
   decisionItems,
   visibleItems,
   selectedItem,
+  selectedSectorName,
   group,
   stocks,
   stockTotal,
@@ -24,6 +29,9 @@ function DecisionWorkbench({
   stockBoardName,
   selectedEmptyHint,
   reviewDate,
+  marketAmountYi,
+  marketAmountChangePct,
+  styleIndexes,
   onGroupChange,
   onSelect,
 }: {
@@ -34,6 +42,8 @@ function DecisionWorkbench({
   decisionItems: DecisionItem[];
   visibleItems: DecisionItem[];
   selectedItem: DecisionItem | null;
+  /** 实际选中的板块名（含子行业/动态板，用于多空制衡高亮与实况卡回退） */
+  selectedSectorName?: string;
   group: Group;
   /** 跟随选中板块联动的实时成分股（供 SelectedSector 下钻，替代原热点细分面板） */
   stocks: MarketBoardStock[];
@@ -44,10 +54,15 @@ function DecisionWorkbench({
   /** selectedItem 为 null 且非分组过滤导致时的占位说明（动态概念板场景） */
   selectedEmptyHint?: string;
   reviewDate?: string;
+  marketAmountYi?: number | null;
+  marketAmountChangePct?: number | null;
+  styleIndexes?: StyleIndexComparison[];
   onGroupChange: (group: Group) => void;
   onSelect: (sector: string) => void;
 }) {
-  const [decisionView, setDecisionView] = useState<DecisionView>("quadrant");
+  const [selectedBalanceBubble, setSelectedBalanceBubble] = useState<BalanceBubbleDatum | null>(null);
+  const effectiveSelectedSector = selectedSectorName || selectedItem?.sector || "";
+
   if (loading) {
     return (
       <section id="decision-workbench-content" className="market-heat-empty decision-loading-state" aria-live="polite">
@@ -67,14 +82,12 @@ function DecisionWorkbench({
       <section className="market-heat-panel market-heat-explorer">
         <div className="market-heat-panel-head">
           <div>
-            <h2>板块决策视图</h2>
-            <p>{decisionView === "quadrant" ? "横轴看真实板块今日价格，纵轴看板块主力净额占成交。" : "按共振、回流、承接、等待、兑现与撤退分层。"}</p>
+            <h2>板块决策视图 · 多空制衡</h2>
+            <p>
+              一屏面积+力场位置+盘中峰值虚环，透视权重压盘、价涨钱出（背）、跌中承接（承）与26档分时跷跷板（只读复盘透镜）。
+            </p>
           </div>
           <div className="decision-view-tools">
-            <div className="market-heat-filters" role="tablist" aria-label="决策视图">
-              <button type="button" role="tab" aria-selected={decisionView === "quadrant"} className={decisionView === "quadrant" ? "active" : ""} onClick={() => setDecisionView("quadrant")}>价格 × 主力</button>
-              <button type="button" role="tab" aria-selected={decisionView === "stages"} className={decisionView === "stages" ? "active" : ""} onClick={() => setDecisionView("stages")}>阶段分组</button>
-            </div>
             <div className="market-heat-filters" role="tablist" aria-label="养家视角板块分组">
               {(Object.keys(groupLabels) as Group[]).map((value) => (
                 <button key={value} type="button" role="tab" aria-selected={group === value} className={group === value ? "active" : ""} onClick={() => onGroupChange(value)}>
@@ -93,14 +106,22 @@ function DecisionWorkbench({
           </div>
         </div>
         <div className="market-heat-explorer-grid">
-          {decisionView === "quadrant" ? (
-            <QuadrantChart items={visibleItems} selectedSector={selectedItem?.sector || ""} onSelect={onSelect} groupLabel={group === "all" ? undefined : groupLabels[group]} />
-          ) : (
-            <DecisionMap items={visibleItems} selectedSector={selectedItem?.sector || ""} onSelect={onSelect} onGroupChange={onGroupChange} />
-          )}
+          <BalanceBubbles
+            decisionItems={decisionItems}
+            visibleItems={visibleItems}
+            selectedSector={effectiveSelectedSector}
+            group={group}
+            reviewDate={reviewDate}
+            marketAmountYi={marketAmountYi}
+            marketAmountChangePct={marketAmountChangePct}
+            styleIndexes={styleIndexes}
+            onSelect={onSelect}
+            onSelectBubble={setSelectedBalanceBubble}
+          />
           <div id="decision-sector-detail">
             <SelectedSector
               item={selectedItem}
+              fallbackBubble={!selectedItem && selectedBalanceBubble?.sector === effectiveSelectedSector ? selectedBalanceBubble : null}
               workbenchItem={selectedItem ? workbench[selectedItem.sector] || null : null}
               reviewDate={reviewDate}
               stocks={stocks}
@@ -109,6 +130,7 @@ function DecisionWorkbench({
               stockError={stockError}
               stockBoardName={stockBoardName}
               emptyHint={selectedEmptyHint}
+              onSelectParent={onSelect}
             />
           </div>
         </div>

@@ -132,9 +132,16 @@ export default function WatchRail() {
   // 规则触发追加信号 chip 并参与「信号」排序。此前右栏直接排原始 stocks，
   // rule_events 被丢弃，「与 /watch 同一份表」承诺下信号灯列少一类。
   const ruleEvents = useMemo(() => snapshot?.rule_events ?? [], [snapshot]);
+  // 行内 chip 的「现在」取快照 generated_at（渲染期不读钟，静态预渲染三禁）：
+  // 分钟流出灯 15 分钟过期、断供提醒不挂行，与 /watch 页同一口径
+  const snapshotTimeMs = useMemo<number | undefined>(() => {
+    if (!snapshot?.generated_at) return undefined;
+    const parsed = Date.parse(snapshot.generated_at);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }, [snapshot]);
   const rowsWithRuleSignals = useMemo(
-    () => attachRuleSignals(stocks, ruleEvents),
-    [stocks, ruleEvents],
+    () => attachRuleSignals(stocks, ruleEvents, snapshotTimeMs),
+    [stocks, ruleEvents, snapshotTimeMs],
   );
   const sorted = sortWatchRows(rowsWithRuleSignals, "signals", "desc");
 

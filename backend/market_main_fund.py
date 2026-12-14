@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -85,7 +86,7 @@ def archive_day(trade_date: str) -> dict:
                 col = f"{side}_{tier}_amount"
                 sums[f"{tier}_{side}"] = round(float(pd.to_numeric(frame[col], errors="coerce").sum()) / 1e4, 4)
     except Exception as exc:
-        with db.get_conn() as c:
+        with closing(db.get_conn()) as c, c:
             ensure_tables(c)
             # 已 ready 的日不被失败重拉覆盖（只在无档或原本 failed 时记 failed）
             c.execute(
@@ -97,12 +98,21 @@ def archive_day(trade_date: str) -> dict:
             )
         raise screener_base.ScanDataUnavailable(f"主力资金 {trade_date} 未就绪：{exc}") from exc
 
-    with db.get_conn() as c:
+    with closing(db.get_conn()) as c, c:
         ensure_tables(c)
         c.execute(
             "INSERT OR REPLACE INTO market_main_fund_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (trade_date, "ready", rows, *(sums[f"{t}_{s}"] for t in _TIERS for s in ("buy", "sell")), None, _now()),
         )
+    # 2026-12-08 Wave 4：主力资金 17:25 落库后失效判词与 GPS 缓存，防止 15:15 预热的假 repair 缓存固化
+    try:
+        import market_gps
+        import market_verdict
+
+        market_verdict.invalidate_verdict_cache()
+        market_gps.invalidate_gps_cache()
+    except Exception:
+        logger.debug("main_fund_cache_invalidation_skipped", exc_info=True)
     return {"trade_date": trade_date, "rows": rows}
 
 
@@ -116,7 +126,7 @@ def sync_main_fund_today(compact: str) -> dict:
     当日未就绪时补档照跑，最后再抛错让链下轮重试。"""
     start = time.monotonic()
     calendar = _trade_days(compact, LOOKBACK)
-    with db.get_conn() as c:
+    with closing(db.get_conn()) as c:
         ready = _ready_days(c)
     added = 0
     today_error: screener_base.ScanDataUnavailable | None = None
@@ -190,7 +200,7 @@ def read_day(date_iso: str) -> dict | None:
     """单日 ready 档视图（判词「主力资金确认离场」佐证用）；无档 / failed / 无表返回 None。"""
     compact = date_iso.replace("-", "")
     try:
-        with db.get_conn() as conn:
+        with closing(db.get_conn()) as conn:
             row = conn.execute(
                 f"SELECT {', '.join(_TIER_COLS)} FROM market_main_fund_daily WHERE trade_date=? AND status='ready'",
                 (compact,),
@@ -220,7 +230,7 @@ def _window(days: list[dict], n: int) -> dict:
 def build_flow(requested: str) -> dict:
     """requested: YYYYMMDD。只读归档表；窗口终点=不晚于 requested 的最新完整日。"""
     calendar = [d for d in _trade_days(requested, LOOKBACK + 10) if d <= requested]
-    with db.get_conn() as c:
+    with closing(db.get_conn()) as c:
         ensure_tables(c)
         rows = {
             r["trade_date"]: r for r in c.execute(

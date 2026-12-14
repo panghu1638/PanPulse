@@ -149,7 +149,12 @@ def index_structure(
                 price = float(point.get("price"))
             except (TypeError, ValueError):
                 continue
-            points.append({"t": str(point.get("t")), "price": price})
+            raw_avg = point.get("avg")
+            try:
+                avg_val = float(raw_avg) if raw_avg is not None else None
+            except (TypeError, ValueError):
+                avg_val = None
+            points.append({"t": str(point.get("t")), "price": price, "avg": avg_val})
         if not points:
             continue
         open_price = points[0]["price"]
@@ -161,16 +166,58 @@ def index_structure(
             # 9:45 前的高点只是开盘噪声，不能当作「冲高」的起点。
             continue
         high_point = max(high_points, key=lambda point: point["price"])
+        low_point = min(points, key=lambda point: point["price"])
         last = points[-1]["price"]
+        last_minute = _minutes(points[-1]["t"]) or 0
+        # 优先使用分时点自带均线，缺省退化为截断前简单均价
+        last_avg = points[-1].get("avg")
+        if last_avg is None or last_avg <= 0:
+            last_avg = sum(p["price"] for p in points) / len(points)
+        try:
+            prev_close = float(item.get("prev_close")) if item.get("prev_close") is not None else None
+        except (TypeError, ValueError):
+            prev_close = None
+        pct_chg = (
+            round((last / prev_close - 1) * 100, 2)
+            if prev_close is not None and prev_close > 0
+            else None
+        )
+        # 近 20 分钟是否再创当日新低（判断止跌企稳）
+        recent_20m = [
+            p for p in points
+            if (_minutes(p["t"]) or 0) >= last_minute - 20
+        ]
+        earlier = [
+            p for p in points
+            if (_minutes(p["t"]) or 0) < last_minute - 20
+        ]
+        recent_new_low_20m = bool(
+            recent_20m
+            and earlier
+            and min(p["price"] for p in recent_20m) < min(p["price"] for p in earlier)
+        )
         if open_price <= 0 or high_point["price"] <= 0:
             continue
+        rebound_from_low_pct = (
+            round((last / low_point["price"] - 1) * 100, 2)
+            if low_point["price"] > 0
+            else None
+        )
         rows.append({
             "code": str(item.get("code") or ""),
             "name": str(item.get("name") or ""),
             "open": round(open_price, 2),
             "high": round(high_point["price"], 2),
             "high_time": high_point["t"],
+            "low": round(low_point["price"], 2),
+            "low_time": low_point["t"],
             "last": round(last, 2),
+            "avg": round(last_avg, 2),
+            "prev_close": round(prev_close, 2) if prev_close is not None else None,
+            "pct_chg": pct_chg,
+            "above_avg": last >= last_avg,
+            "rebound_from_low_pct": rebound_from_low_pct,
+            "recent_new_low_20m": recent_new_low_20m,
             "drawdown_pct": round((last / high_point["price"] - 1) * 100, 2),
             "vs_open_pct": round((last / open_price - 1) * 100, 2),
             "below_open": last < open_price,
@@ -261,7 +308,11 @@ def classify_stage(
     reasons: list[str] = []
     actions: list[str] = []
     gaps: list[str] = []
-    indexes = list(indexes or [])
+    # 保持既有冲高回落预警的三大宽基统计口径不因新增上证50/中证1000漂移（2026-12-08）
+    indexes = [
+        item for item in (indexes or [])
+        if str(item.get("code") or "") not in ("000016.SH", "000852.SH")
+    ]
 
     if not prev_day:
         return {

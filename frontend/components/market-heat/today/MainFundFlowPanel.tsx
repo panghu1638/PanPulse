@@ -17,8 +17,17 @@ const DOWN_HEX = "#168c7c"; // 项目 --down：绿=卖出/净流出
 const RANGES = [7, 20, 60] as const;
 
 /** 全市场主力资金 7/20/60 日（2026-11-13）：Tushare 盘后口径，只展示不入闸；
- * 与盘中节奏分层曲线（THS 口径）方向一致、数值不同，不拼接。 */
-function MainFundFlowPanel({ date }: { date: string }) {
+ * 与盘中节奏分层曲线（THS 口径）方向一致、数值不同，不拼接。
+ *  embedded（2026-12-10 进化审）：嵌入 03 折叠抽屉时不画外框与重复 <h2>，只留一行紧凑口径说明。 */
+function MainFundFlowPanel({
+  date,
+  embedded = false,
+  onSettled,
+}: {
+  date: string;
+  embedded?: boolean;
+  onSettled?: (date: string) => void;
+}) {
   const [data, setData] = useState<MainFundFlowResponse | null>(null);
   const [error, setError] = useState(false);
   const [range, setRange] = useState<number>(7);
@@ -27,10 +36,20 @@ function MainFundFlowPanel({ date }: { date: string }) {
     let alive = true;
     setError(false);
     getMainFundFlow(date || undefined)
-      .then((resp) => { if (alive) setData(resp); })
-      .catch(() => { if (alive) setError(true); });
+      .then((resp) => {
+        if (alive) {
+          setData(resp);
+          onSettled?.(date);
+        }
+      })
+      .catch(() => {
+        if (alive) {
+          setError(true);
+          onSettled?.(date);
+        }
+      });
     return () => { alive = false; };
-  }, [date]);
+  }, [date, onSettled]);
 
   const chartOption = useMemo(() => {
     if (!data?.days?.length) return null;
@@ -93,14 +112,24 @@ function MainFundFlowPanel({ date }: { date: string }) {
   const rows = data?.windows ? windowRows(data.windows) : [];
   const latest = data?.days?.length ? data.days[data.days.length - 1] : null;
 
+  const meta = `Tushare 盘后口径（主力=特大单+大单，全市场逐股加总）· 截至 ${data?.trade_date ?? "--"} · 只展示，不入闸`;
+
   return (
-    <section id="main-fund-flow" className="market-heat-panel main-fund-panel" aria-label="全市场主力资金">
-      <div className="market-heat-panel-head compact">
-        <div>
-          <h2>全市场主力资金 · 7/20/60日</h2>
-          <p>Tushare 盘后口径（主力=特大单+大单，全市场逐股加总）· 截至 {data?.trade_date ?? "--"} · 只展示，不入闸</p>
+    <section
+      id="main-fund-flow"
+      className={embedded ? "main-fund-panel is-embedded" : "market-heat-panel main-fund-panel"}
+      aria-label="全市场主力资金"
+    >
+      {embedded ? (
+        <p className="etf-share-meta">{meta}</p>
+      ) : (
+        <div className="market-heat-panel-head compact">
+          <div>
+            <h2>全市场主力资金 · 7/20/60日</h2>
+            <p>{meta}</p>
+          </div>
         </div>
-      </div>
+      )}
       {error && <p className="etf-share-banner warn">全市场主力资金读取失败</p>}
       {!data && !error && <p className="etf-share-empty main-fund-pad">正在读取全市场主力资金...</p>}
       {banner && <p className={`etf-share-banner ${banner.tone}`}>{banner.text}</p>}

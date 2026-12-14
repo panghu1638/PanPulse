@@ -13,26 +13,32 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dayjs from "dayjs";
-import { RefreshCw, SlidersHorizontal, Stethoscope, Volume2, VolumeX, X } from "lucide-react";
+import { Check, Copy, Download, LoaderCircle, RefreshCw, SlidersHorizontal, Stethoscope, Volume2, VolumeX, X } from "lucide-react";
 import AppNav from "../AppNav";
 import { useNavigateToReviewStock } from "../useReviewStockNavigation";
 
 import WatchTable, { SORT_LABELS, WatchGridHead, sortWatchRows, type SortKey } from "./WatchTable";
-import WatchLeadersPanel from "./WatchLeadersPanel";
 import AuctionPreviewStrip from "./AuctionPreviewStrip";
 import WatchRulesPanel from "./WatchRulesPanel";
 import WatchHealthPanel from "./WatchHealthPanel";
 import { playAlert, unlockAudio } from "./alertSound";
 import {
   advanceAlertTracker, aggregateRuleEvents, alertSignalsOf, attachRuleSignals, emptyAlertTracker,
-  newFiredRuleEvents, ruleSeveritySound, signalAlertSound, type AlertTracker,
+  isSqueezeBlocked, newFiredRuleEvents, ruleSeveritySound, signalAlertSound, type AlertTracker,
 } from "./watchAlerts";
+import { useBroadcastStore } from "@/lib/broadcastStore";
 import { watchStatusLabel } from "./watchFormat";
 import { WATCH_POLL_INTERVAL_MS, useWatchSnapshot } from "./useWatchSnapshot";
 import { useIntradayClock } from "../useIntradayClock";
 import {
-  addWatchlistStockBatch, removeWatchlistStock,
+  addWatchlistStockBatch, exitHoldingAndClean, getDailyPlanSync, removeWatchlistStock,
 } from "@/lib/api";
+import {
+  buildWatchExportFileName,
+  copyPngToClipboard,
+  downloadPngBlob,
+  renderNodeToPngBlob,
+} from "@/lib/exportPng";
 import type { WatchRow } from "@/types";
 
 const SOURCE_GAP_LABELS: Record<string, string> = {
@@ -41,6 +47,8 @@ const SOURCE_GAP_LABELS: Record<string, string> = {
   // 东财 ulist 五域全挂降级腾讯兜底：f62/f184/f11 东财专有（2026-10-22），
   // 主力今/占盘/涨速整列 --，行情价量不受影响，恢复自动回填
   fund_flow: "主力资金",
+  // 分时T0（v3.1 实验，2026-12-09）依赖的分钟分时缺源：均差列轨标签不显示，行情不受影响
+  minute_data: "分钟分时",
 };
 
 /** 粘贴文本里抓全部 6 位代码（与复盘池批量输入同款口径）：汉字/点号/空白
@@ -54,15 +62,28 @@ export default function WatchlistMonitorPage() {
   // （WatchRail）共用 useWatchSnapshot 的同一条 10s 轮询（PRD R4
   // 「轮询不翻倍」），本页不再自持快照状态与轮询
   const { snapshot, loading, error, refresh } = useWatchSnapshot();
+  // 全局播报档位（broadcastStore 单例，默认 core）：非 off 时本页提示音静默防双响（见下）
+  const broadcastMode = useBroadcastStore().mode;
   const [addInput, setAddInput] = useState("");
   const [addBusy, setAddBusy] = useState(false);
+  const [syncPlanBusy, setSyncPlanBusy] = useState(false);
   const [removingCode, setRemovingCode] = useState<string | null>(null);
+  const [pendingExitHolding, setPendingExitHolding] = useState<{ code: string; name: string } | null>(null);
+  const [exitingHolding, setExitingHolding] = useState(false);
   const [rulesStock, setRulesStock] = useState<WatchRow | null>(null);
   const [healthStock, setHealthStock] = useState<WatchRow | null>(null);
   const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [sortKey, setSortKey] = useState<SortKey>("signals");
   const [sortDir, setSortDir] = useState<"desc" | "asc">("desc");
   const [soundOn, setSoundOn] = useState(false);
+  const exportAreaRef = useRef<HTMLElement | null>(null);
+  const exportTimerRef = useRef<number | null>(null);
+  const [exportState, setExportState] = useState<"idle" | "exporting" | "copying" | "done" | "copied" | "error">("idle");
+  const [exportHint, setExportHint] = useState("");
+  const [exportGeneratedAt, setExportGeneratedAt] = useState("");
+  useEffect(() => () => {
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+  }, []);
   // 时段标签挂载后落定：静态预渲染页渲染期读钟会把构建时刻的标签烧进 HTML，
   // 客户端水合必错配（9/17 12:14 /watch 实报 React #418，与 /intraday P1-2 同类）
   const [clockReady, setClockReady] = useState(false);
@@ -163,10 +184,14 @@ export default function WatchlistMonitorPage() {
     const ruleSound = ruleSeveritySound(freshRuleEvents);
 
     if (!soundOn) return;
+    // 防双响（2026-12-09）：全局播报条（IntradayBroadcastDock，默认 core 档开启）已把同一份
+    // 自选信号边沿转成三色提示音 + 语音，本页再 playAlert 就是同一信号响两声。全局播报
+    // 非 off 时本页只推进基线（上面已做）不出声；用户显式把播报条静音后本页才接管提示音。
+    if (broadcastMode !== "off") return;
     if (signalSound === "attack" || ruleSound === "attack") playAlert("attack");
     else if (signalSound === "defense" || ruleSound === "defense") playAlert("defense");
     else if (signalSound === "light" || ruleSound === "light") playAlert("light");
-  }, [snapshot, soundOn]);
+  }, [snapshot, soundOn, broadcastMode]);
 
   const submitAdd = useCallback(async () => {
     const codes = extractCodes(addInput);
@@ -197,12 +222,54 @@ export default function WatchlistMonitorPage() {
     }
   }, [addInput, refresh]);
 
+  const syncOvernightPlan = useCallback(async () => {
+    if (syncPlanBusy || addBusy) return;
+    setSyncPlanBusy(true);
+    try {
+      const plan = await getDailyPlanSync();
+      const codes = plan.watch_sync_codes || [];
+      if (codes.length === 0) {
+        setActionMsg({ ok: false, text: plan.status === "no_plan" ? "暂无已入库的昨夜规划" : "昨夜规划无可导入标的（均证伪或回避）" });
+        return;
+      }
+      const result = await addWatchlistStockBatch(codes);
+      const tag = plan.route?.label ? `（${plan.plan_date}·${plan.route.label}）` : "";
+      const parts: string[] = [];
+      if (result.added.length > 0) parts.push(`新增${result.added.length}只`);
+      if (result.duplicated.length > 0) parts.push(`已在自选${result.duplicated.length}只`);
+      if (result.full.length > 0) parts.push(`超上限${result.full.length}只`);
+      setActionMsg({
+        ok: result.added.length > 0 || result.duplicated.length > 0,
+        text: `昨夜规划同步${tag}：${parts.join(" · ") || "无变更"}`,
+      });
+      await refresh();
+    } catch (syncError) {
+      setActionMsg({ ok: false, text: (syncError as Error).message || "同步昨夜计划失败" });
+    } finally {
+      setSyncPlanBusy(false);
+    }
+  }, [addBusy, refresh, syncPlanBusy]);
+
   const removeStock = useCallback(async (row: WatchRow) => {
     if (removingCode) return;
     setRemovingCode(row.code);
     try {
-      await removeWatchlistStock(row.code);
-      setActionMsg({ ok: true, text: `已移出 ${row.name}` });
+      const res = await removeWatchlistStock(row.code, { syncPool: true });
+      if (res.still_holding_in_reviews) {
+        setPendingExitHolding({ code: row.code, name: row.name });
+        setActionMsg({
+          ok: true,
+          text: `已移出自选 ${row.name}（个股复盘仍是持仓，见下方一键清仓移出）`,
+        });
+      } else {
+        setPendingExitHolding((prev) => (prev?.code === row.code ? null : prev));
+        setActionMsg({
+          ok: true,
+          text: res.removed_from_pool && res.removed_from_pool > 0
+            ? `已移出 ${row.name}（已同步移出今日复盘池）`
+            : `已移出 ${row.name}`,
+        });
+      }
       await refresh();
     } catch (removeError) {
       setActionMsg({ ok: false, text: (removeError as Error).message });
@@ -211,12 +278,37 @@ export default function WatchlistMonitorPage() {
     }
   }, [refresh, removingCode]);
 
+  const confirmExitHolding = useCallback(async () => {
+    if (!pendingExitHolding || exitingHolding) return;
+    setExitingHolding(true);
+    try {
+      await exitHoldingAndClean(pendingExitHolding.code, "盘中盯单同步清仓");
+      setActionMsg({
+        ok: true,
+        text: `已将 ${pendingExitHolding.name} 标记为已清仓并同步移出今日复盘池`,
+      });
+      setPendingExitHolding(null);
+      await refresh();
+    } catch (err) {
+      setActionMsg({ ok: false, text: (err as Error).message });
+    } finally {
+      setExitingHolding(false);
+    }
+  }, [exitingHolding, pendingExitHolding, refresh]);
+
   // 规则事件只做展示层派生：不修改 snapshot.stocks，旧后端缺 rule_events 时原路径零回归。
+  // 行内 chip 的「现在」取快照 generated_at（渲染期不读钟，静态预渲染三禁）；分钟流出灯
+  // 15 分钟过期、断供提醒不挂行，口径收口 attachRuleSignals（WatchRail 同款）
   const ruleEvents = useMemo(() => snapshot?.rule_events ?? [], [snapshot]);
   const ruleFeedItems = useMemo(() => aggregateRuleEvents(ruleEvents), [ruleEvents]);
+  const snapshotTimeMs = useMemo<number | undefined>(() => {
+    if (!snapshot?.generated_at) return undefined;
+    const parsed = Date.parse(snapshot.generated_at);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }, [snapshot]);
   const rowsWithRuleSignals = useMemo(
-    () => attachRuleSignals(snapshot?.stocks ?? [], ruleEvents),
-    [ruleEvents, snapshot],
+    () => attachRuleSignals(snapshot?.stocks ?? [], ruleEvents, snapshotTimeMs),
+    [ruleEvents, snapshot, snapshotTimeMs],
   );
   // 排序口径收口共享纯函数（sortWatchRows，与驾驶舱右栏全表同款；
   // 次键恒按涨跌幅降序：空值/并列时红盘靠前，盯单动线稳定）
@@ -287,11 +379,81 @@ export default function WatchlistMonitorPage() {
   );
 
   const refreshBusy = loading;
+  const exportBusy = exportState === "exporting" || exportState === "copying";
+  const exportDisabled = exportBusy || !snapshot;
+  const exportToday = snapshot?.today || clockTick?.date || "";
+  const exportSnapshotAt = snapshot?.generated_at || "";
+
+  const scheduleExportReset = useCallback((delayMs: number) => {
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+    exportTimerRef.current = window.setTimeout(() => {
+      exportTimerRef.current = null;
+      setExportState("idle");
+      setExportHint("");
+    }, delayMs);
+  }, []);
+
+  const renderWatchPng = useCallback(async () => {
+    const node = exportAreaRef.current;
+    if (!node) throw new Error("未找到导出内容区域");
+    setExportGeneratedAt(dayjs().format("YYYY-MM-DD HH:mm:ss"));
+    return renderNodeToPngBlob(node);
+  }, []);
+
+  const handleExportPng = useCallback(async () => {
+    if (exportDisabled) return;
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+    setExportState("exporting");
+    setExportHint("");
+    try {
+      const blob = await renderWatchPng();
+      const fileName = buildWatchExportFileName({
+        today: exportToday,
+        generatedAt: exportSnapshotAt,
+      });
+      downloadPngBlob(blob, fileName);
+      setExportState("done");
+      setExportHint("PNG 已下载，可直接发微信");
+      scheduleExportReset(2800);
+    } catch (exportError) {
+      console.error("导出盘中盯单 PNG 失败", exportError);
+      setExportState("error");
+      setExportHint("导出失败，请重试");
+      scheduleExportReset(3600);
+    }
+  }, [exportDisabled, exportSnapshotAt, exportToday, renderWatchPng, scheduleExportReset]);
+
+  const handleCopyPng = useCallback(async () => {
+    if (exportDisabled) return;
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+    setExportState("copying");
+    setExportHint("");
+    try {
+      await copyPngToClipboard(() => renderWatchPng());
+      setExportState("copied");
+      setExportHint("已复制图片，可直接到微信 ⌘V 粘贴");
+      scheduleExportReset(3000);
+    } catch (copyError) {
+      console.error("复制盘中盯单图片失败", copyError);
+      setExportState("error");
+      const msg = copyError instanceof Error && copyError.message.includes("导出 PNG")
+        ? copyError.message
+        : "复制失败，请改点导出 PNG";
+      setExportHint(msg);
+      scheduleExportReset(3800);
+    }
+  }, [exportDisabled, renderWatchPng, scheduleExportReset]);
   const sourceGapLabels = (snapshot?.source_gaps ?? [])
     .map((gap) => SOURCE_GAP_LABELS[gap] ?? gap);
   // 板块源断供旗（2026-10-03 复查）：EM 板块池断供与休市无关（交易日同样
   // 发生，9/30 实锤）——行级「板块缺源」与「无板块对照」正常缺省的区分信号
   const boardSourceDown = (snapshot?.source_gaps ?? []).includes("board_index");
+  // 逼空护筹闸（分时T0 v3.1 实验，2026-12-09）：红盘占比 >62% 或涨幅中位数 >0.5%
+  // → 逼空日免早卖（后端 t0 引擎同口径不再出高抛）；判定收口 isSqueezeBlocked
+  const marketBreadth = snapshot?.market_breadth ?? null;
+  const squeezeBlocked = isSqueezeBlocked(marketBreadth);
+  const squeezeUpRatio = marketBreadth?.up_ratio_pct ?? null;
+  const squeezeBrokenReason = snapshot?.squeeze_broken_reason ?? null;
 
   return (
     <div className="watch-page">
@@ -307,8 +469,31 @@ export default function WatchlistMonitorPage() {
         </div>
       </header>
 
-      <main className="market-heat-shell watch-page-main">
-        <div className="watch-toolbar">
+      <main id="watch-export-area" ref={exportAreaRef} className="market-heat-shell watch-page-main">
+        <div className="watch-export-heading" aria-hidden="true">
+          <div>
+            <strong>复盘工作台 · 盘中盯单</strong>
+            <span>
+              {exportToday || "--"} · {status.label} · {sorted.length} 只自选
+              {snapshot ? ` · 快照 ${dayjs(snapshot.generated_at).format("HH:mm:ss")}` : ""}
+            </span>
+          </div>
+          <div className="watch-export-heading-meta">
+            {squeezeBlocked && (
+              <span className="is-squeeze">
+                {squeezeBrokenReason
+                  ? `护盾已破（${squeezeBrokenReason} · 允许止盈）`
+                  : `逼空护筹（红盘${squeezeUpRatio != null ? `${squeezeUpRatio.toFixed(0)}%` : "--"} · 免早卖）`}
+              </span>
+            )}
+            {sourceGapLabels.length > 0 && (
+              <span className="is-gap">部分数据源缺失：{sourceGapLabels.join("、")}</span>
+            )}
+            <small>生成于 {exportGeneratedAt}</small>
+          </div>
+        </div>
+
+        <div className="watch-toolbar" data-export-ignore="true">
           <div className="watch-toolbar-group watch-toolbar-status">
             <div className="watch-status">
               <span className="watch-status-live">
@@ -324,6 +509,20 @@ export default function WatchlistMonitorPage() {
                   部分数据源缺失：{sourceGapLabels.join("、")}
                 </span>
               )}
+              {squeezeBlocked && (
+                <span
+                  className="watch-squeeze-badge"
+                  title={
+                    squeezeBrokenReason
+                      ? `全市场红盘占比${squeezeUpRatio != null ? ` ${squeezeUpRatio.toFixed(0)}%` : ""}，但触发破盾（${squeezeBrokenReason}）：已解除逼空免卖，按分类止盈播报生效`
+                      : `逼空护筹闸已触发：全市场红盘占比${squeezeUpRatio != null ? ` ${squeezeUpRatio.toFixed(0)}%` : ""}（>62%）或涨幅中位数 >0.5%——逼空日早盘不卖（分时T0 高抛信号暂停），免早卖后再追`
+                  }
+                >
+                  {squeezeBrokenReason
+                    ? `护盾已破（${squeezeBrokenReason} · 允许止盈）`
+                    : `逼空护筹（红盘${squeezeUpRatio != null ? `${squeezeUpRatio.toFixed(0)}%` : "--"} · 免早卖）`}
+                </span>
+              )}
             </div>
           </div>
           <div className="watch-toolbar-group watch-toolbar-actions">
@@ -333,15 +532,58 @@ export default function WatchlistMonitorPage() {
             </button>
             <button
               type="button"
+              className="btn btn-light watch-export-btn"
+              onClick={() => void handleExportPng()}
+              disabled={exportDisabled}
+              title="将当前盘中盯单表导出为 PNG 图片"
+            >
+              {exportState === "exporting" ? (
+                <LoaderCircle aria-hidden="true" className="is-spinning" />
+              ) : exportState === "done" ? (
+                <Check aria-hidden="true" className="watch-export-check" />
+              ) : (
+                <Download aria-hidden="true" />
+              )}
+              {exportState === "exporting" ? "生成中" : exportState === "done" ? "已导出" : "导出 PNG"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-light watch-export-btn"
+              onClick={() => void handleCopyPng()}
+              disabled={exportDisabled}
+              title="复制当前盘中盯单 PNG 到剪贴板，可直接到微信 ⌘V 粘贴"
+            >
+              {exportState === "copying" ? (
+                <LoaderCircle aria-hidden="true" className="is-spinning" />
+              ) : exportState === "copied" ? (
+                <Check aria-hidden="true" className="watch-export-check" />
+              ) : (
+                <Copy aria-hidden="true" />
+              )}
+              {exportState === "copying" ? "复制中" : exportState === "copied" ? "已复制" : "复制图片"}
+            </button>
+            <button
+              type="button"
               className={`btn btn-light watch-sound-btn${soundOn ? " is-on" : ""}`}
               onClick={toggleSound}
               aria-pressed={soundOn}
               title={soundOn
-                ? "提醒音已开：进攻音=封板/急拉 · 防守音=跳水/炸板/跌停 · 轻音=新推送上榜（每轮最多一声）"
+                ? broadcastMode !== "off"
+                  ? "提醒音已开，但全局语音播报条开启中：本页提示音自动静默防双响（同一信号只由播报条响一次）；播报条静音后本页恢复：进攻音=封板/急拉/回补 · 防守音=跳水/炸板/跌停/高抛 · 轻音=规则触发"
+                  : "提醒音已开：进攻音=封板/急拉/回补 · 防守音=跳水/炸板/跌停/高抛 · 轻音=规则触发（每轮最多一声）；开启全局语音播报条后本页自动静音防双响"
                 : "开启盯单提醒音（点击即开，需浏览器允许声音）"}
             >
               {soundOn ? <Volume2 aria-hidden="true" /> : <VolumeX aria-hidden="true" />}
             </button>
+            {exportHint && (
+              <span
+                className={`watch-export-hint${exportState === "error" ? " is-error" : ""}`}
+                role={exportState === "error" ? "alert" : "status"}
+                aria-live="polite"
+              >
+                {exportHint}
+              </span>
+            )}
           </div>
           <div className="watch-toolbar-group watch-add watch-toolbar-entry">
             <input
@@ -356,12 +598,51 @@ export default function WatchlistMonitorPage() {
             <button type="button" className="btn btn-light" onClick={() => void submitAdd()} disabled={addBusy}>
               {addBusy ? "导入中" : "导入"}
             </button>
+            <button
+              type="button"
+              className="btn btn-light"
+              onClick={() => void syncOvernightPlan()}
+              disabled={syncPlanBusy || addBusy}
+              title="从昨夜作战计划唯一真源一键导入 Plan A 有效标的与 #31 守住 MA5 核心至盘中盯单（自动剔除证伪与硬回避名单）"
+            >
+              {syncPlanBusy ? "同步中" : "同步昨夜计划"}
+            </button>
             {actionMsg && <span className={actionMsg.ok ? "watch-msg ok" : "watch-msg err"}>{actionMsg.text}</span>}
           </div>
         </div>
 
         {error && <div className="notice intraday-page-notice" role="alert">{error}</div>}
         {snapshot?.reason && <div className="notice intraday-page-notice" role="status">{snapshot.reason}</div>}
+        {pendingExitHolding && (
+          <div
+            data-export-ignore="true"
+            className="notice intraday-page-notice flex flex-wrap items-center justify-between gap-2"
+            role="status"
+          >
+            <span>
+              <b>{pendingExitHolding.name}（{pendingExitHolding.code}）</b>
+              已从盘中盯单移出，但在个股复盘里仍是<b>「持仓」</b>状态（刷新复盘页会自动回灌）。若已卖出，可一键合规记为已清仓并移出复盘池：
+            </span>
+            <span className="flex items-center gap-2">
+              <button
+                type="button"
+                className="btn btn-light"
+                disabled={exitingHolding}
+                onClick={() => void confirmExitHolding()}
+              >
+                {exitingHolding ? "处理中..." : "已清仓并同步移出"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-light"
+                disabled={exitingHolding}
+                onClick={() => setPendingExitHolding(null)}
+              >
+                保留持仓记录
+              </button>
+            </span>
+          </div>
+        )}
 
 
         {/* 竞价窗自选预演（9:15-9:30 自动出现，9:30 条件失效自然收起）：
@@ -418,12 +699,9 @@ export default function WatchlistMonitorPage() {
           )}
         />
 
-        {/* 板块龙头区（2026-11-03）：成线板块各一只龙头 + 真拉/疑似诱多判词 */}
-        <WatchLeadersPanel
-          header={gridHead(false)}
-          boardSourceDown={boardSourceDown}
-          onGoReview={goReview}
-        />
+        {/* 板块龙头区（2026-11-03 上线 → 2026-12-09 下线）：成线板块龙头 + 判词区不再在
+            本页渲染与轮询（面板组件与其数据 hook 文件保留，判词战绩与龙头标签纯函数
+            仍有测试锁）；自选行自身判词 chip 不受影响 */}
 
         {snapshot?.rule_events && ruleFeedItems.length > 0 && (
           <section className="watch-panel watch-rule-feed" aria-label="自选规则提醒流">
@@ -456,22 +734,29 @@ export default function WatchlistMonitorPage() {
         )}
 
         {healthStock && (
-          <WatchHealthPanel stock={healthStock} onClose={() => setHealthStock(null)} />
+          <div data-export-ignore="true">
+            <WatchHealthPanel stock={healthStock} onClose={() => setHealthStock(null)} />
+          </div>
         )}
 
         {rulesStock && (
-          <WatchRulesPanel
-            stock={rulesStock}
-            onClose={() => setRulesStock(null)}
-            onSaved={() => {
-              void refresh();
-            }}
-          />
+          <div data-export-ignore="true">
+            <WatchRulesPanel
+              stock={rulesStock}
+              onClose={() => setRulesStock(null)}
+              onSaved={() => {
+                void refresh();
+              }}
+            />
+          </div>
         )}
 
         <footer className="watch-footnote">
           <p>
-            净入强度：占盘=主力净额÷流通市值（大小票可比）；占额=÷当日成交额。主力今二行为分钟级增量；超额=个股涨跌幅−所属板块涨跌幅。信号档：急拉/跳水±1%、委比±40%、超额±2pp、量比≥2；封板票较当日峰值缩水≥40%提示防守（峰值≥0.5亿才盯）。
+            净入强度：占盘=主力净额÷流通市值（大小票可比）；占额=÷当日成交额。主力今二行为分钟级增量（新加自选先显示「采集中」攒 5/10 分钟基线）；超额=个股涨跌幅−所属板块涨跌幅。信号档：急拉/跳水=5分钟涨速±1%；封板票较当日峰值缩水≥40%提示防守（峰值≥0.5亿才盯）。
+          </p>
+          <p>
+            均差列下方为分时T0(v3.1实验)：早盘三格局高抛/回补/深补 + 红盘&gt;62%逼空护筹免卖，全局播报条在盘中节奏页自动口播（播报开启时本页提示音自动静音防双响）；分钟流出灯只亮 15 分钟，资金流断供提醒只记在下方规则提醒流。
           </p>
           <p>
             名称行上为主名，下为代码与所属板块；板块列只留涨幅/超额。主线徽标表示该票行业属当前成线板块；「窗±X亿」为板块资金窗。规则提醒记录盯单规则触发，info 级只进流不出声。

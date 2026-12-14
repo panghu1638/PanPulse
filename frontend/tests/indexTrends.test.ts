@@ -223,15 +223,17 @@ describe("指数分时条 · 正常渲染", () => {
 /* ---------------- 降级与失败 ---------------- */
 
 describe("指数分时条 · 降级与失败态", () => {
-  it("degraded：显性降级原因，不渲染假线（零 sparkline/零补零）", async () => {
+  it("degraded：显性降级原因，不渲染假线且头部不与降级态自相矛盾（不误显收盘/东财）", async () => {
     await mount(degradedResponse);
     const htmlText = html();
     expect(htmlText).toContain("指数分时降级");
+    expect(htmlText).toContain("源降级");
+    expect(htmlText).toContain("数据源：暂不可用");
     expect(htmlText).toContain("不补零不伪造线");
+    expect(htmlText).not.toContain(INDEX_SESSION_LABELS.closed);
+    expect(htmlText).not.toContain("数据源：东财 trends2");
     expect(cells()).toHaveLength(0);
     expect(polylines()).toHaveLength(0);
-    // degraded parity：数据源小字照常在场（降级不丢 source）
-    expect(htmlText).toContain("数据源：东财 trends2");
   });
 
   it("请求失败：错误文案显性，不伪造三指数", async () => {
@@ -311,10 +313,29 @@ describe("指数分时条 · 接线与渲染纪律", () => {
   it("样式：折线红涨绿跌、昨收参考线、时段徽标与降级态落地", () => {
     for (const cls of [
       ".idx-spark-line.up", ".idx-spark-line.down", ".idx-spark-base",
-      ".idx-session.live", ".idx-session.closed", ".idx-degraded",
+      ".idx-session.live", ".idx-session.closed", ".idx-session.degraded", ".idx-degraded",
       ".index-trends-strip",
     ]) {
       expect(css).toContain(cls);
     }
+  });
+
+  it("五指数防裁切契约（2026-12-09）：chs-index 全宽撑满 + 双行数值 + minmax>=200px", () => {
+    const chsIndexBlock = css.match(/\.chs-index\s*{[^}]*}/)?.[0] ?? "";
+    expect(chsIndexBlock).toContain("display: block");
+    const chsStripBlock = css.match(/\.chs-index\s+\.index-trends-strip\s*{[^}]*}/)?.[0] ?? "";
+    expect(chsStripBlock).toContain("width: 100%");
+    expect(chsStripBlock).toContain("min-width: 0");
+
+    const cellsBlock = css.match(/\.idx-strip-cells\s*{[^}]*}/)?.[0] ?? "";
+    const minWidthMatch = cellsBlock.match(/minmax\((\d+)px,\s*1fr\)/);
+    expect(minWidthMatch).not.toBeNull();
+    expect(Number(minWidthMatch![1])).toBeGreaterThanOrEqual(200);
+
+    const numsBlock = css.match(/\.idx-cell-nums\s*{[^}]*}/)?.[0] ?? "";
+    expect(numsBlock).toContain("flex-direction: column");
+
+    const cellBlock = css.match(/\.idx-cell\s*{[^}]*}/)?.[0] ?? "";
+    expect(cellBlock).toContain("overflow: hidden");
   });
 });

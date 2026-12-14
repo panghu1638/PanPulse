@@ -22,6 +22,7 @@ import type {
 import { buildScreenerText, buildDayCodesText, buildOverviewCodesText, sanitizeExportFileName } from "@/components/screenerExport";
 import ShapeHunterPanel from "@/components/ShapeHunterPanel";
 import BreadthSwitchPanel from "@/components/BreadthSwitchPanel";
+import ScreenerCourtPanel from "@/components/ScreenerCourtPanel";
 import { copyText } from "@/lib/clipboard";
 import {
   pickStatus, buildDayGroups, STATUS_META, bestDayOf,
@@ -42,7 +43,6 @@ import echartsCore, { CHART_THEME } from "@/lib/echartsCore";
 type WindowKey = "7" | "30" | "all";
 
 const WINDOWS: { key: WindowKey; label: string }[] = [
-  { key: "7", label: "近 7 日" },
   { key: "30", label: "近 30 日" },
   { key: "all", label: "全部" },
 ];
@@ -148,7 +148,9 @@ export default function ScreenerTracker({
   const [regimeFit, setRegimeFit] = useState<RegimeFitItem[] | null>(null);
   const [regimeFitMeta, setRegimeFitMeta] = useState<{ date: string | null; tag: string | null; benchPct: number | null }>({ date: null, tag: null, benchPct: null });
   const [regimeFitLoading, setRegimeFitLoading] = useState(true);
-  const [regimeFitOpen, setRegimeFitOpen] = useState(true);
+  const [regimeFitOpen, setRegimeFitOpen] = useState(false);
+  // 2026-12-09 深度重构（做深不做大）：辅助观测与旧分叉口径面板统一收纳至底部折叠抽屉，首屏只留单源实证法庭
+  const [auxLabOpen, setAuxLabOpen] = useState(false);
 
   // 跨器能力互通（10-02）：overview 统一富化与盘面感知排序。同火标记（跨全部
   // 器聚合）→ 链路状态对齐（scan-status 暂无每器 state 字段，字段就绪即生效）
@@ -664,19 +666,17 @@ export default function ScreenerTracker({
 
   return (
     <div className="stk">
-      {/* 盘面路由条（10-17）：今日姿态→适配/歇菜器分组，v1 只提示 */}
-      <RegimeRouteBand date={date} />
       {/* 顶部提示：成功为品牌色 toast（自动消退），错误为琥珀常驻条 */}
       {msg && !err && <div className="stk-toast" role="status">{msg}</div>}
       {err && <div className="stk-alert" role="alert">{err}</div>}
 
-      {/* ── ① 顶部总控：标题 + 选股器chips + 扫描 + 管理 ── */}
+      {/* ── ① 顶部总控：标题 + 选股器chips + 调度状态 ── */}
       <section className="stk-panel stk-hero">
         <div className="stk-hero-head">
           <div className="stk-hero-copy">
 
-            <h2 className="stk-title">选股跟踪</h2>
-            <p className="stk-desc">入选后 T+1 开盘买入 → T+N 收盘卖出，超额与达标由跟踪评估机按日自动结算</p>
+            <h2 className="stk-title">选股跟踪 · 实证法庭</h2>
+            <p className="stk-desc">单源统计内核裁判（扣成本 · 交易日聚类 · 多重检验 · 盘中路径损耗），样本未满硬锁结论</p>
           </div>
           <div className="stk-seg" role="tablist" aria-label="统计窗口">
             {WINDOWS.map((w) => (
@@ -759,71 +759,14 @@ export default function ScreenerTracker({
 
       </section>
 
-      {/* ── 盘面适配榜（2026-10-02）：今日盘面 × 器证据卡，强→正→弱，点击切器 ── */}
-      <section className="stk-panel">
-        <div className="stk-ov-head">
-          <button
-            type="button"
-            className="stk-day-head"
-            aria-expanded={regimeFitOpen}
-            onClick={() => setRegimeFitOpen((v) => !v)}
-            title="当前盘面（信号日沪深300四档）下各器的证据卡：分级×现行代T+1战绩×该档切片——回答「今天该优先看哪些器」，仅排序非指令"
-          >
-            <ChevronRight size={14} className={`stk-day-chevron ${regimeFitOpen ? "is-open" : ""}`} aria-hidden="true" />
-            <span className="stk-day-head-date"><span>今日盘面 · 器适配</span></span>
-            <span className="stk-day-head-stats">
-              {regimeFitMeta.tag ? (
-                <span className="stk-regime-badge">{regimeFitMeta.tag}档{regimeFitMeta.benchPct != null ? `（沪深300 ${signed(regimeFitMeta.benchPct)}）` : ""}</span>
-              ) : (
-                <span className="stk-cap-meta">行情档未知（基准缺失）</span>
-              )}
-              <span>{regimeFitMeta.date || "—"}</span>
-              <span className="stk-cap-meta">强→正→弱 · 点击切器</span>
-            </span>
-          </button>
-        </div>
-        {regimeFitOpen && (
-          <div className="stk-overview">
-            <p className="stk-footnote">
-              当前盘面下「该优先看哪些器」：每器证据 = 准入分级 × 现行代 T+1 超额战绩 × 本档切片；档切片零样本时回落全样本并明示。这一层只选器，候选排序看下方总览；仅观察非指令。
-            </p>
-            {regimeFitLoading && !regimeFit ? (
-              <div className="stk-empty">正在读取器适配榜...</div>
-            ) : (regimeFit?.length ?? 0) === 0 ? (
-              <div className="stk-empty">暂无现役选股器</div>
-            ) : (
-              regimeFit!.map((it) => (
-                <div key={it.screener_id} className="stk-ov-row">
-                  <div className="stk-ov-line">
-                    <button
-                      type="button"
-                      className="stk-table-link"
-                      onClick={() => setSelectedId(it.screener_id)}
-                      title={`切换到 #${it.screener_id} ${it.name}——${it.chip}`}
-                    >
-                      <span className="stk-table-no">{it.screener_id}</span>
-                      {it.name}
-                    </button>
-                    <span className={`stk-tag ${EVIDENCE_TIER_META[it.strength as "strong" | "positive" | "weak"]?.cls ?? ""}`}>
-                      {it.strength_label}
-                    </span>
-                    <span className={`stk-tag ${it.tier === "A" ? "text-red-700 font-semibold" : "text-gray-500"}`}>
-                      {it.tier}·{it.tier_label}
-                    </span>
-                    <span className="stk-cap-meta">{it.chip}</span>
-                    {selectedId === it.screener_id && <span className="stk-tag stk-table-current-tag">当前</span>}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        )}
-      </section>
+      {/* ── ② 单源实证法庭 & 当前器交易可执行性显微镜（2026-12-09 深度重构核心） ── */}
+      <ScreenerCourtPanel
+        selectedId={selectedId}
+        onSelectScreener={setSelectedId}
+        refreshKey={attribTick}
+      />
 
-      {/* ── 宽度开关·前向验证（2026-11-19）：只标注不拦截，自取数自降级 ── */}
-      <BreadthSwitchPanel />
-
-      {/* ── 今日候选总览（块4）：跨器按股票合并，一行一票，展开看各策略证据 ── */}
+      {/* ── 今日候选总览（块4）：跨器按股票合并，默认收起 ── */}
       <section className="stk-panel">
         <div className="stk-ov-head">
           <button
@@ -1449,136 +1392,201 @@ export default function ScreenerTracker({
             </div>
           </section>
 
-          {/* ── ⑤ 信号归因（保持全宽） ── */}
-          <section className="stk-panel stk-panel-attrib">
-            <div className="stk-panel-head">
-              <div>
-
-                <h3 className="stk-subtitle">信号归因</h3>
-                <p className="stk-panel-note">{WINDOWS.find((w) => w.key === windowKey)?.label} · 哪类信号/行业后续强</p>
-              </div>
+          {/* ── ⑤ 辅助观测与实验室（默认折叠收纳，避免多套旧口径与主法庭打架） ── */}
+          <section className="stk-panel stk-panel-lab-drawer">
+            <div className="stk-ov-head">
+              <button
+                type="button"
+                className="stk-day-head"
+                aria-expanded={auxLabOpen}
+                onClick={() => setAuxLabOpen((v) => !v)}
+                title="收纳盘面路由、沪深300四档适配、宽度开关、行业/策略归因与形态猎人实验面板（仅辅助观测，裁决以上方单源实证法庭为准）"
+              >
+                <ChevronRight size={14} className={`stk-day-chevron ${auxLabOpen ? "is-open" : ""}`} aria-hidden="true" />
+                <span className="stk-day-head-date"><span>辅助观测与实验室</span></span>
+                <span className="stk-day-head-stats">
+                  <span className="stk-cap-meta">盘面路由 · 器适配 · 宽度开关 · 行业归因 · 形态猎人（非单源裁决）</span>
+                </span>
+              </button>
             </div>
-            <div className="stk-panel-body stk-attrib">
-              <div>
-                <div className="stk-table-title">跨选股器对比</div>
-                <p className="stk-table-note">样本=已结算/全部；超额=扣{benchName}同期涨幅；达标=绝对涨幅≥{selected.target_pct}%（与上方战绩统计同口径）——判断该重仓哪套选股器</p>
-                <div className="stk-table-wrap">
-                  <table className="stk-table">
-                    <thead>
-                      <tr>
-                        <th>选股器</th>
-                        <th>样本</th>
-                        <th>平均到期超额</th>
-                        <th>胜率(超额)</th>
-                        <th>平均最大超额</th>
-                        <th>达标率(到期)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {attributions.map((a) => (
-                        <tr key={a.id} className={a.id === selected.id ? "is-current" : ""}>
-                          <td>
-                            <button type="button" className="stk-table-link" onClick={() => setSelectedId(a.id)}>
-                              <span className="stk-table-no">{a.id}</span>
-                              {a.name}
-                            </button>
-                            {a.tier && (
-                              <span
-                                className={`stk-tag ${a.tier === "A" ? "text-red-700 font-semibold" : "text-gray-500"}`}
-                                title="准入分级（预注册）：A现役/B观察/C退役——B→A 需 n≥30且胜率≥50%且中位>0；A/B→C 需 n≥30且(胜率<45%或中位<-1%)"
-                              >
-                                {a.tier}
-                              </span>
-                            )}
-                            {a.id === selected.id && <span className="stk-tag stk-table-current-tag">当前</span>}
-                          </td>
-                          <td className="stk-mono">{a.settled_picks}/{a.total_picks}</td>
-                          <td className={`stk-mono ${toneClass(a.avg_end_excess)}`}>{signed(a.avg_end_excess)}</td>
-                          <td className="stk-mono">{pct(a.win_end_excess)}</td>
-                          <td className={`stk-mono ${toneClass(a.avg_max_excess)}`}>{signed(a.avg_max_excess)}</td>
-                          <td className="stk-mono">{pct(a.hit_end)}</td>
-                        </tr>
-                      ))}
-                      {attributions.length === 0 && (
-                        <tr><td colSpan={6} className="stk-empty">{attribLoading ? "统计加载中..." : "还没有足够的已结算样本，跑几天后再看"}</td></tr>
+            {auxLabOpen && (
+              <div className="stk-lab-body">
+                <RegimeRouteBand date={date} />
+
+                <div className="stk-lab-subpanel">
+                  <button
+                    type="button"
+                    className="stk-day-head"
+                    aria-expanded={regimeFitOpen}
+                    onClick={() => setRegimeFitOpen((v) => !v)}
+                  >
+                    <ChevronRight size={14} className={`stk-day-chevron ${regimeFitOpen ? "is-open" : ""}`} aria-hidden="true" />
+                    <span className="stk-day-head-date"><span>今日盘面 · 器适配（T+1 沪深300四档参考）</span></span>
+                    <span className="stk-day-head-stats">
+                      {regimeFitMeta.tag ? (
+                        <span className="stk-regime-badge">{regimeFitMeta.tag}档{regimeFitMeta.benchPct != null ? `（沪深300 ${signed(regimeFitMeta.benchPct)}）` : ""}</span>
+                      ) : (
+                        <span className="stk-cap-meta">行情档未知（基准缺失）</span>
                       )}
-                    </tbody>
-                  </table>
+                      <span>{regimeFitMeta.date || "—"}</span>
+                    </span>
+                  </button>
+                  {regimeFitOpen && (
+                    <div className="stk-overview">
+                      {regimeFitLoading && !regimeFit ? (
+                        <div className="stk-empty">正在读取器适配榜...</div>
+                      ) : (regimeFit?.length ?? 0) === 0 ? (
+                        <div className="stk-empty">暂无现役选股器</div>
+                      ) : (
+                        regimeFit!.map((it) => (
+                          <div key={it.screener_id} className="stk-ov-row">
+                            <div className="stk-ov-line">
+                              <button
+                                type="button"
+                                className="stk-table-link"
+                                onClick={() => setSelectedId(it.screener_id)}
+                                title={`切换到 #${it.screener_id} ${it.name}——${it.chip}`}
+                              >
+                                <span className="stk-table-no">{it.screener_id}</span>
+                                {it.name}
+                              </button>
+                              <span className={`stk-tag ${EVIDENCE_TIER_META[it.strength as "strong" | "positive" | "weak"]?.cls ?? ""}`}>
+                                {it.strength_label}
+                              </span>
+                              <span className={`stk-tag ${it.tier === "A" ? "text-red-700 font-semibold" : "text-gray-500"}`}>
+                                {it.tier}·{it.tier_label}
+                              </span>
+                              <span className="stk-cap-meta">{it.chip}</span>
+                              {selectedId === it.screener_id && <span className="stk-tag stk-table-current-tag">当前</span>}
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
                 </div>
-              </div>
 
-              <div className="stk-attrib-grid">
-                <div>
-                  <div className="stk-table-title">行业归因（已结算）</div>
-                  <p className="stk-table-note">样本≥2 才展示——哪个行业的入选后续走得好</p>
-                  <div className="stk-table-wrap">
-                    <table className="stk-table">
-                      <thead>
-                        <tr>
-                          <th>行业</th>
-                          <th>样本</th>
-                          <th>平均到期超额</th>
-                          <th>胜率</th>
-                          <th>平均到期涨幅</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {attribDetail?.sector.map((g) => (
-                          <tr key={g.key}>
-                            <td className="stk-table-plain">{g.key}</td>
-                            <td className="stk-mono">{g.count}</td>
-                            <td className={`stk-mono ${toneClass(g.avg_end_excess)}`}>{signed(g.avg_end_excess)}</td>
-                            <td className="stk-mono">{pct(g.win_rate_excess)}</td>
-                            <td className={`stk-mono ${toneClass(g.avg_end_return)}`}>{signed(g.avg_end_return)}</td>
+                <BreadthSwitchPanel />
+
+                <div className="stk-panel-body stk-attrib">
+                  <div>
+                    <div className="stk-table-title">跨选股器对比（旧超额口径参考）</div>
+                    <p className="stk-table-note">样本=已结算/全部；超额=扣{benchName}同期涨幅；达标=绝对涨幅≥{selected.target_pct}%</p>
+                    <div className="stk-table-wrap">
+                      <table className="stk-table">
+                        <thead>
+                          <tr>
+                            <th>选股器</th>
+                            <th>样本</th>
+                            <th>平均到期超额</th>
+                            <th>胜率(超额)</th>
+                            <th>平均最大超额</th>
+                            <th>达标率(到期)</th>
                           </tr>
-                        ))}
-                        {(attribDetail?.sector.length ?? 0) === 0 && (
-                          <tr><td colSpan={5} className="stk-empty">{attribDetailLoading ? "统计加载中..." : "暂无已结算行业样本"}</td></tr>
-                        )}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody>
+                          {attributions.map((a) => (
+                            <tr key={a.id} className={a.id === selected.id ? "is-current" : ""}>
+                              <td>
+                                <button type="button" className="stk-table-link" onClick={() => setSelectedId(a.id)}>
+                                  <span className="stk-table-no">{a.id}</span>
+                                  {a.name}
+                                </button>
+                                {a.tier && (
+                                  <span className={`stk-tag ${a.tier === "A" ? "text-red-700 font-semibold" : "text-gray-500"}`}>
+                                    {a.tier}
+                                  </span>
+                                )}
+                                {a.id === selected.id && <span className="stk-tag stk-table-current-tag">当前</span>}
+                              </td>
+                              <td className="stk-mono">{a.settled_picks}/{a.total_picks}</td>
+                              <td className={`stk-mono ${toneClass(a.avg_end_excess)}`}>{signed(a.avg_end_excess)}</td>
+                              <td className="stk-mono">{pct(a.win_end_excess)}</td>
+                              <td className={`stk-mono ${toneClass(a.avg_max_excess)}`}>{signed(a.avg_max_excess)}</td>
+                              <td className="stk-mono">{pct(a.hit_end)}</td>
+                            </tr>
+                          ))}
+                          {attributions.length === 0 && (
+                            <tr><td colSpan={6} className="stk-empty">{attribLoading ? "统计加载中..." : "还没有足够的已结算样本，跑几天后再看"}</td></tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="stk-attrib-grid">
+                    <div>
+                      <div className="stk-table-title">行业归因（已结算）</div>
+                      <p className="stk-table-note">样本≥2 才展示——哪个行业的入选后续走得好</p>
+                      <div className="stk-table-wrap">
+                        <table className="stk-table">
+                          <thead>
+                            <tr>
+                              <th>行业</th>
+                              <th>样本</th>
+                              <th>平均到期超额</th>
+                              <th>胜率</th>
+                              <th>平均到期涨幅</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {attribDetail?.sector.map((g) => (
+                              <tr key={g.key}>
+                                <td className="stk-table-plain">{g.key}</td>
+                                <td className="stk-mono">{g.count}</td>
+                                <td className={`stk-mono ${toneClass(g.avg_end_excess)}`}>{signed(g.avg_end_excess)}</td>
+                                <td className="stk-mono">{pct(g.win_rate_excess)}</td>
+                                <td className={`stk-mono ${toneClass(g.avg_end_return)}`}>{signed(g.avg_end_return)}</td>
+                              </tr>
+                            ))}
+                            {(attribDetail?.sector.length ?? 0) === 0 && (
+                              <tr><td colSpan={5} className="stk-empty">{attribDetailLoading ? "统计加载中..." : "暂无已结算行业样本"}</td></tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="stk-table-title">策略分组对比</div>
+                      <p className="stk-table-note">按入选时策略标签分组——同类信号里哪类后续走得强</p>
+                      <div className="stk-table-wrap">
+                        <table className="stk-table">
+                          <thead>
+                            <tr>
+                              <th>分组</th>
+                              <th>样本</th>
+                              <th>平均到期超额</th>
+                              <th>胜率</th>
+                              <th>平均到期涨幅</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {attribDetail?.risk.map((g) => (
+                              <tr key={g.key}>
+                                <td className="stk-table-plain">{g.key}</td>
+                                <td className="stk-mono">{g.count}</td>
+                                <td className={`stk-mono ${toneClass(g.avg_end_excess)}`}>{signed(g.avg_end_excess)}</td>
+                                <td className="stk-mono">{pct(g.win_rate_excess)}</td>
+                                <td className={`stk-mono ${toneClass(g.avg_end_return)}`}>{signed(g.avg_end_return)}</td>
+                              </tr>
+                            ))}
+                            {(attribDetail?.risk.length ?? 0) === 0 && (
+                              <tr><td colSpan={5} className="stk-empty">{attribDetailLoading ? "统计加载中..." : "暂无已结算的策略分组样本"}</td></tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                <div>
-                  <div className="stk-table-title">策略分组对比</div>
-                  <p className="stk-table-note">按入选时策略标签分组（缩量/带量企稳、1板/2板低位…）——同类信号里哪类后续走得强</p>
-                  <div className="stk-table-wrap">
-                    <table className="stk-table">
-                      <thead>
-                        <tr>
-                          <th>分组</th>
-                          <th>样本</th>
-                          <th>平均到期超额</th>
-                          <th>胜率</th>
-                          <th>平均到期涨幅</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {attribDetail?.risk.map((g) => (
-                          <tr key={g.key}>
-                            <td className="stk-table-plain">{g.key}</td>
-                            <td className="stk-mono">{g.count}</td>
-                            <td className={`stk-mono ${toneClass(g.avg_end_excess)}`}>{signed(g.avg_end_excess)}</td>
-                            <td className="stk-mono">{pct(g.win_rate_excess)}</td>
-                            <td className={`stk-mono ${toneClass(g.avg_end_return)}`}>{signed(g.avg_end_return)}</td>
-                          </tr>
-                        ))}
-                        {(attribDetail?.risk.length ?? 0) === 0 && (
-                          <tr><td colSpan={5} className="stk-empty">{attribDetailLoading ? "统计加载中..." : "暂无已结算的策略分组样本"}</td></tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
+                <ShapeHunterPanel />
               </div>
-            </div>
+            )}
           </section>
         </>
       )}
-
-      {/* ── ⑥ 形态猎人：全市场形态实验室（独立于选股器配置，纯读日档零上游） ── */}
-      <ShapeHunterPanel />
     </div>
   );
 }

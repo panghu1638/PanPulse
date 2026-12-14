@@ -310,18 +310,38 @@ def record_ledger(conn_factory: Callable, td_iso: str, picks: list[dict]) -> int
         return conn.total_changes - before
 
 
-def _default_bars_fetcher(ts_code: str, after_iso: str, n: int):
-    """T 之后 n 个交易日的日线（含当日涨停价）。日历内任一日缺行情 → (None, 'suspended')；未走完 → 部分列表。"""
-    start = (datetime.strptime(after_iso, "%Y-%m-%d")).strftime("%Y%m%d")
-    cal = tc.pro.trade_cal(exchange="SSE", start_date=start, end_date=datetime.now().strftime("%Y%m%d"))
-    days = sorted(str(d) for d in cal[cal["is_open"] == 1]["cal_date"] if str(d) > start)[:n]
+def _fetch_open_days(start_compact: str, end_compact: str) -> list[str]:
+    """拉取 [start_compact, end_compact] SSE 交易日列表（升序 YYYYMMDD）。"""
+    import tushare_client as tc
+
+    cal = tc.pro.trade_cal(exchange="SSE", start_date=start_compact, end_date=end_compact)
+    if cal is None or cal.empty:
+        return []
+    return sorted(str(d) for d in cal[cal["is_open"] == 1]["cal_date"])
+
+
+def _default_bars_fetcher(
+    ts_code: str,
+    after_iso: str,
+    n: int,
+    *,
+    open_days_cache: list[str] | None = None,
+    today_compact: str | None = None,
+) -> tuple[list[dict] | None, str | None]:
+    """取信号日后最多 n 个交易日 OHLC + T+1 涨停价；(None, reason)=缺/停牌应作废。"""
+    import tushare_client as tc
+
+    start = datetime.strptime(after_iso, "%Y-%m-%d").strftime("%Y%m%d")
+    today = today_compact or datetime.now().strftime("%Y%m%d")
+    open_days = open_days_cache if open_days_cache is not None else _fetch_open_days(start, today)
+    days = [d for d in open_days if d > start][:n]
     if not days:
         return [], None
     df = tc.pro.daily(ts_code=ts_code, start_date=days[0], end_date=days[-1],
                       fields="trade_date,open,high,low,close")
     lim = tc.pro.stk_limit(ts_code=ts_code, start_date=days[0], end_date=days[0], fields="trade_date,up_limit")
     got = {str(r.trade_date): r for r in df.itertuples()} if df is not None else {}
-    closed = [d for d in days if d <= datetime.now().strftime("%Y%m%d")]
+    closed = [d for d in days if d <= today]
     if any(d not in got for d in closed[:-1]):
         return None, "suspended"
     up = float(lim["up_limit"].iloc[0]) if lim is not None and len(lim) else None
@@ -330,36 +350,83 @@ def _default_bars_fetcher(ts_code: str, after_iso: str, n: int):
 
 
 def settle_ledger(conn_factory: Callable = get_conn, bars_fetcher: Callable = _default_bars_fetcher) -> int:
-    """结算未结算行：T+10 走完才结算；缺行情作废；结算后不再改。返回本次结算行数。"""
-    settled = 0
+    """结算未结算行：T+10 走完才结算；缺行情作废；结算后不再改。返回本次结算行数。
+
+    2026-12-08 进化审 Wave 1 修复：彻底拆离「读待结算行→外网取数计算→短事务落库」
+    三阶段，绝不持有 SQLite 写锁做同步 Tushare 网络 IO（此前 291 行连查 2.5 分钟
+    锁死全库引发 10 次 database is locked）；默认路径仅拉取一次 trade_cal 跨行复用。
+    """
+    # 1) 只读取出待结算行后立刻关闭连接，释放所有 SQLite 锁
     with closing(conn_factory()) as conn:
         conn.execute(LEDGER_DDL)
-        rows = conn.execute("SELECT id, trade_date, ts_code FROM weak_accum_ledger WHERE settled_at IS NULL").fetchall()
-        now = datetime.now().isoformat(timespec="seconds")
-        for rid, td_iso, ts_code in rows:
-            try:
-                bars, reason = bars_fetcher(ts_code, td_iso, HIT_DAYS)
-            except Exception:
-                logger.warning("weak_accum_settle_fetch_failed %s %s", td_iso, ts_code, exc_info=True)
-                continue
-            if bars is None:
-                conn.execute("UPDATE weak_accum_ledger SET status='void', exit_reason=?, settled_at=? WHERE id=?",
-                             (reason or "missing", now, rid))
-                settled += 1
-                continue
-            if len(bars) < HIT_DAYS:
-                continue
-            ex = simulate_exit(bars[:EXIT_MAX_HOLD], bars[0].get("up_limit"))
-            lh = launch_hit(bars, ex["entry"])
-            conn.execute(
-                "UPDATE weak_accum_ledger SET status='ok', tradable=?, entry=?, launch3=?, hit10=?, max_up10=?,"
-                " exit_net=?, exit_reason=?, hold_days=?, settled_at=? WHERE id=?",
-                (ex["tradable"], ex["entry"], lh["launch3"], lh["hit10"], round(lh["max_up10"], 6),
-                 round(ex["exit_net"], 6), ex["exit_reason"], ex["hold_days"], now, rid),
-            )
-            settled += 1
         conn.commit()
-    return settled
+        rows = [
+            (int(r[0]), str(r[1]), str(r[2]))
+            for r in conn.execute(
+                "SELECT id, trade_date, ts_code FROM weak_accum_ledger WHERE settled_at IS NULL"
+            ).fetchall()
+        ]
+    if not rows:
+        return 0
+
+    # 2) 外网取数 + 纯内存计算（期间不持有任何 SQLite 连接或写锁）
+    open_days_cache: list[str] | None = None
+    today_compact = datetime.now().strftime("%Y%m%d")
+    if bars_fetcher is _default_bars_fetcher:
+        min_start = min(datetime.strptime(td, "%Y-%m-%d").strftime("%Y%m%d") for _, td, _ in rows)
+        try:
+            open_days_cache = _fetch_open_days(min_start, today_compact)
+        except Exception:
+            logger.warning("weak_accum_settle_trade_cal_failed start=%s", min_start, exc_info=True)
+            return 0
+
+    now = datetime.now().isoformat(timespec="seconds")
+    void_updates: list[tuple] = []
+    ok_updates: list[tuple] = []
+    for rid, td_iso, ts_code in rows:
+        try:
+            if bars_fetcher is _default_bars_fetcher:
+                bars, reason = _default_bars_fetcher(
+                    ts_code, td_iso, HIT_DAYS,
+                    open_days_cache=open_days_cache,
+                    today_compact=today_compact,
+                )
+            else:
+                bars, reason = bars_fetcher(ts_code, td_iso, HIT_DAYS)
+        except Exception:
+            logger.warning("weak_accum_settle_fetch_failed %s %s", td_iso, ts_code, exc_info=True)
+            continue
+        if bars is None:
+            void_updates.append((reason or "missing", now, rid))
+            continue
+        if len(bars) < HIT_DAYS:
+            continue
+        ex = simulate_exit(bars[:EXIT_MAX_HOLD], bars[0].get("up_limit"))
+        lh = launch_hit(bars, ex["entry"])
+        ok_updates.append((
+            ex["tradable"], ex["entry"], lh["launch3"], lh["hit10"], round(lh["max_up10"], 6),
+            round(ex["exit_net"], 6), ex["exit_reason"], ex["hold_days"], now, rid,
+        ))
+
+    if not void_updates and not ok_updates:
+        return 0
+
+    # 3) 毫秒级短事务一次性批量落库
+    with closing(conn_factory()) as conn:
+        if void_updates:
+            conn.executemany(
+                "UPDATE weak_accum_ledger SET status='void', exit_reason=?, settled_at=? "
+                "WHERE id=? AND settled_at IS NULL",
+                void_updates,
+            )
+        if ok_updates:
+            conn.executemany(
+                "UPDATE weak_accum_ledger SET status='ok', tradable=?, entry=?, launch3=?, hit10=?, max_up10=?,"
+                " exit_net=?, exit_reason=?, hold_days=?, settled_at=? WHERE id=? AND settled_at IS NULL",
+                ok_updates,
+            )
+        conn.commit()
+    return len(void_updates) + len(ok_updates)
 
 
 # ---------------------------------------------------------------- 入库

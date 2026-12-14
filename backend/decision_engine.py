@@ -90,10 +90,12 @@ from sector_family import (
     FAMILY_BEARISH_WEIGHT as _FAMILY_BEARISH_WEIGHT,
     FAMILY_BULLISH_WEIGHT as _FAMILY_BULLISH_WEIGHT,
     FAMILY_STATE_RANK as _FAMILY_STATE_RANK,
+    canonical_overlap_key as _canonical_overlap_key,
     family_of as _family_of,
     family_representative as _family_representative,
     family_side_members as _family_side_members,
     family_verdict as _family_verdict,
+    is_broad_concept as _is_broad_concept,
     is_statistical_sector as _is_statistical_sector,
     sector_matches_industry as _sector_matches_industry,
 )
@@ -181,12 +183,11 @@ def _surrogate_etf_sector(sector: str) -> tuple[str, str] | None:
 
 
 def _direct_overlap_key(item: dict) -> str:
-    sector = str(item.get("sector") or "").strip().rstrip("ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ")
-    base = sector.removesuffix("概念")
-    key = _DIRECT_OVERLAP_ALIASES.get(sector, base)
-    # 归一化到同一形态：别名值也剥掉级别尾缀/概念后缀，否则
-    # 调味品概念(→调味发酵品Ⅱ) 与 调味发酵品Ⅱ(→调味发酵品) 键不同、折叠失效
-    return key.rstrip("ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ").removesuffix("概念")
+    # 2026-12-09 L2 进化审单源收敛：复用 sector_family.canonical_overlap_key，
+    # 统一折叠「芯片概念/半导体概念→半导体」「黄金概念→黄金」等克隆板
+    sector = str(item.get("sector") or "").strip()
+    mapped = _DIRECT_OVERLAP_ALIASES.get(sector, sector)
+    return _canonical_overlap_key(mapped)
 
 
 def _direct_representative_rank(item: dict) -> tuple[int, int, int]:
@@ -254,12 +255,15 @@ def build_decision_states(
     direct_fallback: dict | None = None,
     market_phase: str | None = None,
     regime_phase: str | None = None,
+    *,
+    phase_gate_failed: bool = False,
 ) -> list[dict]:
     """与原 TS 判词瀑布逐分支等价；输出各板块判词与证据数值。
 
     ``market_phase``/``regime_phase`` 来自大盘判词（情绪相位键 + 趋势环境中文标签），
-    驱动 L1 相位门：非主升相位不发「共振确认」。两者都为 None（判词取不到）时
-    fail-open 按旧口径放行，相位源故障不至于清空当日主线账。
+    驱动 L1 相位门：非主升相位不发「共振确认」。
+    # 2026-12-09 L2 进化审 P0-4：线上调用传入 phase_gate_failed=True 时严格 fail-closed
+    （锁定不发主线），仅兼容旧单测显式未传 phase 时保持默认放行。
     """
     rotation_items = [
         *((rotation_overview or {}).get("items") or []),
@@ -276,11 +280,22 @@ def build_decision_states(
         rotation_direct if rotation_direct.get("status") in ("ready", "partial", "degraded")
         else (direct_fallback or rotation_direct)
     )
+    # 2026-12-09 L2 进化审 P0-1：统一走 sector_family.is_broad_concept 单源过滤：
+    # - 固定核心板（is_dynamic=False，含红利/消费）不再被统计正则误杀；
+    # - 动态宽概念（回购计划/央国企改革/专精特新/股东户数增减/大盘成长等）全部踢出判词宇宙。
     direct_items = _collapse_overlapping_direct_items([
         item for item in (direct_snapshot.get("items") or [])
         if isinstance(item, dict)
         and item.get("taxonomy_level") != "child"
-        and not _is_statistical_sector(str(item.get("sector") or ""))
+        and not _is_broad_concept(
+            str(item.get("sector") or ""),
+            is_dynamic=bool(item.get("is_dynamic")),
+            board_kind=str(item.get("board_kind") or ""),
+        )
+        and (
+            not bool(item.get("is_dynamic"))
+            or not _is_statistical_sector(str(item.get("sector") or ""))
+        )
     ])
     direct_by = {str(item.get("sector")): item for item in direct_items}
 
@@ -313,12 +328,15 @@ def build_decision_states(
     # L1 相位门 + L2 规模门预扫描：主升相位解锁后，也只给 5 日主力净额最强的
     # 头部板块（前 _MAINLINE_SCALE_TOP_N）发主线，其余降「主线酝酿」
     phase_known = market_phase is not None or regime_phase is not None
-    mainline_unlocked = (
-        market_phase in _MAINLINE_UNLOCK_PHASES
-        or regime_phase in _MAINLINE_UNLOCK_REGIMES
-    )
-    if not phase_known:
-        mainline_unlocked = True
+    if phase_gate_failed:
+        mainline_unlocked = False
+    else:
+        mainline_unlocked = (
+            market_phase in _MAINLINE_UNLOCK_PHASES
+            or regime_phase in _MAINLINE_UNLOCK_REGIMES
+        )
+        if not phase_known:
+            mainline_unlocked = True
     mainline_scale_floor = None
     if mainline_unlocked:
         inflow_candidates = sorted(
@@ -1203,25 +1221,34 @@ def evaluate_verdict_signals(hold_days: int = 5) -> int:
             (str(row["trade_date"]), float(row["sector_pct"])),
         )
     benchmark = rl._benchmark_by_date(rl.RADAR_BENCHMARK)
+    calendar = sorted(benchmark)
     today_iso = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
     updates = []
     for signal in pending:
         sector_series = series.get(str(signal["sector"]), [])
+        sector_by_date = {d: pct for d, pct in sector_series}
         signal_date = str(signal["signal_date"])
-        subsequent = [
-            entry for entry in sector_series if entry[0] > signal_date
-        ][:hold_days]
+        # 2026-12-08 进化审 Wave 3（对齐 radar_ledger.evaluate_sector_mainline_signals）：
+        # 严格按基准交易日历取信号日后连续 hold_days 个交易日；遇板块非活跃缺日即停算，
+        # 严禁跨数周空档把稀疏活跃日压缩连乘成「5日收益」并拿远期沪深300相减虚增超额；
+        # 基准收盘精确查当日（benchmark.get），禁用 _lookup_close 借前日价。
+        expected_dates = [d for d in calendar if d > signal_date][:hold_days]
+        if not expected_dates:
+            continue
         day_returns: list[float] = []
         day_excess: list[float] = []
         cumulative = 1.0
-        bench_base = rl._lookup_close(benchmark, signal_date)
+        bench_base = benchmark.get(signal_date)
         benchmark_ok = bool(bench_base and bench_base > 0)
-        for pct_date, pct in subsequent:
+        for pct_date in expected_dates:
+            pct = sector_by_date.get(pct_date)
+            if pct is None:
+                break
             cumulative *= 1 + pct / 100
             value = round((cumulative - 1) * 100, 2)
             day_returns.append(value)
             if benchmark_ok:
-                bench_close = rl._lookup_close(benchmark, pct_date)
+                bench_close = benchmark.get(pct_date)
                 if bench_close and bench_close > 0:
                     bench_ret = (bench_close - bench_base) / bench_base * 100
                     day_excess.append(round(value - bench_ret, 2))
@@ -1231,6 +1258,8 @@ def evaluate_verdict_signals(hold_days: int = 5) -> int:
             day_excess = []
         if not day_returns:
             continue
+        # 仅当连续 hold_days 个市场交易日全有板块记录才算完整结算；或已过期且中间断档
+        # 维持未满但标记已评估（若全部 expected_dates 已发生仍断档，说明板块淡出无法续算）
         settled = len(day_returns) >= hold_days
         max_drawdown = rl._max_drawdown_from_returns(day_returns)
         updates.append((
@@ -1375,29 +1404,28 @@ def compute_and_persist(date_iso: str, backfill: bool = False) -> list[dict]:
     """计算一个交易日的判词、落库并记账本；返回富化后的判词项。"""
     from concurrent.futures import ThreadPoolExecutor
 
-    def _phases() -> tuple[str | None, str | None]:
-        # L1 相位门取数：大盘判词的情绪相位 + 趋势环境。取不到时传 None，
-        # build_decision_states 内部 fail-open（按旧口径放行），相位源故障不清空主线账
+    def _phases() -> tuple[str | None, str | None, bool]:
+        # 2026-12-09 L2 进化审 P0-4：线上相位源故障/缺相时 fail-closed 锁定不发主线
         try:
             import market_verdict
 
             verdict = market_verdict.get_market_verdict(date_iso)
-            return (
-                str(verdict.get("phase") or "") or None,
-                str((verdict.get("regime") or {}).get("phase") or "") or None,
-            )
+            m_phase = str(verdict.get("phase") or "") or None
+            r_phase = str((verdict.get("regime") or {}).get("phase") or "") or None
+            return m_phase, r_phase, (m_phase is None and r_phase is None)
         except Exception:
-            logger.warning("主线相位门取大盘判词失败，按旧口径放行 date=%s", date_iso, exc_info=True)
-            return None, None
+            logger.warning("主线相位门取大盘判词失败，fail-closed 锁定主线 date=%s", date_iso, exc_info=True)
+            return None, None, True
 
     # 相位门独立于三源取数，并发跑（2026-08-30 超时整改的最后一环）
     with ThreadPoolExecutor(max_workers=1) as gate_pool:
         phases_future = gate_pool.submit(_phases)
         validation, rotation, repair, direct_fallback = _gather_inputs(date_iso, backfill)
-        market_phase, regime_phase = phases_future.result()
+        market_phase, regime_phase, phase_gate_failed = phases_future.result()
     states = build_decision_states(
         validation, rotation, repair, direct_fallback,
         market_phase=market_phase, regime_phase=regime_phase,
+        phase_gate_failed=phase_gate_failed,
     )
     if not states:
         return []
@@ -2368,7 +2396,7 @@ async def run_decision_state_scheduler(stop_event: asyncio.Event) -> None:
                     "before_window", now,
                     reason="未到盘后调度窗口（交易日 9:00-15:15 静默）",
                 )
-            scheduler_health.record_success("decision_state")
+            await asyncio.to_thread(scheduler_health.record_success, "decision_state")
         except asyncio.CancelledError:
             raise
         except Exception as exc:

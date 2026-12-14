@@ -40,6 +40,17 @@ ALERT_CHAINS = frozenset({
     "watch_feishu_alerts",
     "smart_money_buy_watch",
 })
+# 2026-12-09 L2 进化审 P0-1：仅在盘中交易窗运行的调度链集合；
+# 非交易时段末次正常收工且无连败时置 state="idle"（休眠），不计入 stale 停摆。
+INTRADAY_ONLY_CHAINS = frozenset({
+    "intraday_snapshot",
+    "limit_pool_self_capture",
+    "watch_outflow_alert",
+    "watch_feishu_alerts",
+    "smart_money_buy_watch",
+    "sector_fund_lifecycle",
+})
+IDLE_MAX_AGE_HOURS = 96      # 覆盖周末+缓冲，超 4 天无 ok 仍视为停摆
 ERROR_TEXT_CAP = 500         # last_error 截断
 SUCCESS_WRITE_THROTTLE = 30  # 成功记账节流（秒）：循环 tick 密集不写放大
 
@@ -62,6 +73,10 @@ EXPECTED_PERIOD_MINUTES = {
     "watch_feishu_alerts": 1,
     "smart_money_buy_watch": 10,
     "sector_fund_lifecycle": 10,
+    # 2026-12-08 进化审 Wave 1：补齐 minute_archive（盘后每日归档，此前在快照中隐身）
+    "minute_archive": 1440,
+    # 2026-12-09 L2 进化审 P1-8：财经快讯后台轻轮询（工作日 5 分钟/夜间周末 15 分钟）
+    "news_poll": 20,
 }
 
 _CREATE_SQL = """
@@ -173,11 +188,38 @@ def _maybe_alert(chain: str, failures: int) -> None:
         logger.exception("scheduler_health_alert_failed chain=%s", chain)
 
 
-def scheduler_health_snapshot() -> dict:
-    """全部链快照 + stale 名单（last_ok_at 超过预期周期 2 倍）。"""
-    now = datetime.now(_CN_TZ)
+def _is_trading_window(now: datetime) -> bool:
+    if now.weekday() >= 5:
+        return False
+    minute = now.hour * 60 + now.minute
+    return (9 * 60 + 20) <= minute < (15 * 60 + 15)
+
+
+def _is_intraday_chain_active(chain: str, now: datetime) -> bool:
+    if now.weekday() >= 5:
+        return False
+    minute = now.hour * 60 + now.minute
+    if chain == "smart_money_buy_watch":
+        return (10 * 60 + 20) <= minute < (14 * 60 + 5)
+    return (9 * 60 + 20) <= minute < (15 * 60 + 15)
+
+
+def scheduler_health_snapshot(now: datetime | None = None) -> dict:
+    """全部链快照 + stale/idle/failing 名单。
+
+    2026-12-09 L2 进化审 P0-1：盘中专属链在非交易时段且无连败时标记 state="idle"
+    （休眠）并移出 stale，消除每日 15:00 后与周末的「6 条停摆」假告警。
+    """
+    current = (now or datetime.now(_CN_TZ))
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=_CN_TZ)
+    else:
+        current = current.astimezone(_CN_TZ)
+    trading_window = _is_trading_window(current)
     chains: list[dict] = []
     stale: list[str] = []
+    idle: list[str] = []
+    failing: list[str] = []
     try:
         with closing(get_conn()) as conn:
             _ensure_table(conn)
@@ -191,37 +233,60 @@ def scheduler_health_snapshot() -> dict:
     by_chain = {str(row["chain"]): row for row in rows}
     for chain, period_minutes in EXPECTED_PERIOD_MINUTES.items():
         row = by_chain.get(chain)
+        is_intraday = chain in INTRADAY_ONLY_CHAINS
+        failures = int(row["consecutive_failures"]) if row else 0
         entry = {
             "chain": chain,
             "expected_period_minutes": period_minutes,
+            "schedule_mode": "intraday" if is_intraday else "continuous",
             "last_ok_at": str(row["last_ok_at"]) if row and row["last_ok_at"] else None,
             "last_fail_at": str(row["last_fail_at"]) if row and row["last_fail_at"] else None,
-            "consecutive_failures": int(row["consecutive_failures"]) if row else 0,
+            "consecutive_failures": failures,
             "last_error": str(row["last_error"] or "") if row else "",
             "tracked": row is not None,
         }
+        if failures > 0:
+            failing.append(chain)
         if row and row["last_ok_at"]:
             try:
                 last_ok = datetime.fromisoformat(str(row["last_ok_at"]))
                 if last_ok.tzinfo is None:
                     last_ok = last_ok.replace(tzinfo=_CN_TZ)
-                entry["stale"] = bool(
-                    now - last_ok > timedelta(minutes=period_minutes * 2)
-                )
+                age = current - last_ok
+                if is_intraday and not _is_intraday_chain_active(chain, current):
+                    if failures == 0 and age <= timedelta(hours=IDLE_MAX_AGE_HOURS):
+                        entry["stale"] = False
+                        entry["state"] = "idle"
+                        idle.append(chain)
+                    else:
+                        is_stale = age > timedelta(hours=IDLE_MAX_AGE_HOURS)
+                        entry["stale"] = is_stale
+                        entry["state"] = "failing" if failures > 0 else ("stale" if is_stale else "ok")
+                        if is_stale:
+                            stale.append(chain)
+                else:
+                    is_stale = age > timedelta(minutes=period_minutes * 2)
+                    entry["stale"] = is_stale
+                    entry["state"] = "failing" if failures > 0 else ("stale" if is_stale else "ok")
+                    if is_stale:
+                        stale.append(chain)
             except ValueError:
                 entry["stale"] = None
-            if entry.get("stale"):
-                stale.append(chain)
+                entry["state"] = "failing" if failures > 0 else "untracked"
         else:
             entry["stale"] = None
+            entry["state"] = "failing" if failures > 0 else "untracked"
         chains.append(entry)
     return {
-        "generated_at": _now_iso(),
+        "generated_at": current.replace(microsecond=0).isoformat(),
         "chains": chains,
         "stale": stale,
+        "idle": idle,
+        "failing": failing,
+        "is_trading_window": trading_window,
         "alert_threshold": ALERT_THRESHOLD,
         "alert_chains": sorted(ALERT_CHAINS),
-        "note": "stale=last_ok_at 距今超过预期周期2倍（非交易时段整日不跑会自然置 stale，读侧自行结合日历判断）",
+        "note": "盘中链在非交易时段无连败置 idle（休眠）不计 stale；活跃窗内超预期周期2倍置 stale",
     }
 
 

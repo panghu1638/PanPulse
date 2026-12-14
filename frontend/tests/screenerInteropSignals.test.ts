@@ -40,6 +40,10 @@ vi.mock("@/lib/api", () => ({
   getTodayOverview: vi.fn(), getShapePatterns: vi.fn(), getShapeScan: vi.fn(),
   getScreenerRegimeFit: vi.fn(),
   getRegimeRoute: vi.fn().mockResolvedValue({ status: "unavailable", recommend: [], rest: [], neutral: [], collecting: [] }),
+  getScreenerCourt: vi.fn().mockRejectedValue(new Error("stub")),
+  getScreenerCourtDetail: vi.fn().mockRejectedValue(new Error("stub")),
+  createScreenerCourtSnapshot: vi.fn().mockRejectedValue(new Error("stub")),
+  listScreenerCourtSnapshots: vi.fn().mockResolvedValue({ items: [] }),
 }));
 
 const trackerCode = readFileSync(

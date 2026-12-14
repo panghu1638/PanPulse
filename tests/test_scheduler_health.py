@@ -119,6 +119,14 @@ class SchedulerHealthTests(unittest.TestCase):
         self.assertTrue(entry["tracked"])
         self.assertEqual(entry["expected_period_minutes"], 65)
 
+    def test_minute_archive_chain_is_exposed(self):
+        record_success("minute_archive")
+        snapshot = scheduler_health_snapshot()
+
+        entry = next(c for c in snapshot["chains"] if c["chain"] == "minute_archive")
+        self.assertTrue(entry["tracked"])
+        self.assertEqual(entry["expected_period_minutes"], 1440)
+
     # 6. stale：last_ok_at 回拨到 3 小时前 → close_snapshot(35min×2) 置 stale
     def test_stale_when_last_ok_too_old(self):
         record_success("close_snapshot")
@@ -132,6 +140,84 @@ class SchedulerHealthTests(unittest.TestCase):
             conn.commit()
         snapshot = scheduler_health_snapshot()
         self.assertIn("close_snapshot", snapshot["stale"])
+
+    # 7. 2026-12-09 P0-1：盘后时段盘中链正常收工置 idle（休眠），绝不误报 stale
+    def test_intraday_chains_are_idle_after_close_not_stale(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Asia/Shanghai")
+        # 2026-12-09 周三 21:00 盘后
+        after_close = datetime(2026, 12, 9, 21, 0, 0, tzinfo=tz)
+        with db.get_conn() as conn:
+            scheduler_health._ensure_table(conn)
+            for chain, ts in (
+                ("intraday_snapshot", "2026-12-09T15:00:04+08:00"),
+                ("limit_pool_self_capture", "2026-12-09T15:10:36+08:00"),
+                ("watch_feishu_alerts", "2026-12-09T14:59:55+08:00"),
+                ("smart_money_buy_watch", "2026-12-09T13:59:33+08:00"),
+                ("sector_fund_lifecycle", "2026-12-09T14:57:38+08:00"),
+                ("watch_outflow_alert", "2026-12-09T14:50:25+08:00"),
+            ):
+                conn.execute(
+                    "INSERT INTO scheduler_runs VALUES (?, ?, NULL, 0, '', ?)",
+                    (chain, ts, ts),
+                )
+            conn.commit()
+        snapshot = scheduler_health_snapshot(now=after_close)
+        self.assertFalse(snapshot["is_trading_window"])
+        self.assertEqual(snapshot["stale"], [])
+        self.assertEqual(snapshot["failing"], [])
+        self.assertEqual(len(snapshot["idle"]), 6)
+        by_name = {c["chain"]: c for c in snapshot["chains"]}
+        self.assertEqual(by_name["smart_money_buy_watch"]["state"], "idle")
+        self.assertFalse(by_name["smart_money_buy_watch"]["stale"])
+
+    # 8. 盘中活跃时段盘中链超时仍必须判为 stale
+    def test_intraday_chain_is_stale_during_trading_window(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Asia/Shanghai")
+        # 2026-12-09 周三 11:00 盘中，watch_feishu_alerts 1 分钟周期已停 10 分钟
+        intraday = datetime(2026, 12, 9, 11, 0, 0, tzinfo=tz)
+        with db.get_conn() as conn:
+            scheduler_health._ensure_table(conn)
+            conn.execute(
+                "INSERT INTO scheduler_runs VALUES (?, ?, NULL, 0, '', ?)",
+                ("watch_feishu_alerts", "2026-12-09T10:50:00+08:00", "2026-12-09T10:50:00+08:00"),
+            )
+            conn.commit()
+        snapshot = scheduler_health_snapshot(now=intraday)
+        self.assertTrue(snapshot["is_trading_window"])
+        self.assertIn("watch_feishu_alerts", snapshot["stale"])
+        by_name = {c["chain"]: c for c in snapshot["chains"]}
+        self.assertEqual(by_name["watch_feishu_alerts"]["state"], "stale")
+
+    # 9. 盘后若盘中链连败 >0 仍必须进 failing，不被休眠掩盖
+    def test_failing_intraday_chain_not_hidden_by_idle(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo("Asia/Shanghai")
+        after_close = datetime(2026, 12, 9, 21, 0, 0, tzinfo=tz)
+        with db.get_conn() as conn:
+            scheduler_health._ensure_table(conn)
+            conn.execute(
+                "INSERT INTO scheduler_runs VALUES (?, ?, ?, 2, 'boom', ?)",
+                (
+                    "intraday_snapshot",
+                    "2026-12-09T14:50:00+08:00",
+                    "2026-12-09T15:00:00+08:00",
+                    "2026-12-09T15:00:00+08:00",
+                ),
+            )
+            conn.commit()
+        snapshot = scheduler_health_snapshot(now=after_close)
+        self.assertIn("intraday_snapshot", snapshot["failing"])
+        self.assertNotIn("intraday_snapshot", snapshot["idle"])
+        by_name = {c["chain"]: c for c in snapshot["chains"]}
+        self.assertEqual(by_name["intraday_snapshot"]["state"], "failing")
 
 
 if __name__ == "__main__":

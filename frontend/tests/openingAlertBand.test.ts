@@ -241,6 +241,10 @@ const textInsideDetails = (node: unknown) =>
   flatTextFiltered(node, false, true);
 
 describe("OpeningAlertBand", () => {
+  // 2026-12-09 瘦身主包：默认收起为一条紧凑主行（判词 + 三信号摘要 + 四枚状态灯 + 展开钮），
+  // 资金动能 / 资金反馈 / 板块生命周期 / 接力失败四个明细块点「展开案例与明细」才渲染。
+  // 以下凡断言明细块内容的测例统一以 defaultExpanded: true 挂载（展开态完整信息不丢、
+  // 一条不少）；默认紧凑态与开合行为见 describe 末尾「默认收起」一组新测例。
   beforeEach(() => {
     vi.mocked(getOpeningSignals).mockReset();
     // vitest node 环境：组件 60s 轮询用到 window/document，桩上即可
@@ -252,7 +256,7 @@ describe("OpeningAlertBand", () => {
     vi.mocked(getOpeningSignals).mockResolvedValue(base);
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-10-17" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-10-17", defaultExpanded: true }));
     });
     const text = flatText(renderer!.toJSON());
     expect(text).toContain("防守");
@@ -343,7 +347,7 @@ describe("OpeningAlertBand", () => {
     vi.mocked(getOpeningSignals).mockResolvedValue(base);
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const text = flatText(renderer!.toJSON());
     expect(text).toContain("接力失败确认");
@@ -362,7 +366,7 @@ describe("OpeningAlertBand", () => {
     vi.mocked(getOpeningSignals).mockResolvedValue(base);
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const text = flatText(renderer!.toJSON());
     expect(text).toContain("资金动能衰减");
@@ -375,11 +379,11 @@ describe("OpeningAlertBand", () => {
     expect(JSON.stringify(renderer!.toJSON())).toContain("is-decay");
   });
 
-  it("资金动能具体案例默认可见，无需展开 details", async () => {
+  it("资金动能具体案例展开明细即见，无需再展开 details", async () => {
     vi.mocked(getOpeningSignals).mockResolvedValue(base);
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const visible = textOutsideDetails(renderer!.toJSON());
     expect(visible).toContain(
@@ -405,7 +409,7 @@ describe("OpeningAlertBand", () => {
     });
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const visible = textOutsideDetails(renderer!.toJSON());
     expect(visible).toContain(
@@ -447,7 +451,7 @@ describe("OpeningAlertBand", () => {
     });
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const visible = textOutsideDetails(renderer!.toJSON());
     expect(visible).toContain("2026-11-04");
@@ -499,7 +503,7 @@ describe("OpeningAlertBand", () => {
     });
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const text = flatText(renderer!.toJSON());
     expect(text).toContain("流入转流出");
@@ -522,18 +526,18 @@ describe("OpeningAlertBand", () => {
     });
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const text = flatText(renderer!.toJSON());
     expect(text).toContain("资金动能监控不可用（历史日）");
     expect(text).toContain("仅当日盘中有分时");
   });
 
-  it("资金反馈确认：资金两档、广度、板块、指数与历史样本默认可见", async () => {
+  it("资金反馈确认：资金两档、广度、板块、指数与历史样本展开明细即见", async () => {
     vi.mocked(getOpeningSignals).mockResolvedValue(base);
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const text = flatText(renderer!.toJSON());
     expect(text).toContain("正反馈确认");
@@ -566,7 +570,7 @@ describe("OpeningAlertBand", () => {
     });
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const text = flatText(renderer!.toJSON());
     expect(text).toContain("资金高位钝化");
@@ -590,7 +594,7 @@ describe("OpeningAlertBand", () => {
     });
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const visible = textOutsideDetails(renderer!.toJSON());
     expect(visible).toContain(
@@ -618,7 +622,7 @@ describe("OpeningAlertBand", () => {
     });
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const text = flatText(renderer!.toJSON());
     expect(text).toContain("资金流入观察");
@@ -640,7 +644,7 @@ describe("OpeningAlertBand", () => {
     });
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const text = flatText(renderer!.toJSON());
     expect(text).toContain("资金反馈不可用（历史日）");
@@ -689,7 +693,7 @@ describe("OpeningAlertBand", () => {
     });
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const text = flatText(renderer!.toJSON());
     expect(text).toContain("接力监控不可用（历史日）");
@@ -708,7 +712,7 @@ describe("OpeningAlertBand", () => {
     });
     let renderer: ReturnType<typeof create> | null = null;
     await act(async () => {
-      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
     });
     const text = flatText(renderer!.toJSON());
     expect(text).toContain("冲高回落预警");
@@ -760,6 +764,185 @@ describe("OpeningAlertBand", () => {
       "案例：2026-11-04 10:20 峰值 +66.9亿 → 10:50 触发 +3.6亿 → 15:00 收盘 +950.1亿，午后回流",
     );
     expect(text).toContain("风险提示：仅形态参考，不构成交易建议。");
+  });
+
+  // ---- 2026-12-09 瘦身主包：默认紧凑态 / %% 修复 / 展开抽屉 ----
+
+  it("默认收起：只剩一条紧凑主行（判词 + 三信号摘要 + 四枚状态灯 + 展开钮），明细块不渲染", async () => {
+    vi.mocked(getOpeningSignals).mockResolvedValue(base);
+    let renderer: ReturnType<typeof create> | null = null;
+    await act(async () => {
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12" }));
+    });
+    const text = flatText(renderer!.toJSON());
+    // 紧凑主行六段信息齐全
+    expect(text).toContain("防守");
+    expect(text).toContain("规则 v1");
+    expect(text).toContain("盟主开盘");
+    expect(text).toContain("甲盟主");
+    expect(text).toContain("5板");
+    expect(text).toContain("-3.20%");
+    expect(text).toContain("-5.10%");
+    expect(text).toContain("乙次席");
+    expect(text).toContain("+1.20%");
+    expect(text).toContain("+2.00%");
+    expect(text).toContain("补跌潮");
+    expect(text).toContain("4只 / 昨池36");
+    expect(text).toContain("连板2");
+    expect(text).toContain("强趋红开");
+    expect(text).toContain("25%");
+    expect(text).toContain("(12/48)");
+    expect(text).toContain("资金动能衰减");
+    expect(text).toContain("资金反馈正反馈确认");
+    expect(text).toContain("接力失败失败确认");
+    expect(text).toContain("板块生命周期不可用");
+    expect(text).toContain("展开案例与明细 ▾");
+    // 明细块默认不渲染：案例行 / 峰值回吐 / 复制钮 / 环境判词一概不在
+    expect(text).not.toContain("同型 12 日");
+    expect(text).not.toContain("10:30 +102.1亿");
+    expect(text).not.toContain("13:40 +198.5亿");
+    expect(text).not.toContain("收起明细 ▴");
+    expect(text).not.toContain("复制案例文案");
+    expect(text).not.toContain("全线绿开=防守环境");
+    const toggle = renderer!.root.find((n) => n.type === "button" && n.props.className === "oab-details-toggle");
+    expect(toggle.props["aria-expanded"]).toBe(false);
+  });
+
+  it("严禁 %% 双百分号：开盘/现价涨跌幅只带一个 %（紧凑态与展开态都不得出现）", async () => {
+    vi.mocked(getOpeningSignals).mockResolvedValue(base);
+    for (const defaultExpanded of [false, true]) {
+      let renderer: ReturnType<typeof create> | null = null;
+      await act(async () => {
+        renderer = create(createElement(OpeningAlertBand, { date: "2026-10-17", defaultExpanded }));
+      });
+      const tree = renderer!.toJSON();
+      const text = flatText(tree);
+      expect(text).not.toContain("%%");
+      expect(JSON.stringify(tree)).not.toContain("%%");
+      // 修复后读数原样：开盘 -3.20% / 现价 -5.10% / 次席 +1.20% / +2.00%
+      expect(text).toContain("-3.20%");
+      expect(text).toContain("-5.10%");
+      expect(text).toContain("+1.20%");
+      expect(text).toContain("+2.00%");
+      await act(async () => { renderer!.unmount(); });
+    }
+    // 源头锁：signed() 自带 %，模板里不得再拼后缀
+    const comp = read("../components/intraday/OpeningAlertBand.tsx");
+    expect(comp).not.toMatch(/signed\([^)]*\)\}%/);
+  });
+
+  it("盟主芯片不折行：whitespace-nowrap + shrink-0，股票名不被挤成两行", async () => {
+    vi.mocked(getOpeningSignals).mockResolvedValue(base);
+    let renderer: ReturnType<typeof create> | null = null;
+    await act(async () => {
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-10-17" }));
+    });
+    const seats = renderer!.root.findAll((n) => typeof n.props.className === "string" && n.props.className.startsWith("oab-seat"));
+    expect(seats).toHaveLength(2);
+    for (const seat of seats) {
+      expect(seat.props.className).toContain("whitespace-nowrap");
+      expect(seat.props.className).toContain("shrink-0");
+    }
+    // 紧凑主行独占一行：展开区各块是 .opening-alert-band 的直接子项（lifecycle 独占末行样式照常生效）
+    const section = renderer!.root.findByType("section");
+    expect(section.props.className).toContain("opening-alert-band");
+    expect(section.props.className).toContain("scroll-mt-40");
+    expect(section.props.id).toBe("intraday-sec-alerts");
+    const row = section.children[0];
+    expect(typeof row === "object" && row !== null && row.props.className).toBe("oab-compact-row");
+  });
+
+  it("展开/收起：点展开钮才渲染四个明细块，再点收起即卸载；开合不重新取数、上抛次数不变", async () => {
+    vi.mocked(getOpeningSignals).mockResolvedValue(base);
+    const onSectorLifecycle = vi.fn();
+    const onData = vi.fn();
+    let renderer: ReturnType<typeof create> | null = null;
+    await act(async () => {
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", onSectorLifecycle, onData }));
+    });
+    const toggleOf = () => renderer!.root.find((n) => n.type === "button" && n.props.className === "oab-details-toggle");
+    // 收起态上抛照常：首帧 null + 数据到达一次（语音播报 / AlertRail 不因收起断流）
+    expect(onData).toHaveBeenCalledTimes(2);
+    expect(onData).toHaveBeenLastCalledWith(base);
+    expect(onSectorLifecycle).toHaveBeenCalledTimes(2);
+    expect(onSectorLifecycle).toHaveBeenLastCalledWith(null);
+    expect(getOpeningSignals).toHaveBeenCalledTimes(1);
+
+    await act(async () => { toggleOf().props.onClick(); });
+    expect(toggleOf().props["aria-expanded"]).toBe(true);
+    const open = flatText(renderer!.toJSON());
+    expect(open).toContain("收起明细 ▴");
+    expect(open).not.toContain("展开案例与明细 ▾");
+    for (const marker of [
+      "资金动能衰减",              // FundMomentumBlock
+      "10:30 +102.1亿 → 11:00 +20.6亿",
+      "资金反馈",                  // FundFeedbackBlock
+      "13:40 +198.5亿 → 14:00 +485.2亿",
+      "接力失败确认",              // ReversalWarningBlock
+      "板块生命周期",              // SectorLifecycleBlock（base 无块 → 暂未接入兜底）
+      "暂未接入",
+      "全线绿开=防守环境",         // 三信号明细
+      "10:00前首次跌停口径",
+    ]) {
+      expect(open).toContain(marker);
+    }
+    // 四块顺序：动能 → 反馈 → 生命周期 → 接力（与瘦身前一致）
+    const order = ["资金动能衰减", "正反馈确认", "板块生命周期", "接力失败确认"].map((m) => open.indexOf(m));
+    expect(order.every((at) => at > -1)).toBe(true);
+    // 开合只是视图：不重新取数、不重复上抛
+    expect(getOpeningSignals).toHaveBeenCalledTimes(1);
+    expect(onData).toHaveBeenCalledTimes(2);
+
+    await act(async () => { toggleOf().props.onClick(); });
+    expect(toggleOf().props["aria-expanded"]).toBe(false);
+    const closed = flatText(renderer!.toJSON());
+    expect(closed).toContain("展开案例与明细 ▾");
+    expect(closed).not.toContain("同型 12 日");
+    expect(closed).not.toContain("复制案例文案");
+  });
+
+  it("defaultExpanded: true 初始即展开（完整明细一次不全丢）", async () => {
+    vi.mocked(getOpeningSignals).mockResolvedValue(base);
+    let renderer: ReturnType<typeof create> | null = null;
+    await act(async () => {
+      renderer = create(createElement(OpeningAlertBand, { date: "2026-11-12", defaultExpanded: true }));
+    });
+    const toggle = renderer!.root.find((n) => n.type === "button" && n.props.className === "oab-details-toggle");
+    expect(toggle.props["aria-expanded"]).toBe(true);
+    const text = flatText(renderer!.toJSON());
+    for (const marker of [
+      "昨日 85 涨停 / 上涨 +63.50%",
+      "今日首桶 11（12.9%）",
+      "连续 3 档 · 回吐 79.8%",
+      "涨停 49 家（30分钟 +13）",
+      "炸板率 36.4%（-4.6pp）",
+      "2026-11-05",
+      "2026-11-11",
+    ]) {
+      expect(text).toContain(marker);
+    }
+    expect(text).not.toContain("%%");
+  });
+
+  it("历史日紧凑态：规则小字带「历史日仅盟主档」，状态灯 title 标注历史日不伪装实时", async () => {
+    vi.mocked(getOpeningSignals).mockResolvedValue({
+      ...base,
+      is_today_live: false,
+      fund_momentum: { ...fundMomentum, is_today_live: false },
+      reversal_warning: { ...reversal, is_today_live: false },
+      strong_trend_open: { status: "unavailable", reason: "history_day", red_ratio: null },
+    });
+    let renderer: ReturnType<typeof create> | null = null;
+    await act(async () => {
+      renderer = create(createElement(OpeningAlertBand, { date: "2020-01-02", todayIsTradingDay: false }));
+    });
+    const text = flatText(renderer!.toJSON());
+    expect(text).toContain("历史日仅盟主档");
+    expect(text).toContain("仅交易日盘中有效");
+    const lights = renderer!.root.findAll((n) => n.props["data-light"]);
+    const momentum = lights.find((n) => n.props["data-light"] === "momentum");
+    expect(String(momentum!.props.title)).toContain("（历史日）");
+    expect(String(momentum!.props.title)).toContain("仅当日盘中有分时");
   });
 
   it("挂载位：盘中页 ConsoleHeaderStrip 之后（三信号同屏常驻）", () => {

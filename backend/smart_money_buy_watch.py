@@ -132,7 +132,8 @@ def _due(now: datetime) -> bool:
     if now.weekday() >= 5:
         return False
     minute = now.hour * 60 + now.minute
-    return 10 * 60 + 20 <= minute < 14 * 60
+    # 2026-12-14 L2 审查修复：剔除午休 11:31–12:59，避免休市 90 分钟空烧指数分时上游
+    return (10 * 60 + 20 <= minute <= 11 * 60 + 30) or (13 * 60 <= minute < 14 * 60)
 
 
 async def run_smart_money_buy_watch_scheduler(stop_event: asyncio.Event) -> None:

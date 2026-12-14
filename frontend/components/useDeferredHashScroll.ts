@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export function navigateToPageAnchor(id: string) {
   if (typeof window === "undefined") return;
@@ -61,17 +61,23 @@ export function useDeferredHashScroll(ready: boolean, supportedIds: readonly str
   }, [ready, supportedKey]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-export function useNearViewport<T extends Element>(rootMargin = "900px 0px") {
-  const ref = useRef<T | null>(null);
+export function useNearViewport<T extends Element>(rootMargin = "450px 0px") {
+  // 2026-12-09 修复首屏误激活：改用 callback ref 追踪实际挂载节点；
+  // 此前首帧 data 为空导致 ref.current === null 时误走 if (!node) setIsNear(true)，
+  // 使整个 03 证据区在 0ms 即被强制提前激活（伪懒加载）。
+  const [node, setNode] = useState<T | null>(null);
   const [isNear, setIsNear] = useState(false);
+  const ref = useCallback((el: T | null) => {
+    setNode(el);
+  }, []);
   const activate = useCallback(() => setIsNear(true), []);
   useEffect(() => {
     if (isNear) return undefined;
-    const node = ref.current;
-    if (!node || typeof IntersectionObserver === "undefined") {
+    if (typeof IntersectionObserver === "undefined") {
       setIsNear(true);
       return undefined;
     }
+    if (!node) return undefined;
     const observer = new IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) {
         setIsNear(true);
@@ -80,6 +86,6 @@ export function useNearViewport<T extends Element>(rootMargin = "900px 0px") {
     }, { rootMargin });
     observer.observe(node);
     return () => observer.disconnect();
-  }, [isNear, rootMargin]);
+  }, [isNear, node, rootMargin]);
   return { ref, isNear, activate };
 }

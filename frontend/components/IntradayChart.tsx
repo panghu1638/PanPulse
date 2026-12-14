@@ -57,13 +57,19 @@ function IntradayChart({ intraday, loading }: { intraday: StockIntraday | null; 
         { left: 54, right: 16, top: "76%", height: "16%" },
       ],
       xAxis: [
-        { type: "category", data: times, boundaryGap: false, axisLabel: { interval: halfHourInterval } },
+        { type: "category", data: times, boundaryGap: false, axisLabel: { interval: halfHourInterval, hideOverlap: true } },
         { type: "category", gridIndex: 1, data: times, boundaryGap: false, axisLabel: { show: false } },
       ],
       yAxis: [
         symmetricY
-          ? { min: symmetricY.min, max: symmetricY.max, splitArea: { show: true }, splitNumber: 4 }
-          : { scale: true, splitArea: { show: true } },
+          ? {
+              min: symmetricY.min,
+              max: symmetricY.max,
+              splitArea: { show: true },
+              splitNumber: 4,
+              axisLabel: { formatter: (v: number) => v.toFixed(2) },
+            }
+          : { scale: true, splitArea: { show: true }, axisLabel: { formatter: (v: number) => v.toFixed(2) } },
         { gridIndex: 1, splitNumber: 2, axisLabel: { show: false } },
       ],
       dataZoom: [{ type: "inside", xAxisIndex: [0, 1], start: 0, end: 100 }],
@@ -86,7 +92,7 @@ function IntradayChart({ intraday, loading }: { intraday: StockIntraday | null; 
                       ? [{
                           xAxis: afternoonStart,
                           lineStyle: { color: "#b0bec5", type: "dotted", width: 1 },
-                          label: { position: "start", formatter: "午休", color: "#90a4ae", fontSize: 10 },
+                          label: { position: "insideEndTop", formatter: "午休", color: "#90a4ae", fontSize: 10 },
                         }]
                       : []),
                   ],

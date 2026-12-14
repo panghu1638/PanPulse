@@ -110,6 +110,11 @@ def test_scheduler_registration_and_health_chain():
 
 def test_scheduler_window_covers_market_confirm_window():
     assert alert._due(datetime(2026, 11, 13, 10, 20))
+    assert alert._due(datetime(2026, 11, 13, 11, 30))
+    assert not alert._due(datetime(2026, 11, 13, 11, 31))
+    assert not alert._due(datetime(2026, 11, 13, 12, 0))
+    assert not alert._due(datetime(2026, 11, 13, 12, 59))
+    assert alert._due(datetime(2026, 11, 13, 13, 0))
     assert alert._due(datetime(2026, 11, 13, 13, 59))
     assert not alert._due(datetime(2026, 11, 13, 10, 19))
     assert not alert._due(datetime(2026, 11, 13, 14, 0))

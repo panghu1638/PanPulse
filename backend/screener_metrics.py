@@ -35,13 +35,33 @@ def exclusion_reason(row) -> str | None:
     return None
 
 
-def in_scope(row, *, require_settled: bool = True) -> bool:
+def has_scan_batches_table(conn) -> bool:
+    """判断当前 SQLite 库是否包含 scan_batches 批次表（兼容极简内存单测库）。"""
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scan_batches' LIMIT 1"
+    ).fetchone()
+    return row is not None
+
+
+def is_live_sample(row) -> bool:
+    """判断样本是否来自真实前向 live 批次（2026-12-08 进化审 Wave 3 单源）：
+    仅在行携带 sample_kind 字段时过滤，'live' 放行，'rebuilt'/'none' 剔除。"""
+    keys = row.keys()
+    if "sample_kind" not in keys:
+        return True
+    return str(row["sample_kind"] or "") == "live"
+
+
+def in_scope(row, *, require_settled: bool = True, require_live: bool = False) -> bool:
     """战绩样本资格（全仓唯一实现）：
 
     settled=1（require_settled=False 时跳过该判）且非一字（unbuyable∈
-    {0,None}）且 note 不以「旧规·」「影子·」开头。
+    {0,None}）且 note 不以「旧规·」「影子·」开头；require_live=True 时
+    额外要求 scan_batches.sample_kind='live'。
     """
     if require_settled and "settled" in row.keys() and not int(row["settled"] or 0):
+        return False
+    if require_live and not is_live_sample(row):
         return False
     return exclusion_reason(row) is None
 

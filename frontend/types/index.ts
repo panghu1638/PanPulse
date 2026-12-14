@@ -55,20 +55,29 @@ export interface MoneyflowItem {
 
 export interface StockIndicatorItem {
   date: string;
-  x3: number | null;             // X3 趋势线
+  x3: number | null;             // X3 多空趋势线
+  overheat?: number | null;      // 过热防追高轨（X3 × (1 + 12%/18%/22%)）
+  dev_pct?: number | null;       // 收盘偏离多空线 %
+  is_overheat?: boolean;         // 是否处于过热禁追区
   supp: number | null;           // 支撑 = 10日最低
   pres: number | null;           // 短压 = 5日最高
   phigh: number | null;          // 前高 = 120日最高
-  buy: boolean;                  // X_44 买入信号
-  sell: boolean;                 // X_45 卖出信号
+  buy: boolean;                  // X_44 买入信号（实证无超额，主图默认隐藏）
+  sell: boolean;                 // X_45 破位警示（实证 T+5 -0.47%, t=-2.81）
   vol_ma5: number | null;        // 前5日均量（手）
   vol_multiple: number | null;   // 当日量 / 前5日均量（≥2 为倍量）
+  vol_kind?: "yang_surge" | "diverge_surge" | "normal"; // 真阳倍量 / 放量阴·长上影分歧 / 常态
 }
 
 export interface StockIndicators {
   symbol: string;
   trade_date: string;
   count: number;
+  overheat_threshold_pct?: number;
+  latest_dev_pct?: number | null;
+  latest_is_overheat?: boolean;
+  limit_up_20d?: number;
+  limit_up_60d?: number;
   items: StockIndicatorItem[];
 }
 
@@ -387,6 +396,9 @@ export interface MarketBoardStocksResponse {
   board_code: string;
   total: number;
   stocks: MarketBoardStock[];
+  source?: string;
+  degraded?: boolean;
+  detail?: string;
 }
 
 export interface MarketLimitStock {
@@ -1326,6 +1338,33 @@ export interface IntradayAuctionBoardRow {
   pct_chg: number;
 }
 
+/** 全板块窗口资金单条（2026-12-11 方案 A 配套，P0-2 同族盲区修复）：
+ *  camp_flows.members 只含 emerging 动态概念，核心行业板块无窗口差分 → 定格组头
+ *  资金窗与三源串联闸静默拦截。单源按最新留档行全板块输出，fail-closed： */
+export interface IntradayBoardWindowFlowItem {
+  sector: string;
+  /** 由后端 sector_alias.decorate_response 按列表撞名规则统一装饰；撞名时=原名 */
+  sector_display?: string;
+  /** 当日累计主力净额（亿） */
+  today_net_yi: number;
+  /** 相邻检查点差分（亿）；null=上一档缺失/开盘前无基线/盘中新入选——绝不补零 */
+  window_net_yi: number | null;
+  state_label?: string | null;
+  taxonomy_level?: "parent" | "child" | "standalone" | string | null;
+  parent_sector?: string | null;
+}
+
+export interface IntradayBoardWindowFlows {
+  /** ready=相邻检查点差分就绪；baseline_zero=开盘首档（基线为零，窗口=当日累计）；
+   *  gap=上一档留档缺失，不跨缺口差分；waiting=尚无留档行 */
+  status: "ready" | "baseline_zero" | "gap" | "waiting";
+  /** 差分起点检查点（gap/baseline_zero/waiting 为 null） */
+  from: string | null;
+  /** 最新检查点（waiting 为 null） */
+  to: string | null;
+  items: IntradayBoardWindowFlowItem[];
+}
+
 export interface DirectSectorFundItem {
   sector: string;
   sector_display?: string;
@@ -1729,6 +1768,9 @@ export interface IntradayStatePoint {
     large_net_yi: number | null;
     mid_net_yi: number | null;
     small_net_yi: number | null;
+    main_net_yi?: number | null;
+    retail_net_yi?: number | null;
+    force_gap_yi?: number | null;
   } | null;
   /** 该点四档数值来源：stock_level_union_v4=主源个股级并集；industry_partition_v1=申万二级行业分区替补（clist 断供时采集并持久化）；null=无值 */
   tier_source?: string | null;
@@ -1757,6 +1799,17 @@ export interface IntradayMarketAmount {
   previous_incomplete?: boolean;
 }
 
+export interface IntradayMarketBreadth {
+  source: "ths_full_market" | "pulse_archive" | string;
+  up_count: number;
+  down_count: number;
+  flat_count: number;
+  total_count: number;
+  up_ratio_pct: number;
+  median_pct_chg: number | null;
+  captured_at?: string | null;
+}
+
 export interface IntradayStateMonitor {
   status: "ready" | "waiting" | "historical_unavailable";
   status_label: string;
@@ -1778,17 +1831,64 @@ export interface IntradayStateMonitor {
   changes_total?: number;
   timeline: IntradayStatePoint[];
   /** 节奏带 30 分钟锯序列（2026-10-14 联审定稿）：从密网格 timeline 聚合，
-   *  camp_flows.window_flow_yi=覆盖的密窗口求和；CR3/贡献榜=锯点现值 */
+   *  camp_flows.window_flow_yi=覆盖的密窗口求和；CR3/贡献榜=锯点现值。
+   *  2026-12-11 方案 A：节奏带已从 /intraday 下线，后端默认省略本字段，
+   *  仅 include_band_timeline=true 时附带（留档回退用，页面不再消费） */
   band_timeline?: IntradayStatePoint[];
+  /** 全板块窗口资金单源（2026-12-11）：定格组头资金窗与三源串联闸共用的板块级
+   *  当日累计 + 相邻检查点差分；status=gap/waiting 时串联闸诚实归因「资金档断档」 */
+  board_window_flows?: IntradayBoardWindowFlows | null;
   timeline_mode?: "checkpoints" | "legacy_windows";
   /** 今天是否交易日（交易日历口径，后端判定）：节假日请求今天回退上一日属正常展示 */
   today_is_trading_day?: boolean;
+  /** 全市场真实涨跌家数与涨幅中位数（2026-12-08：THS 全市场实时广度优先，降级读日档归档） */
+  market_breadth?: IntradayMarketBreadth | null;
+  /** 盘中资金动向单源摘要（2026-12-10：5 阵营近 20m 搬家与主力峰后回吐，供顶部微条与语音播报） */
+  fund_shift?: IntradayFundShift | null;
   auction_snapshot?: IntradayAuctionSnapshot;
   market_amount?: IntradayMarketAmount | null;
   source_routing: MarketDataSourceRoute[];
   is_intraday_session: boolean;
   refresh_interval_minutes: number;
   capture_poll_seconds?: number;
+}
+
+export interface IntradayFundShiftSector {
+  sector: string;
+  delta_pct_chg: number | null;
+  delta_net_yi: number | null;
+  pct_chg: number | null;
+  pullback_pct: number | null;
+  camp?: string;
+}
+
+export interface IntradayFundShiftCamp {
+  camp: string;
+  label: string;
+  count: number;
+  avg_delta_pct: number | null;
+  sum_delta_net_yi: number | null;
+  avg_pct_chg: number | null;
+  max_pullback_pct: number | null;
+  top_inflow_sector: string | null;
+  top_outflow_sector: string | null;
+}
+
+export interface IntradayFundShift {
+  status: "ready" | "unavailable";
+  as_of: string | null;
+  compare_window_minutes: number;
+  regime: "shift_to_defense" | "market_giveback" | "shift_internal_split" | "shift_risk_on" | "balanced";
+  priority: "p0" | "p1" | "none";
+  headline: string;
+  speech: string;
+  outflow_top: IntradayFundShiftSector[];
+  inflow_top: IntradayFundShiftSector[];
+  market_peak_net_yi: number | null;
+  market_cur_net_yi: number | null;
+  market_giveback_yi: number | null;
+  market_giveback_pct: number | null;
+  camps: IntradayFundShiftCamp[];
 }
 
 export interface SectorLifecycleInfo {
@@ -2186,6 +2286,90 @@ export interface FundFeedbackWarning {
   cases?: FundFeedbackCase[];
 }
 
+export interface IntradayReversalGate {
+  key: "sse50_anchor" | "tier_curve" | "ecology_clean" | "sector_resonance" | "window_stable" | string;
+  label: string;
+  title: string;
+  passed: boolean;
+  missing?: boolean;
+  detail: string;
+}
+
+export interface IntradayReversalUnlock {
+  status: string;
+  rule_version: number;
+  trade_date: string;
+  is_today_live: boolean;
+  as_of?: string;
+  as_of_hhmm?: string;
+  prev_phase?: string;
+  prev_streak?: number;
+  in_retreat_context: boolean;
+  stage: "not_applicable" | "watching" | "approaching" | "unlocked" | "revoked" | "unavailable";
+  stage_label: string;
+  unlocked: boolean;
+  trial_cap_pct: number;
+  strong_fund_confirmed?: boolean;
+  passed_count: number;
+  total_gates: number;
+  headline: string;
+  first_unlock_at?: string | null;
+  revoked_at?: string | null;
+  revoke_reason?: string | null;
+  gates: IntradayReversalGate[];
+  metrics?: {
+    sse50_pct_chg?: number | null;
+    sse50_rebound_pct?: number | null;
+    sse50_above_avg?: boolean | null;
+    broad_red_count?: number;
+    broad_total_count?: number;
+    main_net_yi?: number | null;
+    super_large_net_yi?: number | null;
+    large_net_yi?: number | null;
+    retail_net_yi?: number | null;
+    force_gap_yi?: number | null;
+    peak_net_yi?: number | null;
+    peak_bucket?: string | null;
+    giveback_pct?: number | null;
+    rise_steps?: number;
+    max_rise_steps?: number;
+    broken_rate_pct?: number | null;
+    limit_up_count?: number | null;
+    limit_down_count?: number | null;
+    strong_sector_count?: number | null;
+    up_ratio_pct?: number | null;
+  };
+  curve_markers?: {
+    cross_zero_bucket?: string | null;
+    pullback_ok_bucket?: string | null;
+    unlock_bucket?: string | null;
+    revoked_bucket?: string | null;
+  };
+  empirical_note?: {
+    status: string;
+    sample_days: number;
+    strong_sample_days?: number;
+    target_days: number;
+    label: string;
+  };
+}
+
+export interface PrevLimitPremium {
+  status: string;
+  reason?: string;
+  source?: string;
+  prev_count?: number;
+  sampled?: number;
+  avg_pct?: number | null;
+  median_pct?: number | null;
+  red_ratio_pct?: number | null;
+  lianban_count?: number | null;
+  lianban_avg_pct?: number | null;
+  big_loss_count?: number | null;
+  tone?: "strong" | "warm" | "weak" | "cold";
+  label?: string;
+}
+
 export interface OpeningSignalsResponse {
   trade_date: string;
   rule_version: number;
@@ -2203,12 +2387,14 @@ export interface OpeningSignalsResponse {
     pool_size?: number; sampled?: number; red_count?: number;
     red_ratio: number | null; attack_env?: boolean; defend_env?: boolean;
   };
+  prev_limit_premium?: PrevLimitPremium;
   verdict: "defend" | "attack" | "neutral";
   verdict_label: string;
   reversal_warning?: ReversalWarning;
   fund_momentum?: FundMomentumWarning;
   fund_feedback?: FundFeedbackWarning;
   sector_fund_lifecycle?: SectorFundLifecycle;
+  intraday_reversal_unlock?: IntradayReversalUnlock;
   status?: string;
 }
 
@@ -2295,6 +2481,155 @@ export interface DecisionWorkbenchResponse {
   verdict_stats: DecisionVerdictStat[];
   verdict_audit?: DecisionVerdictAudit | null;
   stats_note: string;
+}
+
+export interface SectorBalanceTimelineItem {
+  sector: string;
+  sector_display?: string;
+  board_code: string;
+  board_kind: "industry" | "theme" | "concept" | "";
+  side: SectorCamp;
+  taxonomy_level: string;
+  parent_sector: string | null;
+  is_dynamic: boolean;
+  is_broad_concept: boolean;
+  is_overlap_clone?: boolean;
+  pct_chg: number | null;
+  today_net_yi: number | null;
+  flow_rate_pct: number | null;
+  amount_yi: number | null;
+  up_ratio: number | null;
+  peak_pct: number | null;
+  peak_time: string | null;
+  pullback_pct: number | null;
+  peak_net_yi: number | null;
+  flow_giveback_yi: number | null;
+  /** 盘中特别版边际字段（仅 mode=intraday_delta 的 latest_frame 注入；缺对比数据为 null，绝不抹零） */
+  prev_pct_chg?: number | null;
+  prev_today_net_yi?: number | null;
+  prev_flow_rate_pct?: number | null;
+  delta_pct_chg?: number | null;
+  delta_net_yi?: number | null;
+  delta_flow_rate_pct?: number | null;
+}
+
+export interface SectorBalanceFrame {
+  time: string;
+  missing: boolean;
+  future?: boolean;
+  quote_degraded?: boolean;
+  /** 帧实采时刻：payload.captured_at / generated_at 优先，其次表 created_at；缺档为 null */
+  captured_at?: string | null;
+  /** 补采标记：只做事后诚实标注，不参与任何归类/放行判断 */
+  backfilled?: boolean;
+  market_main_net_yi: number | null;
+  broken_count: number | null;
+  items: SectorBalanceTimelineItem[];
+}
+
+export interface SectorBalanceInflection {
+  time: string;
+  kind: "main_cross_zero" | "tech_peak" | "broken_surge" | string;
+  label: string;
+  detail: string;
+  /** 盘中暂定峰（未收盘，可能被后续帧重绘）；仅 tech_peak 携带 */
+  provisional?: boolean;
+  /** 来源帧是否补采 */
+  backfilled?: boolean;
+}
+
+export interface SectorBalanceSummaryItem {
+  sector: string;
+  sector_display?: string;
+  board_code: string;
+  board_kind: "industry" | "theme" | "concept" | "";
+  side: SectorCamp;
+  is_dynamic: boolean;
+  is_broad_concept: boolean;
+  is_overlap_clone?: boolean;
+  peak_pct: number | null;
+  peak_time: string | null;
+  pullback_pct: number | null;
+  peak_net_yi: number | null;
+  flow_giveback_yi: number | null;
+  close_pct_chg: number | null;
+  close_net_yi: number | null;
+  close_amount_yi: number | null;
+}
+
+export interface SectorBalanceTimelineResponse {
+  trade_date: string;
+  as_of: string | null;
+  status: "ready" | "partial" | "unavailable";
+  degraded: boolean;
+  available_frames: number;
+  elapsed_frames?: number;
+  quote_degraded_frames?: number;
+  total_frames: number;
+  missing_times: string[];
+  broad_concept_count: number;
+  inflections: SectorBalanceInflection[];
+  frames: SectorBalanceFrame[];
+  summary: Record<string, SectorBalanceSummaryItem>;
+}
+
+/** 20m 全市场同步普吐（实证法庭预注册 H-2026-12-10-a，只读 Shadow 观测，不入任何闸链） */
+export interface IntradayBalanceSyncFadeMetric {
+  triggered: boolean;
+  /** 纯行业公共板块均涨跌边际（%）；未达计算条件诚实 null */
+  avg_delta_pct: number | null;
+  /** 全市场主力净额边际（亿） */
+  delta_market_net_yi: number | null;
+  /** 参与均值的公共纯行业板块数（样本数，按交易日聚类计样本时不以此充数） */
+  sample_sectors: number | null;
+}
+
+/** 权重-成长撕裂度（实证法庭预注册 H-2026-12-10-b，只读 Shadow 观测） */
+export interface IntradayBalanceWeightTearMetric {
+  weight_avg_pct: number | null;
+  weight_net_yi: number | null;
+  growth_avg_pct: number | null;
+  /** tear = 权重均涨 − 成长均涨（正=权重压盘/成长活跃） */
+  tear_pct: number | null;
+}
+
+export interface IntradayBalanceShadowMetrics {
+  market_sync_fade_20m: IntradayBalanceSyncFadeMetric;
+  weight_growth_tear: IntradayBalanceWeightTearMetric;
+}
+
+/** 盘中特别版因果事件（只保留主力穿零 / 炸板飙升；tech_peak 盘中重绘率 58.3% 已彻底剔除） */
+export interface IntradayBalanceEvent {
+  time: string;
+  kind: "main_cross_zero" | "broken_surge" | string;
+  label: string;
+  detail: string;
+  backfilled: boolean;
+}
+
+/** 盘中特别版轻量载荷（mode=intraday_delta）：最新有效帧 + 近 10/20/30 分钟边际增量，单次 JSON < 60KB */
+export interface IntradayBalanceDeltaResponse {
+  mode: "intraday_delta";
+  trade_date: string;
+  as_of: string | null;
+  /** 最新帧实采时刻 */
+  captured_at: string | null;
+  backfilled: boolean;
+  status: "ready" | "partial" | "unavailable";
+  degraded: boolean;
+  available_frames: number;
+  elapsed_frames: number;
+  quote_degraded_frames: number;
+  total_frames: number;
+  missing_times: string[];
+  broad_concept_count: number;
+  /** 对比帧时点；无可对比的有效帧时为 null */
+  compare_time: string | null;
+  /** 对比窗（按交易槽位精确计 10/20/30 分钟，跨午休不放大） */
+  compare_window_minutes: number;
+  latest_frame: SectorBalanceFrame | null;
+  events: IntradayBalanceEvent[];
+  shadow_metrics: IntradayBalanceShadowMetrics;
 }
 
 export interface MarketDataSourceRoute {
@@ -2672,6 +3007,8 @@ export interface IndexTrendPoint {
   /** 分钟戳 "HH:MM" */
   t: string;
   price: number;
+  /** 分时均线（2026-12-08 新增） */
+  avg?: number | null;
 }
 
 export interface IndexTrend {
@@ -2679,10 +3016,21 @@ export interface IndexTrend {
   name: string;
   points: IndexTrendPoint[];
   last: number;
+  avg?: number | null;
   prev_close: number;
   /** (last/prev_close-1)*100：红涨绿跌着色锚点 */
   pct_chg: number;
   session: IndexTrendSession;
+}
+
+export interface IndexStyleSpread {
+  small_code: string;
+  large_code: string;
+  small_pct: number;
+  large_pct: number;
+  spread_pct: number;
+  regime: "small_lead" | "large_lead" | "balanced";
+  label: string;
 }
 
 export interface IndexTrendsResponse {
@@ -2692,8 +3040,10 @@ export interface IndexTrendsResponse {
   session: IndexTrendSession;
   trade_date: string;
   indexes: IndexTrend[];
+  /** 大小盘风格剪刀差：中证1000 − 上证50（2026-12-08） */
+  style_spread?: IndexStyleSpread | null;
   /** 源失败/跨日失配时非空（degraded parity：与完整负载同构，indexes 空、不补零） */
-  degraded: { reason: string; reasons: string[]; note: string } | null;
+  degraded: { reason: string; reasons: string[]; note: string; detail?: string } | null;
   generated_at: string;
 }
 
@@ -3060,8 +3410,12 @@ export interface NewsItem {
   pub_date: string;
   timestamp: number;
   matched_entities: string[];
+  /** 2026-12-09 P1-5：同义词归一后的主实体名（后端出口派生，供线索分章合并） */
+  canonical_entities?: string[];
   matched_signals: string[];
   category: string;
+  /** 2026-12-09 P1-7：跨源事件聚簇后的全部印证来源（≥2 源时展示多源印证徽章） */
+  corroborating_sources?: string[];
   stock_hits?: NewsStockHit[];
   board_hits?: NewsBoardHit[];
 }
@@ -3070,6 +3424,8 @@ export interface NewsResponse {
   items: NewsItem[];
   sources: string[];
   total: number;
+  pool_total?: number;
+  range_total?: number;
   filter_version: string;
   errors: string[];
   updated_at: string;
@@ -3905,16 +4261,23 @@ export interface DxcRow {
   industry: string;
   tier: "core" | "broad";
   market: "sh" | "sz";
-  pe: number;
-  pb: number;
-  dv: number;        // 股息率 TTM %
-  mv_yi: number;     // 总市值（亿）
+  // P1-6（2026-12-09）：后端 _row_out 对非有限数一律吐 None，契约同步为可空，
+  // 前端渲染 null 必须显示「—」而不是 0。
+  pe: number | null;
+  pb: number | null;
+  dv: number | null;        // 股息率 TTM %
+  mv_yi: number | null;     // 总市值（亿）
   pe_pct: number | null;
   pb_pct: number | null;
   dv_pct: number | null;
   spread: number | null;
   cheap_zone: "buy" | "hold" | "rich" | "insufficient" | null;
   cyclical: boolean;
+  // 分红持续性三态（后端 dividend_persistence）：优先级 shrinking > special > growing；
+  // 缺档（完整年 < 2）时三者为 null/缺席，角标一律不展示（空白优于误导）。
+  div_warning?: string | null;   // "shrinking" | "special"
+  div_note?: string | null;      // "growing"
+  div_streak_5y?: number | null;
 }
 
 export interface DxcChangeItem {
@@ -3955,6 +4318,63 @@ export interface WatchSignal {
   source?: "builtin" | "rule";
   severity?: WatchRuleSeverity;
   firedKind?: WatchRuleFiredKind;
+}
+
+/** 分时T0信号点（v3.1 实验，2026-12-09）：高抛（sell）/ 回补（cover, kind=cover|deep_cover）
+ *  的时间与成交价；profit_pct 仅回补点有（高抛价→回补价的价差%）。 */
+export interface WatchT0SignalPoint {
+  time: string;
+  price: number;
+  weak?: boolean;
+  kind?: "cover" | "deep_cover";
+  profit_pct?: number;
+}
+
+/** 分时T0状态（v3.1 实验）：早盘三格局（强/震/弱）+ 高抛轨（rail_pct 相对 VWAP
+ *  的轨位%）+ 逼空护筹闸（红盘占比 >62% 时免早卖，squeeze_blocked 期间不出高抛）。 */
+export interface WatchT0State {
+  version: string;
+  /** 后端 t0_v31_engine 实际取值 strong/range/weak（"neutral" 为规格命名，两者都收） */
+  regime: "strong" | "neutral" | "range" | "weak";
+  regime_label: string;
+  rail_pct: number;
+  rail_price: number;
+  dev_pct: number;
+  vwap: number;
+  on_rail: boolean;
+  squeeze_blocked: boolean;
+  /** 2026-12-10 条件破盾：大盘转折/炸板/破均/板块回撤时解除逼空免卖 */
+  squeeze_broken?: boolean;
+  squeeze_broken_reason?: string | null;
+  market_up_ratio_pct?: number | null;
+  state: "idle" | "blocked_squeeze" | "sold_wait_cover" | "closed";
+  sell?: WatchT0SignalPoint | null;
+  cover?: WatchT0SignalPoint | null;
+}
+
+export interface WatchTakeProfitState {
+  category: "offense" | "consumer" | "cyclical" | "defense";
+  category_label: string;
+  shield_broken: boolean;
+  broken_reason?: string | null;
+  market_broken: boolean;
+  market_broken_reason?: string | null;
+  primary_signal?: string | null;
+  signals: WatchSignal[];
+  hhmm?: string;
+  price?: number | null;
+}
+
+/** 全市场广度（随自选快照下发，逼空护筹闸数据源）：旧后端/降级载荷全部可缺省。 */
+export interface WatchMarketBreadth {
+  source?: string;
+  up_count?: number;
+  down_count?: number;
+  flat_count?: number;
+  total_count?: number;
+  up_ratio_pct?: number | null;
+  median_pct_chg?: number | null;
+  captured_at?: string | null;
 }
 
 export type WatchRuleSeverity = "info" | "important" | "urgent";
@@ -4060,6 +4480,18 @@ export interface WatchRow extends Partial<WatchlistStockMeta> {
   mainline?: { name: string; limit_count: number | null; resonance: boolean } | null;
   /** 盘中判词（2026-11-03）：交易时段才有；chip 已在 signals[0]。 */
   verdict?: WatchVerdict | null;
+  /** 分时T0状态（v3.1 实验，2026-12-09）：旧后端/非交易时段缺省；t0_sell/t0_cover/
+   *  t0_deep_cover 三 chip 同时进 signals，声音与播报走既有信号键通道。 */
+  t0?: WatchT0State | null;
+  /** 全天按分类止盈与破盾状态（2026-12-10，纯观察提醒与播报层） */
+  trade_category?: "offense" | "consumer" | "cyclical" | "defense" | null;
+  trade_category_label?: string | null;
+  take_profit?: WatchTakeProfitState | null;
+  board_pullback_pct?: number | null;
+  board_delta_pct?: number | null;
+  /** 分钟级主力增量基线采集中：新加自选需攒 5/10 分钟样本才出「5分」增量，
+   *  是预热常态而非源故障（2026-12-09），行内显示灰字「采集中」。 */
+  flow_warming_up?: boolean;
   /** 板块龙头区行专属元信息（自选行缺省）。 */
   leader?: WatchLeaderMeta | null;
   /** 板块资金窗（2026-09-17 第二批）：盘中节奏最新检查点的相邻窗净额差分（亿，
@@ -4083,6 +4515,10 @@ export interface WatchlistSnapshot {
   /** 今日 fired 规则事件（suppressed 只落账不进 feed），旧后端缺省。 */
   rule_events?: WatchRuleFiredEvent[];
   rules_status?: WatchRulesStatus;
+  /** 全市场广度（逼空护筹闸：up_ratio_pct>62 或 median_pct_chg>0.5），旧后端缺省。 */
+  market_breadth?: WatchMarketBreadth | null;
+  /** 2026-12-10 条件破盾：大盘反转证伪或炸板率≥30% 时解除全局逼空免卖 */
+  squeeze_broken_reason?: string | null;
   stocks: WatchRow[];
 }
 
@@ -4457,7 +4893,8 @@ export interface EtfShareReviewResponse {
   huijin?: { as_of: string; note: string; members: EtfShareHuijinMember[]; series: EtfShareHuijinPoint[] };
   themes?: { "1d": EtfShareThemeBoard | null; "5d": EtfShareThemeBoard | null };
   divergence?: { status: "ready" | "unavailable"; threshold_yi: number; items: EtfShareDivergence[] };
-  excluded?: { count: number; items: Array<{ ts_code: string; trade_date: string; rule: "listing" | "split" }> };
+  /** count/today_count 与 items 同为当日口径；total_count 为回填区间累计（2026-12-10 进化审 P1） */
+  excluded?: { count: number; today_count?: number; total_count?: number; items: Array<{ ts_code: string; trade_date: string; rule: "listing" | "split" }> };
   source?: string;
 }
 
@@ -4497,4 +4934,121 @@ export interface MainFundFlowResponse {
   pctile_samples?: number;
   source?: string;
   unit?: string;
+}
+
+/** 跨日作战计划唯一真源实时对照 + Plan A/B1/B2/C 应对路由（2026-12-14 Shape B） */
+export interface DailyPlanRoute {
+  code: "plan_a" | "plan_b1" | "plan_b2" | "plan_c" | "pre_open" | "no_plan" | "quote_degraded" | string;
+  label: string;
+  summary: string;
+  reasons: string[];
+  next_actions: string[];
+  plan_c_triggered: boolean;
+  empirical_note?: string;
+}
+
+export interface DailyPlanStock {
+  priority: number;
+  code: string;
+  name: string;
+  theme?: string;
+  prev_streak?: string;
+  reason?: string;
+  is_core?: boolean;
+  price: number | null;
+  open_pct: number | null;
+  now_pct: number | null;
+  amount_yi: number | null;
+  state: "one_word_blocked" | "triggered" | "invalidated" | "watching" | "quote_missing" | "pre_open" | string;
+  state_label: string;
+  state_note?: string;
+}
+
+export interface DailyPlanMa5Pick {
+  code: string;
+  name: string;
+  sector?: string;
+  entry_close?: number | null;
+  ma5_defense?: number | null;
+  price: number | null;
+  open_pct: number | null;
+  now_pct: number | null;
+  ma5_broken: boolean;
+  defense_label: string;
+}
+
+export interface DailyPlanAvoidItem {
+  code: string;
+  name: string;
+  reason: string;
+  source?: string;
+  open_pct: number | null;
+  now_pct: number | null;
+}
+
+export interface DailyPlanSyncView {
+  status: "ok" | "no_plan" | "awaiting_next_day" | "degraded" | string;
+  trade_date: string;
+  plan_date: string;
+  target_trade_date: string;
+  source_label: string;
+  updated_at?: string;
+  as_of_hhmm?: string;
+  quote_error?: string | null;
+  route: DailyPlanRoute;
+  plan_a: {
+    directions: string[];
+    core_names?: string[];
+    stocks: DailyPlanStock[];
+    counts: {
+      total?: number;
+      one_word_blocked?: number;
+      triggered?: number;
+      invalidated?: number;
+      watching?: number;
+      quote_missing?: number;
+    };
+    risk_signals?: string[];
+  };
+  plan_b: {
+    b1_plan_candidates: DailyPlanStock[];
+    gpgzt_battle_targets: Array<{
+      sector: string;
+      board_code?: string;
+      exec_tier_label?: string;
+      decision_label?: string;
+      direct_score?: number | null;
+    }>;
+    linkage_fulfilled: Array<{
+      sector: string;
+      plan_state?: string;
+      live_pct?: number | null;
+      verdict?: string;
+    }>;
+    screener_ma5_picks: DailyPlanMa5Pick[];
+    screener_relay_picks: Array<{
+      code: string;
+      name: string;
+      sector?: string;
+      open_pct?: number | null;
+      now_pct?: number | null;
+    }>;
+  };
+  plan_c: {
+    triggered: boolean;
+    triggers: string[];
+    action: string;
+  };
+  avoid_list: DailyPlanAvoidItem[];
+  avoid_codes: string[];
+  watch_sync_codes: string[];
+  render?: {
+    header_line?: string;
+    route_line?: string;
+    plan_a_lines?: string[];
+    plan_b_lines?: string[];
+    ma5_alert_lines?: string[];
+    avoid_line?: string;
+    verdict_addon_lines?: string[];
+  };
 }

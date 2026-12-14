@@ -173,25 +173,39 @@ def test_dump_when_main_force_exits_on_the_way_down():
     assert v["verdict"] == "dump"
 
 
-def _quiet_dip_bars():
+def _quiet_dip_bars(*, dipped_below_vwap=True):
     closes, vols, p = [], [], 10.0
     for i in range(30):                                                # 跌 2 涨 1：跌时缩量、涨时放量
         p = round(p + (0.01 if i % 3 == 2 else -0.03), 3)
         closes.append(p)
         vols.append(300.0 if i % 3 == 2 else 100.0)
-    return closes, _bars(closes, avgs=[c - 0.1 for c in closes], vols=vols)   # 均价在下方托着
+    # dipped_below_vwap=True：前段曾跌破均价、后 10 根收回均价；False：全程悬在均价上方的高位回落
+    if dipped_below_vwap:
+        avgs = [c + 0.05 if i < 5 else c - 0.1 for i, c in enumerate(closes)]
+    else:
+        avgs = [c - 0.1 for c in closes]
+    return closes, _bars(closes, avgs=avgs, vols=vols)
 
 
-def test_washout_when_dip_is_quiet_and_reclaims_vwap():
-    closes, bars = _quiet_dip_bars()
-    flow = _flow(bars, [0.0] * 30)                                     # 主力基本没走
+def test_washout_downgraded_to_pullback_doubt_even_when_all_votes_positive():
+    """2026-12-14 L2 审计：回落分支实盘证伪 washout，即使四票全 +1 也统一归回落存疑，不再贴看多洗盘。"""
+    closes, bars = _quiet_dip_bars(dipped_below_vwap=True)
+    flow = _flow(bars, [0.0] * 30)                                     # 主力零流出 → +1
     v = pv.compute_verdict(bars, flow, _dip_row(price=closes[-1]))
     assert v["votes"] == {"flow": 1, "vwap": 1, "volume": 1, "sector": 1}
-    assert v["verdict"] == "washout"
+    assert v["verdict"] == "pullback_doubt"
+
+
+def test_pullback_vwap_requires_actual_break_before_reclaim():
+    """高位急跌但全程未跌破均价不是「收回均价」，vwap 应为中性 0 而非 +1。"""
+    closes, bars = _quiet_dip_bars(dipped_below_vwap=False)
+    v = pv.compute_verdict(bars, _flow(bars, [0.0] * 30), _dip_row(price=closes[-1]))
+    assert v["votes"]["vwap"] == 0
+    assert v["verdict"] == "pullback_doubt"
 
 
 def test_pullback_doubt_on_mixed_votes():
-    closes, bars = _quiet_dip_bars()                                   # 量价 + 均价 + 板块 +
+    closes, bars = _quiet_dip_bars(dipped_below_vwap=True)             # 量价 + 均价 + 板块 +
     flow = _flow(bars, [0.0 - i * (0.5e8 / 29) for i in range(30)])    # 资金 −
     v = pv.compute_verdict(bars, flow, _dip_row(price=closes[-1]))
     assert v["votes"] == {"flow": -1, "vwap": 1, "volume": 1, "sector": 1}
@@ -207,7 +221,8 @@ def test_pullback_unknown_without_minute_flow():
 
 def test_pullback_flow_mild_outflow_is_neutral():
     bars = _bars(_falling())
-    flow = _flow(bars, [0.0 - i * (0.1e8 / 29) for i in range(30)])    # −0.1亿 / 2.9亿 = −3.4%
+    # −1.4% 轻微流出亦应为中性 0，不再投 +1
+    flow = _flow(bars, [0.0 - i * (0.04e8 / 29) for i in range(30)])   # −0.04亿 / 2.9亿 = −1.4%
     v = pv.compute_verdict(bars, flow, _dip_row(price=bars[-1]["close"]))
     assert v["votes"]["flow"] == 0
 
@@ -268,10 +283,12 @@ def test_sealed_branch_broken_for_ten_minutes_votes_negative():
     assert "flow" not in v["votes"] and "volume" not in v["votes"]
 
 
-def test_sealed_branch_quick_reseal_votes_positive():
+def test_sealed_branch_quick_reseal_is_neutral_after_downgrade():
+    """2026-12-14 L2 审计：取消 seal=+1 看多加分，快速回封与早盘稳封均归中性 0，不误发真拉。"""
     bars = _sealed_series("U" * 10 + "S" * 5 + "B" * 4 + "S" * 11)
     v = pv.compute_verdict(bars, None, _row(price=11.0, high=11.0, seal_amount=2e8))
-    assert v["votes"]["seal"] == 1
+    assert v["votes"]["seal"] == 0
+    assert v["verdict"] == "doubt"
 
 
 def test_sealed_branch_shrinking_seal_votes_negative():
@@ -287,11 +304,12 @@ def test_sealed_branch_late_small_seal_votes_negative():
     assert v["votes"]["seal"] == -1
 
 
-def test_sealed_branch_early_stable_seal_votes_positive():
+def test_sealed_branch_early_stable_seal_is_neutral_not_real():
     bars = _sealed_series("U" * 5 + "S" * 25, start=(9, 40))
     v = pv.compute_verdict(bars, None, _row(price=11.0, high=11.0, seal_amount=3e8,
                                             seal_shrink_pct=5.0))
-    assert v["votes"]["seal"] == 1
+    assert v["votes"]["seal"] == 0
+    assert v["verdict"] == "doubt"
 
 
 def test_sealed_trap_needs_second_negative():
@@ -307,7 +325,7 @@ def test_sealed_trap_needs_second_negative():
 @pytest.mark.parametrize("verdict,label,level", [
     ("real", "真拉", "up"), ("doubt", "存疑", "warn"),
     ("trap", "疑似诱多", "down"), ("unknown", "判不了", "warn"), ("flat", "未拉升", "flat"),
-    ("dump", "疑似出货", "down"), ("washout", "疑似洗盘", "up"), ("pullback_doubt", "回落存疑", "warn"),
+    ("dump", "疑似出货", "down"), ("washout", "疑似洗盘(已降级)", "warn"), ("pullback_doubt", "回落存疑", "warn"),
 ])
 def test_signal_mapping(verdict, label, level):
     sig = pv.verdict_signal({"verdict": verdict, "votes": {"flow": -1, "vwap": None},
@@ -553,9 +571,32 @@ def test_attach_verdicts_dump_lights_up_washout_stays_off(monkeypatch, conn_fact
     assert stocks[1]["signals"] == []
 
 
+def test_attach_verdicts_emit_signal_false_keeps_row_and_ledger_only(monkeypatch, conn_factory):
+    """2026-12-09 自选页 emit_signal=False：可执行判词也不插 chip，row.verdict 与台账照旧
+    （自选页 signals 行位让给做T v3.1 引擎）；龙头页默认 True 不变。"""
+    closes = _rising()
+    bars = _bars(closes, avgs=[c + 0.05 for c in closes])
+    flow = _flow(bars, [0.0 - i * (0.5e8 / 29) for i in range(30)])
+    _enable(monkeypatch, {"600001": bars}, {"600001": flow})
+    base = {"price": closes[-1], "suspended": False, "pct_chg": 2.0, "board_pct": 1.0,
+            "excess": 1.0, "limit_up": 11.0, "signals": [{"key": "t0_sell"}]}
+    quiet = [{"code": "600001", "name": "甲", **base}]
+    pv.attach_verdicts(quiet, {"today": "2026-12-09", "in_session": True, "source_gaps": []},
+                       "watch", conn_factory, emit_signal=False)
+    assert quiet[0]["verdict"]["verdict"] == "trap"
+    assert quiet[0]["signals"] == [{"key": "t0_sell"}]
+
+    loud = [{"code": "600001", "name": "甲", **base}]
+    pv.reset_ledger_memory()
+    pv.attach_verdicts(loud, {"today": "2026-12-09", "in_session": True, "source_gaps": []},
+                       "leader", conn_factory)
+    assert [s["key"] for s in loud[0]["signals"]] == ["verdict", "t0_sell"]
+    assert {r["verdict"] for r in _rows(conn_factory)} == {"trap"}
+
+
 def test_stats_have_pullback_buckets(conn_factory):
     by = pv.verdict_stats(conn_factory)["by_verdict"]
-    assert {by[k]["label"] for k in ("dump", "washout", "pullback_doubt")} == {"疑似出货", "疑似洗盘", "回落存疑"}
+    assert {by[k]["label"] for k in ("dump", "washout", "pullback_doubt")} == {"疑似出货", "疑似洗盘(已降级)", "回落存疑"}
 
 
 def test_attach_verdicts_skips_outside_session(monkeypatch, conn_factory):
@@ -595,7 +636,10 @@ def test_build_snapshot_carries_verdict(monkeypatch, tmp_path):
         "f2": 10.29, "f3": 2.0, "f12": "600519", "f14": "贵州茅台", "f100": "白酒Ⅱ"}})
     monkeypatch.setattr(wm, "board_index", lambda: {"白酒": {"code": "", "pct": 1.0, "fund_yi": None}})
     monkeypatch.setattr(wm, "_fill_board_codes", lambda watch: watch)
-    monkeypatch.setattr(wm, "fetch_order_book", lambda code, timeout=8.0: None)
+    monkeypatch.setattr(wm, "fetch_order_book", lambda code, timeout=8.0: {
+        "limit_up": 11.0, "limit_down": 9.0, "avg_price": 10.2,
+    })
+    monkeypatch.setattr(wm, "minute_flow_for", lambda code, today: {})
     monkeypatch.setattr(wm, "flow_history", lambda code: [])
     monkeypatch.setattr(wm, "board_fund_window_map", lambda: {})
     monkeypatch.setattr(wm, "_line_sector_for", lambda industry, today: None)
@@ -607,15 +651,17 @@ def test_build_snapshot_carries_verdict(monkeypatch, tmp_path):
     payload = wm._build_snapshot()
     row = payload["stocks"][0]
     assert row["verdict"]["verdict"] in {"real", "doubt", "trap", "unknown", "flat"}
-    has_chip = bool(row["signals"]) and row["signals"][0]["key"] == "verdict"
-    assert has_chip == (row["verdict"]["verdict"] in pv.ACTIONABLE_VERDICTS)
+    # 2026-12-09：自选页 emit_signal=False，判词只落 row.verdict 与台账，不再插 chip
+    assert "verdict" not in {s["key"] for s in row["signals"]}
+    assert {r["verdict"] for r in _rows(fake_conn)} == {row["verdict"]["verdict"]}
 
 
 def test_minute_fetch_walks_numbered_push2_domains(monkeypatch):
     """判词分时/分钟资金流域链（2026-11-11 盘中实测：push2/push2delay 双主域
     逐请求被掐、判词当日 163 次 verdict_trends_failed，而 1/12/15.push2 编号域
-    活）——与盯单 ulist 同款五域链，任一域通即出判词。"""
+    活）——与盯单 ulist 同款五域链，任一域通即出判词；腾讯兜底也挂才抛。"""
     import emhttp
+    import minute_archive
 
     seen: list[list[str]] = []
 
@@ -624,6 +670,7 @@ def test_minute_fetch_walks_numbered_push2_domains(monkeypatch):
         raise RuntimeError("全挂")
 
     monkeypatch.setattr(emhttp, "get_json_first_ok", fake_first_ok)
+    monkeypatch.setattr(minute_archive, "fetch_tx", lambda code: (_ for _ in ()).throw(RuntimeError("tx 挂")))
     monkeypatch.setattr(pv, "_minute_cache", {})
     for fetch in (pv.fetch_trends, pv.fetch_minute_flow):
         with pytest.raises(RuntimeError):
@@ -635,3 +682,98 @@ def test_minute_fetch_walks_numbered_push2_domains(monkeypatch):
             "https://1.push2.eastmoney.com", "https://12.push2.eastmoney.com",
             "https://15.push2.eastmoney.com",
         } <= hosts
+
+
+# ---------------------------------------------------------------- 腾讯 minute 兜底（2026-12-09）
+
+def _tx_bars():
+    # [HH:MM, 收, 高|None, 低|None, 量(手), 额(元)]；09:30 竞价已并入 09:31
+    return [
+        ["09:31", 10.0, None, None, 100.0, 100_000.0],
+        ["09:32", 10.2, 10.3, 10.1, 200.0, 204_000.0],
+    ]
+
+
+def test_trends_from_tx_shapes_like_parse_trends(monkeypatch):
+    import minute_archive
+
+    monkeypatch.setattr(minute_archive, "fetch_tx", lambda code: ("2026-12-09", _tx_bars()))
+    bars = pv._trends_from_tx("600001")
+    assert bars == [
+        # 累计额÷累计量(手)÷100：100000÷100÷100 = 10.0；高/低缺用收兜底，open=close
+        {"t": "09:31", "open": 10.0, "close": 10.0, "high": 10.0, "low": 10.0,
+         "vol": 100.0, "amount": 100_000.0, "avg": 10.0},
+        # (100000+204000)÷300÷100 = 10.1333…；有高低价照用
+        {"t": "09:32", "open": 10.2, "close": 10.2, "high": 10.3, "low": 10.1,
+         "vol": 200.0, "amount": 204_000.0, "avg": pytest.approx(10.1333, abs=1e-4)},
+    ]
+    # 判词纯函数可直接消费兜底形态
+    v = pv.compute_verdict(bars, None, _row(price=10.2))
+    assert v["verdict"] == "unknown" and v["hhmm"] == "09:32"   # 不足 15 根 fail-closed
+
+
+def test_trends_from_tx_avg_fallbacks_without_amount(monkeypatch):
+    import minute_archive
+
+    no_amount = [["09:31", 10.0, None, None, 100.0, 0.0], ["09:32", 10.2, None, None, 200.0, 0.0]]
+    monkeypatch.setattr(minute_archive, "fetch_tx", lambda code: ("2026-12-09", no_amount))
+    bars = pv._trends_from_tx("600001")
+    assert bars[0]["avg"] == 10.0
+    assert bars[1]["avg"] == pytest.approx((10.0 * 100 + 10.2 * 200) / 300)
+
+    dead = [["09:31", 10.0, None, None, 0.0, 0.0], ["09:32", 10.2, None, None, 0.0, 0.0]]
+    monkeypatch.setattr(minute_archive, "fetch_tx", lambda code: ("2026-12-09", dead))
+    assert [b["avg"] for b in pv._trends_from_tx("600001")] == [10.0, 10.2]
+
+
+@pytest.mark.parametrize("tx_value, message", [
+    (("2026-12-09", []), "empty tx trends"),
+    (ValueError("empty tx minute"), "empty tx minute"),
+])
+def test_trends_from_tx_empty_raises(monkeypatch, tx_value, message):
+    import minute_archive
+
+    def fake_fetch(code):
+        if isinstance(tx_value, Exception):
+            raise tx_value
+        return tx_value
+    monkeypatch.setattr(minute_archive, "fetch_tx", fake_fetch)
+    with pytest.raises(ValueError, match=message):
+        pv._trends_from_tx("600001")
+
+
+def test_fetch_trends_falls_back_to_tx_when_eastmoney_down(monkeypatch):
+    import emhttp
+    import minute_archive
+
+    calls = {"em": 0, "tx": 0}
+
+    def fake_first_ok(urls, **kwargs):
+        calls["em"] += 1
+        raise OSError("push2 全族被掐")
+
+    def fake_fetch_tx(code):
+        calls["tx"] += 1
+        return ("2026-12-09", _tx_bars())
+
+    monkeypatch.setattr(emhttp, "get_json_first_ok", fake_first_ok)
+    monkeypatch.setattr(minute_archive, "fetch_tx", fake_fetch_tx)
+    monkeypatch.setattr(pv, "_minute_cache", {})
+    bars = pv.fetch_trends("600001")
+    assert [b["t"] for b in bars] == ["09:31", "09:32"]
+    assert calls == {"em": 1, "tx": 1}
+    assert pv.fetch_trends("600001") is bars          # 兜底结果同样走 60s 缓存
+    assert calls == {"em": 1, "tx": 1}
+
+
+def test_fetch_trends_both_families_down_raises_eastmoney_error(monkeypatch):
+    import emhttp
+    import minute_archive
+
+    monkeypatch.setattr(emhttp, "get_json_first_ok", lambda urls, **kw: (_ for _ in ()).throw(OSError("em")))
+    monkeypatch.setattr(minute_archive, "fetch_tx", lambda code: (_ for _ in ()).throw(ValueError("tx")))
+    monkeypatch.setattr(pv, "_minute_cache", {})
+    with pytest.raises(OSError, match="em"):
+        pv.fetch_trends("600001")
+    verdict, gap = pv.verdict_for_row({"code": "600001", "price": 10.0})
+    assert verdict["verdict"] == "unknown" and gap is True   # fail-closed 不默认真拉

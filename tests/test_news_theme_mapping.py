@@ -225,6 +225,20 @@ class CandidateSafetyTests(unittest.TestCase):
         self.assertEqual(len(candidates), 2)
         self.assertEqual(len({candidate["name"] for candidate in candidates}), 2)
 
+    def test_corroborating_sources_preserved_in_source_count(self):
+        """P1-7：快讯跨源聚簇后，corroborating_sources 回喂 build_theme_events 保持多源分。"""
+        import theme_mapping
+
+        clustered = _item(
+            "HBM4量产扩产",
+            timestamp=_ts("2026-10-08 10:00:00"),
+            source="财联社电报",
+        )
+        clustered["corroborating_sources"] = ["财联社电报", "金十数据", "东方财富"]
+        events = theme_mapping.build_theme_events([clustered])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["source_count"], 3)
+
 
 class NewsHistorySnapshotTests(unittest.TestCase):
     def test_history_snapshot_filters_unknown_news_and_returns_copies(self):

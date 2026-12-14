@@ -4,6 +4,7 @@ import type {
   HotMoneyOverview, LowPositionEtfOverview, MarketBoardListResponse, MarketBoardStocksResponse, MarketLimitPoolResponse, MarketLimitPoolsBundleResponse, MarketLimitSnapshotsResponse, SealDecayResponse,
   TechnologyFlowOverview, IntradayStateMonitor, StyleRotationAudit,
   DirectSectorFundSnapshot, MarketPulseResponse, DecisionHistoryResponse, DecisionWorkbenchResponse,
+  SectorBalanceTimelineResponse, IntradayBalanceDeltaResponse,
   MarketVerdictResponse, BattlePlanResponse, OpeningDashboard, MarketGpsResponse,
   VerificationMatrixResponse,
   TurningPointPoolResponse, OpeningSignalsResponse, RegimeRouteResponse, EtfShareReviewResponse, MainFundFlowResponse,
@@ -12,6 +13,7 @@ import type {
   LinkageFundRadarResponse,
   LinkageSectorStocksResponse,
   LinkagePlanCheckView,
+  DailyPlanSyncView,
   NewsResponse,
   StockNewsResponse,
   StockDragonTiger,
@@ -54,6 +56,7 @@ async function jget<T>(url: string, timeoutMs = GET_TIMEOUT_MS): Promise<T> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    let nonRetryable = false;
     try {
       const r = await fetch(url, { signal: controller.signal });
       if (!r.ok) {
@@ -77,17 +80,23 @@ async function jget<T>(url: string, timeoutMs = GET_TIMEOUT_MS): Promise<T> {
           (errorCode === "tushare_token_required" ||
             errorCode === "not_configured" ||
             detail.includes("TUSHARE_TOKEN"));
-        if (r.status < 500 || nonRetryable503 || attempt === 1) throw error;
+        // 2026-12-08 进化审 Wave 1：4xx 业务/权限错与缺 Token 503 立抛不重试（此前 throw 在 try 内被 catch 吞掉强行重试第 2 次）
+        if (r.status < 500 || nonRetryable503 || attempt === 1) {
+          nonRetryable = true;
+          throw error;
+        }
         lastError = error;
       } else {
         return r.json() as Promise<T>;
       }
     } catch (error) {
-      const requestError = error instanceof DOMException && error.name === "AbortError"
+      const isAbort = error instanceof DOMException && error.name === "AbortError";
+      const requestError = isAbort
         ? new Error("数据接口响应超时，请稍后刷新")
         : error as Error;
       lastError = requestError;
-      if (attempt === 1) throw requestError;
+      // 4xx 与超时中止（AbortError）均不重试，避免 60s 慢请求放大为 120s 雪崩
+      if (nonRetryable || isAbort || attempt === 1) throw requestError;
     } finally {
       window.clearTimeout(timer);
     }
@@ -199,6 +208,8 @@ export function invalidateMarketHeatCache(date: string) {
     "market-gps:latest",
     `decision-workbench:${date}`,
     "decision-workbench:latest",
+    `sector-balance-timeline:${date}`,
+    "sector-balance-timeline:latest",
     `market-verdict:${date}`,
     "market-verdict:latest",
     `battle-plan:${date}`,
@@ -284,20 +295,32 @@ export function getEntryGate(date: string): Promise<EntryGateResponse> {
     `${BASE}/api/reviews/entry-gate?date=${encodeURIComponent(date)}`);
 }
 
+/** 调度链单链心跳（P0-4）：stale=last_ok_at 距今超过预期周期 2 倍。 */
+export interface SchedulerChainStatus {
+  chain: string;
+  expected_period_minutes: number;
+  last_ok_at: string | null;
+  last_fail_at: string | null;
+  consecutive_failures: number;
+  last_error: string;
+  tracked: boolean;
+  stale: boolean | null;
+  /** 2026-12-09 P0-2：链调度模式（intraday=仅盘中跑，盘后休眠属正常态）；旧后端缺省 */
+  schedule_mode?: "intraday" | "continuous" | string;
+  /** 2026-12-09 P0-2：服务端链态（ok/idle/stale/failing/untracked）；旧后端缺省，读侧按 stale+consecutive_failures 推导 */
+  state?: "ok" | "idle" | "stale" | "failing" | "untracked" | string;
+}
+
 /** 调度链健康（P0-4 上线/P2-3 接入）：stale 名单供 DataTrustBar 邻近展示。 */
 export interface SchedulerHealthResponse {
   generated_at: string;
-  chains: Array<{
-    chain: string;
-    expected_period_minutes: number;
-    last_ok_at: string | null;
-    last_fail_at: string | null;
-    consecutive_failures: number;
-    last_error: string;
-    tracked: boolean;
-    stale: boolean | null;
-  }>;
+  chains: SchedulerChainStatus[];
   stale: string[];
+  /** 2026-12-09 P0-2：盘中链休眠名单（盘后/非交易时段的正常态，不算停摆）；旧后端缺省 */
+  idle?: string[];
+  /** 2026-12-09 P0-2：连败链名单（服务端已结合交易窗判定）；缺省时前端按 consecutive_failures>0 推导 */
+  failing?: string[];
+  is_trading_window?: boolean;
 }
 
 export function getSchedulerHealth(): Promise<SchedulerHealthResponse> {
@@ -342,6 +365,33 @@ export function getDecisionWorkbench(date: string): Promise<DecisionWorkbenchRes
     ));
 }
 
+export function getSectorBalanceTimeline(date?: string): Promise<SectorBalanceTimelineResponse> {
+  const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+  return cached(`sector-balance-timeline:${date || "latest"}`, CACHE_TTL_MS, () =>
+    jget<SectorBalanceTimelineResponse>(
+      `${BASE}/api/stocks/market/sector-balance-timeline${qs}`,
+    ));
+}
+
+/** 盘中特别版轻量载荷（2026-12-10）：最新有效帧 + 近 10/20/30 分钟边际增量（单次 JSON < 60KB）。
+ *  缓存键与主页原版 sector-balance-timeline:* 严格隔离（绝不混用），并按快照版本
+ *  latestSnapshotAt 分代——新快照落库即换键重拉；forceRefresh=true 供手动刷新绕过 30s TTL。 */
+export function getIntradayBalanceDelta(
+  date?: string,
+  snapshotVersion?: string | null,
+  forceRefresh = false,
+): Promise<IntradayBalanceDeltaResponse> {
+  const key = `sector-balance-delta:${date || "latest"}:${snapshotVersion || "init"}`;
+  const query = new URLSearchParams();
+  if (date) query.set("date", date);
+  query.set("mode", "intraday_delta");
+  if (forceRefresh) invalidate(key);
+  return cached(key, CACHE_TTL_MS, () =>
+    jget<IntradayBalanceDeltaResponse>(
+      `${BASE}/api/stocks/market/sector-balance-timeline?${query.toString()}`,
+    ));
+}
+
 export function getMarketVerdict(date: string): Promise<MarketVerdictResponse> {
   return cached(`market-verdict:${date}`, CACHE_TTL_MS, () =>
     jget<MarketVerdictResponse>(
@@ -350,11 +400,27 @@ export function getMarketVerdict(date: string): Promise<MarketVerdictResponse> {
     ));
 }
 
-export async function getRealtimeNews(): Promise<NewsResponse> {
-  // 页面留痕与新闻面板各拉一次、面板还 60s 轮询；后端仅 60s 缓存兜底，
-  // 前端这里再加一道短 TTL 合并，避免同屏重复网络请求
-  return cached("realtime-news", 30_000, () =>
-    jget<NewsResponse>(`${BASE}/api/news/realtime`));
+export async function getRealtimeNews(params?: {
+  range?: string;
+  date?: string;
+  days?: number;
+  limit?: number;
+  force?: boolean;
+}): Promise<NewsResponse> {
+  // 2026-12-09 L2 进化审 P0-2：按日期/范围在服务端全池过滤后再返回，
+  // 避免 500 条硬截断导致昨天/近3天/近7天/历史复盘日宏观留痕空缺
+  const qs = new URLSearchParams();
+  if (params?.range) qs.set("range", params.range);
+  if (params?.date) qs.set("date", params.date);
+  if (params?.days) qs.set("days", String(params.days));
+  if (params?.limit) qs.set("limit", String(params.limit));
+  const queryStr = qs.toString();
+  const url = queryStr ? `${BASE}/api/news/realtime?${queryStr}` : `${BASE}/api/news/realtime`;
+  const key = queryStr ? `realtime-news:${queryStr}` : "realtime-news";
+  if (params?.force) {
+    invalidate(key);
+  }
+  return cached(key, 30_000, () => jget<NewsResponse>(url));
 }
 
 export async function getStockNews(symbol: string, days = 7, limit = 12): Promise<StockNewsResponse> {
@@ -632,6 +698,11 @@ export async function getLinkagePlanCheck(): Promise<LinkagePlanCheckView> {
   return jget<LinkagePlanCheckView>(`${BASE}/api/stocks/market/linkage-plan-check`);
 }
 
+export async function getDailyPlanSync(date?: string): Promise<DailyPlanSyncView> {
+  const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+  return jget<DailyPlanSyncView>(`${BASE}/api/stocks/market/daily-plan-sync${qs}`);
+}
+
 export async function getSectorDrilldown(sector: string, limit = 200): Promise<SectorDrilldownResponse> {
   return jget<SectorDrilldownResponse>(
     `${BASE}/api/stocks/market/sector-stocks?sector=${encodeURIComponent(sector)}&limit=${limit}`,
@@ -706,6 +777,7 @@ export async function listReviewVersions(id: number): Promise<ReviewVersion[]> {
 
 export async function deleteReview(id: number): Promise<void> {
   assertDemoWritable();
+  // 2026-12-08 进化审 Wave 1：带本地写头、60s 超时中止并校验 r.ok 透传后端 detail（此前裸 fetch 静默吞 403/500）
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), WRITE_TIMEOUT_MS);
   try {
@@ -726,7 +798,7 @@ export async function deleteReview(id: number): Promise<void> {
     }
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error("本地写入超时，请稍后重试");
+      throw new Error("删除复盘超时，请稍后重试");
     }
     throw error;
   } finally {
@@ -738,6 +810,16 @@ export async function listReviewPool(date: string): Promise<ReviewPoolItem[]> {
   return jget<ReviewPoolItem[]>(`${BASE}/api/reviews/pool/${date}`);
 }
 
+async function parseErrorDetail(r: Response, fallback: string): Promise<string> {
+  try {
+    const data = await r.json();
+    if (data && typeof data.detail === "string" && data.detail) return data.detail;
+  } catch {
+    /* ignore */
+  }
+  return fallback;
+}
+
 export async function addReviewPoolItem(item: {
   review_date: string;
   symbol: string;
@@ -747,10 +829,10 @@ export async function addReviewPoolItem(item: {
   assertDemoWritable();
   const r = await fetch(`${BASE}/api/reviews/pool`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...LOCAL_WRITE_HEADERS },
     body: JSON.stringify(item),
   });
-  if (!r.ok) throw new Error("加入复盘池失败");
+  if (!r.ok) throw new Error(await parseErrorDetail(r, "加入复盘池失败"));
   return r.json() as Promise<ReviewPoolItem>;
 }
 
@@ -761,17 +843,20 @@ export async function updateReviewPoolItem(
   assertDemoWritable();
   const r = await fetch(`${BASE}/api/reviews/pool/${id}`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...LOCAL_WRITE_HEADERS },
     body: JSON.stringify(patch),
   });
-  if (!r.ok) throw new Error("更新复盘池失败");
+  if (!r.ok) throw new Error(await parseErrorDetail(r, "更新复盘池失败"));
   return r.json() as Promise<ReviewPoolItem>;
 }
 
 export async function deleteReviewPoolItem(id: number): Promise<void> {
   assertDemoWritable();
-  const r = await fetch(`${BASE}/api/reviews/pool/${id}`, { method: "DELETE" });
-  if (!r.ok) throw new Error("移出复盘池失败");
+  const r = await fetch(`${BASE}/api/reviews/pool/${id}`, {
+    method: "DELETE",
+    headers: LOCAL_WRITE_HEADERS,
+  });
+  if (!r.ok) throw new Error(await parseErrorDetail(r, "移出复盘池失败"));
 }
 
 export async function autoReviewPool(date: string, symbols: string[] = []): Promise<ReviewPoolItem[]> {
@@ -802,10 +887,10 @@ export async function saveRiskSettings(settings: RiskSettings): Promise<RiskSett
   assertDemoWritable();
   const r = await fetch(`${BASE}/api/reviews/risk-settings`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...LOCAL_WRITE_HEADERS },
     body: JSON.stringify(settings),
   });
-  if (!r.ok) throw new Error("账户风控参数保存失败");
+  if (!r.ok) throw new Error(await parseErrorDetail(r, "账户风控参数保存失败"));
   return r.json() as Promise<RiskSettings>;
 }
 
@@ -1105,6 +1190,219 @@ export async function getScreenerAttributionDetail(
   );
 }
 
+// ---------------- 选股跟踪 · 单源实证法庭（2026-12-09 深度重构）----------------
+
+export interface ScreenerCourtVerdict {
+  code: "strong_edge" | "prelim_edge" | "inconclusive" | "insufficient" | "retire" | string;
+  label: string;
+  locked: boolean;
+  reason: string;
+}
+
+export interface ScreenerCourtStats {
+  n: number;
+  days: number;
+  mean: number | null;
+  day_mean: number | null;
+  median: number | null;
+  lo: number | null;
+  hi: number | null;
+  blo: number | null;
+  bhi: number | null;
+  block_lo: number | null;
+  block_hi: number | null;
+  p_value: number | null;
+  q_value: number | null;
+  dsr: number | null;
+  win: number | null;
+  avg_win: number | null;
+  avg_loss: number | null;
+  payoff: number | null;
+  trimmed_mean: number | null;
+  cvar5: number | null;
+  top3_share_pct: number | null;
+  skew: number | null;
+  needed_days: number | null;
+}
+
+export interface ScreenerCourtMicrostructure {
+  total_n: number;
+  archive_covered_n: number;
+  archive_coverage_pct: number;
+  archive_max_date: string | null;
+  minute_covered_n: number;
+  minute_coverage_pct: number;
+  minute_note: string;
+  mfe_median: number | null;
+  mfe_mean: number | null;
+  mae_median: number | null;
+  mae_mean: number | null;
+  stop_hit_rates: Record<string, number | null>;
+  waterfall: {
+    paper_mean: number | null;
+    unbuyable_count: number;
+    unbuyable_rate_pct: number;
+    high_open_covered_n: number;
+    high_open_chase_rate_pct: number | null;
+    ex_chase_net_mean: number | null;
+    cost_drag: number;
+    limit_down_exit_count: number;
+    limit_down_exit_rate_pct: number | null;
+    stop_loss_pct: number;
+    stop_adjusted_net_mean: number | null;
+    net_expectancy: number | null;
+  };
+}
+
+export interface ScreenerCourtCounterfactual {
+  basis: string;
+  basis_note: string;
+  covered_n: number;
+  total_n: number;
+  coverage_pct: number;
+  pick_t0_mean: number | null;
+  market_ew_mean: number | null;
+  alpha_vs_ew_mean: number | null;
+  ci_lo: number | null;
+  ci_hi: number | null;
+}
+
+export interface ScreenerCourtWalkForward {
+  days: number;
+  early_half_mean: number | null;
+  recent_half_mean: number | null;
+  delta_recent_minus_early: number | null;
+  decay_status: "stable" | "decaying" | "improving" | "insufficient" | string;
+  decay_label: string;
+  windows: { start_date: string; end_date: string; days: number; n: number; net_mean: number }[];
+}
+
+export interface ScreenerCourtPostureBucket {
+  n: number;
+  days: number;
+  mean: number | null;
+  lo: number | null;
+  hi: number | null;
+  eligible: boolean;
+}
+
+export interface ScreenerCourtItem {
+  screener_id: number;
+  name: string;
+  hold_days: number;
+  benchmark: string;
+  archived: boolean;
+  verdict: ScreenerCourtVerdict;
+  audit_verdict: string;
+  audit_verdict_bonf: string;
+  shadow?: { n: number; days: number; mean: number | null; lo: number | null; hi: number | null };
+  stats: ScreenerCourtStats;
+  microstructure: ScreenerCourtMicrostructure;
+  counterfactual: ScreenerCourtCounterfactual;
+  overlap: { overlap_rate_pct: number | null; unique_n: number; unique_mean_net: number | null };
+  walk_forward: ScreenerCourtWalkForward;
+  posture_buckets: Record<string, ScreenerCourtPostureBucket>;
+  excluded: Record<string, number>;
+}
+
+export interface ScreenerCourtReconciliation {
+  total_reviews: number;
+  matched_n: number;
+  avg_entry_slippage_pct: number | null;
+  tolerance_pct: number;
+  min_trades: number;
+  status: string;
+  status_label: string;
+}
+
+export interface ScreenerCourtResponse {
+  contract_version: string;
+  code_hash: string;
+  params: {
+    cost: number;
+    costs_sensitivity: number[];
+    min_n: number;
+    min_days: number;
+    boot: number;
+    seed: number;
+    stop_loss_pct: number;
+    high_open_chase_pct: number;
+  };
+  trial_space: {
+    active_count: number;
+    archived_count: number;
+    archived_with_live_trials: number;
+    total_trials: number;
+    archive_max_date: string | null;
+    use_live_batches_filter: boolean;
+  };
+  reconciliation: ScreenerCourtReconciliation;
+  items: ScreenerCourtItem[];
+}
+
+export interface ScreenerCourtDetailResponse {
+  contract_version: string;
+  code_hash: string;
+  trial_space: ScreenerCourtResponse["trial_space"];
+  params: ScreenerCourtResponse["params"];
+  reconciliation: ScreenerCourtReconciliation;
+  screener_reconciliation?: { matched_n: number; avg_entry_slippage_pct: number; status: string } | null;
+  item: ScreenerCourtItem;
+  cost_sensitivity: {
+    cost: number;
+    mean: number | null;
+    lo: number | null;
+    hi: number | null;
+    verdict: ScreenerCourtVerdict;
+  }[];
+}
+
+export interface ScreenerCourtSnapshot {
+  id: number;
+  snapshot_date: string;
+  contract_version: string;
+  code_hash: string;
+  total_trials: number;
+  sha256_digest: string;
+  created_at?: string;
+}
+
+export async function getScreenerCourt(
+  cost = 0.2,
+  includeArchived = false,
+  stopLossPct = -5.0,
+): Promise<ScreenerCourtResponse> {
+  const qs = new URLSearchParams({
+    cost: String(cost),
+    include_archived: String(includeArchived),
+    stop_loss_pct: String(stopLossPct),
+  });
+  return jget<ScreenerCourtResponse>(`${BASE}/api/screeners/court?${qs.toString()}`);
+}
+
+export async function getScreenerCourtDetail(
+  screenerId: number,
+  cost = 0.2,
+  stopLossPct = -5.0,
+): Promise<ScreenerCourtDetailResponse> {
+  const qs = new URLSearchParams({
+    cost: String(cost),
+    stop_loss_pct: String(stopLossPct),
+  });
+  return jget<ScreenerCourtDetailResponse>(`${BASE}/api/screeners/${screenerId}/court-detail?${qs.toString()}`);
+}
+
+export async function createScreenerCourtSnapshot(cost = 0.2): Promise<ScreenerCourtSnapshot> {
+  return screenerWrite<ScreenerCourtSnapshot>(
+    `${BASE}/api/screeners/court/snapshot?cost=${encodeURIComponent(String(cost))}`,
+    "POST",
+  );
+}
+
+export async function listScreenerCourtSnapshots(limit = 10): Promise<{ items: ScreenerCourtSnapshot[] }> {
+  return jget<{ items: ScreenerCourtSnapshot[] }>(`${BASE}/api/screeners/court/snapshots?limit=${limit}`);
+}
+
 async function screenerWrite<T>(
   url: string,
   method: string,
@@ -1302,11 +1600,41 @@ export async function addWatchlistStockBatch(codes: string[]): Promise<Watchlist
   );
 }
 
-export async function removeWatchlistStock(code: string): Promise<void> {
-  await watchlistWrite<void>(
-    `${BASE}/api/watchlist/${encodeURIComponent(code)}`,
+export interface WatchlistRemoveResult {
+  ok: boolean;
+  code: string;
+  pool_date?: string;
+  removed_from_pool?: number;
+  still_holding_in_reviews?: boolean;
+  exited_holding?: boolean;
+  removed_from_watchlist?: boolean;
+}
+
+export async function removeWatchlistStock(
+  code: string,
+  opts?: { syncPool?: boolean; exitHolding?: boolean },
+): Promise<WatchlistRemoveResult> {
+  const qs = new URLSearchParams();
+  if (opts?.syncPool === false) qs.set("sync_pool", "false");
+  if (opts?.exitHolding) qs.set("exit_holding", "true");
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  const result = await watchlistWrite<WatchlistRemoveResult | undefined>(
+    `${BASE}/api/watchlist/${encodeURIComponent(code)}${suffix}`,
     "DELETE",
     "移出自选超时，请稍后重试",
+  );
+  return result ?? { ok: true, code };
+}
+
+export async function exitHoldingAndClean(
+  code: string,
+  reason = "盘中同步清仓",
+): Promise<WatchlistRemoveResult> {
+  return watchlistWrite<WatchlistRemoveResult>(
+    `${BASE}/api/watchlist/exit-holding/${encodeURIComponent(code)}`,
+    "POST",
+    "同步清仓移出超时，请稍后重试",
+    { reason },
   );
 }
 

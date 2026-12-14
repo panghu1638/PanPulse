@@ -158,9 +158,11 @@ def _recent_positive_cross(
 
 
 def _strong_indexes(indexes: list[dict] | None) -> tuple[list[dict], list[dict]]:
+    # 保持既有 fund_feedback 三大宽基统计口径不因新增上证50/中证1000漂移
     available = [
         dict(item) for item in (indexes or [])
-        if item.get("drawdown_pct") is not None
+        if str(item.get("code") or "") not in ("000016.SH", "000852.SH")
+        and item.get("drawdown_pct") is not None
         and item.get("vs_open_pct") is not None
     ]
     strong = [

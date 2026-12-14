@@ -57,6 +57,33 @@ class YiziWaveTest(unittest.TestCase):
                 for i in range(4)]
         self.assertEqual(yizi_wave_families(pool, "地产"), [])
 
+    def test_news_text_for_date_uses_strict_window_and_excludes_detail(self):
+        """P0-3：_news_text_for_date 只取 [前日15:00, 当日15:05) 且只拼标题+板块片，不泄未来新闻。"""
+        from datetime import datetime
+        from unittest import mock
+        from zoneinfo import ZoneInfo
+        import auction_veto
+
+        tz = ZoneInfo("Asia/Shanghai")
+        ts = lambda s: int(datetime.strptime(s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=tz).timestamp() * 1000)
+        snapshot_items = [
+            {"title": "隔夜地产利好", "detail": "无关长正文提及半导体", "timestamp": ts("2026-12-08 20:00:00"),
+             "board_hits": [{"sector": "房地产开发"}]},
+            {"title": "盘前量子催化", "detail": "长正文提及机器人", "timestamp": ts("2026-12-09 08:30:00"),
+             "board_hits": []},
+            {"title": "次日未来新闻", "detail": "", "timestamp": ts("2026-12-10 09:00:00"), "board_hits": []},
+            {"title": "太早历史新闻", "detail": "", "timestamp": ts("2026-12-08 10:00:00"), "board_hits": []},
+        ]
+        with mock.patch("news_api.history_snapshot", return_value=snapshot_items):
+            text = auction_veto._news_text_for_date("2026-12-09")
+
+        self.assertIn("隔夜地产利好", text)
+        self.assertIn("房地产开发", text)
+        self.assertIn("盘前量子催化", text)
+        self.assertNotIn("次日未来新闻", text)
+        self.assertNotIn("太早历史新闻", text)
+        self.assertNotIn("无关长正文提及半导体", text)
+
 
 _CROWD_HTML = """
 <html><body>

@@ -21,6 +21,18 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "backend"))
+from screener_court import (  # noqa: E402
+    BOOT,
+    COSTS,
+    DEFAULT_COST,
+    MIN_DAYS,
+    MIN_N,
+    SEED,
+    audit_verdict as verdict,
+    cluster_ci as ci,
+    compute_pair_stats as stats,
+    needed_days,
+)
 from screener_metrics import exclusion_reason, in_scope  # noqa: E402
 
 # radar_signals 各类型的收益口径（market_verdict / decision_engine 等各自评估）
@@ -32,76 +44,6 @@ RADAR_BASIS = {
     "etf_repair": "ETF 收益（可交易）",
     "hot_money_watch": "个股收益（可交易）",
 }
-
-COSTS = (0.1, 0.2, 0.3)
-DEFAULT_COST = 0.2
-MIN_N = 50
-MIN_DAYS = 20  # 2026-11-27 宪法第 2.4 条补齐：聚类 bootstrap 至少覆盖 20 个交易日才允许下结论
-BOOT = 10000
-SEED = 20261103
-
-
-def _clusters(pairs: list[tuple[str, float]], cost: float) -> tuple[np.ndarray, np.ndarray]:
-    sums: dict[str, float] = defaultdict(float)
-    counts: dict[str, int] = defaultdict(int)
-    for day, value in pairs:
-        sums[day] += value - cost
-        counts[day] += 1
-    days = sorted(sums)
-    return np.array([sums[d] for d in days]), np.array([counts[d] for d in days], dtype=float)
-
-
-def ci(sums: np.ndarray, counts: np.ndarray, alpha: float) -> tuple[float, float]:
-    rng = np.random.default_rng(SEED)
-    idx = rng.integers(0, len(sums), size=(BOOT, len(sums)))
-    means = sums[idx].sum(axis=1) / counts[idx].sum(axis=1)
-    return float(np.quantile(means, alpha / 2)), float(np.quantile(means, 1 - alpha / 2))
-
-
-def needed_days(sums: np.ndarray, counts: np.ndarray) -> int | None:
-    """区间下/上限越过 0 约需的交易日数（按日均值方差粗估）。"""
-    if len(sums) < 2:
-        return None
-    day_means = sums / counts
-    mean, sd = float(sums.sum() / counts.sum()), float(day_means.std(ddof=1))
-    if mean == 0 or sd == 0:
-        return None
-    return int(np.ceil((1.96 * sd / abs(mean)) ** 2))
-
-
-def stats(pairs: list[tuple[str, float]], cost: float, n_tests: int) -> dict:
-    v = np.asarray([p[1] for p in pairs], dtype=float) - cost
-    n = len(v)
-    out = {"n": n}
-    if n < 2:
-        return out
-    sums, counts = _clusters(pairs, cost)
-    out["days"] = len(sums)
-    if len(sums) < 2:
-        return out
-    wins, losses = v[v > 0], v[v <= 0]
-    lo, hi = ci(sums, counts, 0.05)
-    blo, bhi = ci(sums, counts, 0.05 / n_tests)
-    out.update(
-        mean=float(v.mean()), median=float(np.median(v)), lo=lo, hi=hi, blo=blo, bhi=bhi,
-        win=len(wins) / n * 100,
-        avg_win=float(wins.mean()) if len(wins) else None,
-        avg_loss=float(losses.mean()) if len(losses) else None,
-        needed=needed_days(sums, counts),
-    )
-    if out["avg_win"] is not None and out["avg_loss"]:
-        out["payoff"] = out["avg_win"] / abs(out["avg_loss"])
-    return out
-
-
-def verdict(s: dict, lo: str = "lo", hi: str = "hi") -> str:
-    if s["n"] < MIN_N or s.get("days", 0) < MIN_DAYS or lo not in s:
-        return "样本不足"
-    if s[lo] > 0:
-        return "有 edge"
-    if s[hi] < 0:
-        return "该退役"
-    return "证据不足"
 
 
 def fmt(x, nd=2, pct=False) -> str:
@@ -133,7 +75,7 @@ def load(db: str):
 
 def row_line(label: str, st: dict) -> str:
     if "lo" not in st:
-        return f"| {label} | {st['n']} | {st.get('days', 0)} | — | — | — | — | — | — | — | 证据不足 | — |"
+        return f"| {label} | {st['n']} | {st.get('days', 0)} | — | — | — | — | — | — | — | 样本不足 | — |"
     return (
         f"| {label} | {st['n']} | {st['days']} | {fmt(st['mean'])} | [{fmt(st['lo'])}, {fmt(st['hi'])}] | "
         f"[{fmt(st['blo'])}, {fmt(st['bhi'])}] | {fmt(st['win'], pct=True)} | {fmt(st['avg_win'])} | "
@@ -161,7 +103,8 @@ def main() -> None:
     for r in picks:
         sid, day = r["id"], r["pick_date"]
         meta[sid] = {"name": r["name"], "archived": r["archived"], "hold": r["hold_days"]}
-        if (exclusion_reason(r) == "shadow" and r["settled"] and not r["unbuyable"]
+        if (exclusion_reason(r) == "shadow" and r["kind"] == "live"
+                and r["settled"] and not r["unbuyable"]
                 and r["end_return_pct"] is not None):
             shadow[sid].append((day, r["end_return_pct"]))
         if not in_scope(r):
@@ -241,7 +184,7 @@ def main() -> None:
         L.append(f"| {name(s)} | {fmt(float(np.nanmean(nd)))} | {fmt(float(np.mean(nd > 0) * 100), pct=True)} | "
                  f"{fmt(float(np.nanmean(ex)))} | {need if need else '—'} |")
 
-    for title, seg in (("## 5. 按市场姿态分段（live，成本 0.2%，期望% / n / 95%区间；✅❌ 需 n≥20）", by_posture),
+    for title, seg in (("## 5. 按市场姿态分段（live，成本 0.2%，期望% / n / 95%区间；✅❌ 需 n≥20 且交易日≥20）", by_posture),
                        ("## 6. 按月分段（live，成本 0.2%，期望% / n）", by_month)):
         keys = sorted({k for s in order for k in seg[s]})
         L += ["", title, "", "| 选股器 | " + " | ".join(keys) + " |", "|---|" + "---|" * len(keys)]
@@ -255,7 +198,8 @@ def main() -> None:
                 if "lo" not in st:
                     cells.append(f"n={len(v)}")
                     continue
-                tag = " ✅" if st["n"] >= 20 and st["lo"] > 0 else " ❌" if st["n"] >= 20 and st["hi"] < 0 else ""
+                seg_eligible = st["n"] >= 20 and st.get("days", 0) >= MIN_DAYS
+                tag = " ✅" if seg_eligible and st["lo"] > 0 else " ❌" if seg_eligible and st["hi"] < 0 else ""
                 cells.append(f"{fmt(st['mean'])} / {st['n']}"
                              + (f" / [{fmt(st['lo'])},{fmt(st['hi'])}]{tag}" if seg is by_posture else ""))
             L.append(f"| {name(s)} | " + " | ".join(cells) + " |")

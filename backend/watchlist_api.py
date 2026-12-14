@@ -141,11 +141,30 @@ def add_batch(payload: dict = Body(...)):
 
 
 @router.delete("/{code}", dependencies=[Depends(require_local_write)])
-def remove_stock(code: str):
-    removed = watchlist_monitor.remove_watchlist(code)
-    if not removed:
+def remove_stock(
+    code: str,
+    sync_pool: bool = Query(True, description="同步清理当日复盘池未完成观察行"),
+    exit_holding: bool = Query(False, description="若个股复盘仍是持仓，同步合规记为已清仓并移出复盘池"),
+):
+    result = watchlist_monitor.remove_watchlist_with_sync(
+        code, sync_pool=sync_pool, exit_holding=exit_holding,
+    )
+    if result is None:
         raise HTTPException(status_code=404, detail="自选中没有该代码")
-    return {"ok": True, "code": code}
+    return result
+
+
+@router.post("/exit-holding/{code}", dependencies=[Depends(require_local_write)])
+def exit_holding_stock(code: str, payload: dict | None = Body(default=None)):
+    """合规清仓闭环（2026-12-08）：记为 exited（保留历史持仓档案）并同步移出当日复盘池与盘中盯单。"""
+    reason = str((payload or {}).get("reason") or "盘中同步清仓")
+    try:
+        return watchlist_monitor.exit_holding_and_clean_pool(code, reason=reason)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        logger.exception("同步清仓移出失败 code=%s", code)
+        raise HTTPException(status_code=500, detail="同步清仓移出失败，请稍后重试")
 
 
 @router.get("/debug/sector-mismatches")

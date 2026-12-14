@@ -48,19 +48,23 @@ def mem_db(monkeypatch, tmp_path):
             pass
 
     monkeypatch.setattr(rrr, "get_conn", lambda: FakeConn(conn))
-    # 姿态档案：D1=trial, D2=defend
-    conn.execute("INSERT INTO market_pulse_history VALUES ('2026-10-15','trial','混沌期')")
-    conn.execute("INSERT INTO market_pulse_history VALUES ('2026-10-16','defend','混沌期')")
-    # #1 强攻器：trial 日 25 票均超额 +0.8%（推荐档）；defend 日 22 票 -1.0%（歇菜档）
+    # 姿态档案：构造 10 个 trial 日 + 10 个 defend 日（满足交易日数门槛 MIN_BUCKET_DAYS=10）
+    trial_days = [f"2026-10-{d:02d}" for d in range(1, 11)]
+    defend_days = [f"2026-10-{d:02d}" for d in range(11, 21)]
+    for d in trial_days:
+        conn.execute("INSERT INTO market_pulse_history VALUES (?, 'trial', '混沌期')", (d,))
+    for d in defend_days:
+        conn.execute("INSERT INTO market_pulse_history VALUES (?, 'defend', '混沌期')", (d,))
+    # #1 强攻器：trial 10日25票均超额 +0.8%（推荐档）；defend 10日22票 -1.0%（歇菜档）
     for i in range(25):
-        conn.execute("INSERT INTO screener_picks (screener_id,pick_date,settled,unbuyable,end_excess_pct) VALUES (1,'2026-10-15',1,0,0.8)")
+        conn.execute("INSERT INTO screener_picks (screener_id,pick_date,settled,unbuyable,end_excess_pct) VALUES (1,?,1,0,0.8)", (trial_days[i % 10],))
     for i in range(22):
-        conn.execute("INSERT INTO screener_picks (screener_id,pick_date,settled,unbuyable,end_excess_pct) VALUES (1,'2026-10-16',1,0,-1.0)")
+        conn.execute("INSERT INTO screener_picks (screener_id,pick_date,settled,unbuyable,end_excess_pct) VALUES (1,?,1,0,-1.0)", (defend_days[i % 10],))
     # #2 攒样本器：trial 仅 5 票
     for i in range(5):
-        conn.execute("INSERT INTO screener_picks (screener_id,pick_date,settled,unbuyable,end_excess_pct) VALUES (2,'2026-10-15',1,0,3.0)")
+        conn.execute("INSERT INTO screener_picks (screener_id,pick_date,settled,unbuyable,end_excess_pct) VALUES (2,?,1,0,3.0)", (trial_days[i % 5],))
     # #3 归档器：不该出现在路由
-    conn.execute("INSERT INTO screener_picks (screener_id,pick_date,settled,unbuyable,end_excess_pct) VALUES (3,'2026-10-15',1,0,9.9)")
+    conn.execute("INSERT INTO screener_picks (screener_id,pick_date,settled,unbuyable,end_excess_pct) VALUES (3,'2026-10-10',1,0,9.9)")
     conn.execute("INSERT INTO screeners (id,name,archived) VALUES (1,'强攻器',0),(2,'小样器',0),(3,'归档器',1)")
     # #4 今日(defend)零样本器
     conn.execute("INSERT INTO screeners (id,name,archived) VALUES (4,'新器',0)")
@@ -72,18 +76,18 @@ class TestRegimeLabels:
     def test_label_boundaries(self, mem_db):
         labels = rrr.compute_regime_labels()
         s1 = labels[1]["buckets"]
-        assert s1["trial"]["label"] == "recommend"   # +0.8 ≥ +0.5 且 n=25≥20
-        assert s1["defend"]["label"] == "rest"       # -1.0 ≤ -0.5 且 n=22≥20
+        assert s1["trial"]["label"] == "recommend"   # +0.8 ≥ +0.5 且 n=25≥20 且 days=10≥10
+        assert s1["defend"]["label"] == "rest"       # -1.0 ≤ -0.5 且 n=22≥20 且 days=10≥10
         assert labels[2]["buckets"]["trial"]["label"] == "collecting"  # n=5<20
         assert 3 not in labels  # 归档器不进路由
 
     def test_today_route_defend(self, mem_db):
-        route = rrr.get_today_route("2026-10-16")
+        route = rrr.get_today_route("2026-10-20")
         assert route["posture"] == "defend" and route["posture_label"] == "防守"
         assert [x["name"] for x in route["rest"]] == ["强攻器"]
         assert {x["name"] for x in route["collecting"]} == {"小样器", "新器"}  # defend 零样本也归攒样本
 
     def test_today_route_trial(self, mem_db):
-        route = rrr.get_today_route("2026-10-15")
+        route = rrr.get_today_route("2026-10-10")
         assert [x["name"] for x in route["recommend"]] == ["强攻器"]
         assert route["rule"]["mode"] == "v1-提示不拦截"

@@ -89,12 +89,19 @@ def test_scheduler_does_not_mark_a_wrong_or_missing_completion_date(monkeypatch,
     assert sync.call_count == 2
 
 
-def test_dxc_explicit_date_does_not_depend_on_index_publication(monkeypatch):
+def test_dxc_explicit_date_does_not_depend_on_index_publication(monkeypatch, tmp_path):
+    path = tmp_path / "dxc_explicit.db"
+    def connect():
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        return conn
+    monkeypatch.setattr(dxc, "get_conn", connect)
     monkeypatch.setattr(dxc.tc, "resolve_trade_date", lambda *a, **k: "20260907")
     fetch = Mock(return_value=([], 10.0, 2.0))
     monkeypatch.setattr(dxc, "fetch_market_rows", fetch)
     monkeypatch.setattr(dxc, "ensure_bond_yield", lambda *_: (None, None, True))
-    monkeypatch.setattr(dxc, "_enrich_with_dividends", lambda rows: (rows, 0))
+    monkeypatch.setattr(dxc, "_enrich_with_dividends", lambda rows, **kw: (rows, 0))
+    monkeypatch.setattr(dxc, "_first_trade_date_on_or_after", lambda d: d.isoformat())
     monkeypatch.setattr(dxc, "_store_metrics", Mock())
     monkeypatch.setattr(dxc, "_fetch_history", Mock(side_effect=RuntimeError("history unavailable")))
     result = dxc.sync_dxc(COMPACT)
@@ -285,10 +292,20 @@ def test_dxc_rebuild_removes_obsolete_daily_differences(monkeypatch, tmp_path):
         conn.row_factory = sqlite3.Row
         return conn
     monkeypatch.setattr(dxc, "get_conn", connect)
-    stock = {"symbol": "000001", "name": "test", "pe": 5, "pb": 1, "dv": 5, "mv_yi": 1000,
-             "ts_code": "000001.SZ"}
-    # 2026-10-24 redesign: legacy snapshots stay read-only and daily metrics are
-    # replaced atomically; no obsolete same-day rows may survive.
-    dxc._store_pool([stock | {"tier": "broad"}], __import__("datetime").date(2026, 9, 7), "p1")
-    dxc._store_pool([], __import__("datetime").date.fromisoformat(DATE), "p2")
-    assert dxc.get_dxc_overview()["pool"] == []
+    old_stock = {"symbol": "000001", "name": "旧票", "industry": "银行",
+                 "ts_code": "000001.SZ", "tier": "broad"}
+    new_stock = {"symbol": "600001", "name": "新票", "industry": "银行",
+                 "ts_code": "600001.SH", "tier": "core"}
+    # 2026-12-09 修复空测试：真实落库旧池 + 当日指标，再切换新池并同日覆写指标，
+    # 断言 get_dxc_overview 不泄漏旧池股票与旧指标行。
+    dxc._store_pool([old_stock], __import__("datetime").date(2026, 9, 7), "p1")
+    dxc._store_metrics(DATE, [
+        (DATE, "000001", 5.0, 0.8, 5.0, 200.0, 10.0, 10.0, 80.0, 3.0, "buy", 0, None, None, 5),
+    ])
+    dxc._store_pool([new_stock], __import__("datetime").date.fromisoformat(DATE), "p2")
+    dxc._store_metrics(DATE, [
+        (DATE, "600001", 6.0, 0.9, 5.5, 1200.0, 15.0, 12.0, 85.0, 3.5, "buy", 0, None, None, 5),
+    ])
+    overview = dxc.get_dxc_overview()
+    assert [r["symbol"] for r in overview["pool"]] == ["600001"]
+    assert overview["pool"][0]["pe"] == 6.0

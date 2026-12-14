@@ -193,4 +193,81 @@ describe("discipline helpers", () => {
     const reason = renderer.root.findByProps({ className: "discipline-position-cap-reason" });
     expect((reason as ReactTestInstance).children[0]).toBe("上证3716.28 收在MA20下方（MA20 3847.74）");
   });
+
+  it("syncs server entryGate sentiment multiplier and blocks when server cap is 0 (Wave 2)", () => {
+    const market = {
+      suggested_emotion: "修复期",
+      tomorrow_plan: { permission: "normal", label: "可操作", primary_action: "精选主线", max_position_pct: 60, reasons: [] },
+    } as unknown as MarketOverview;
+    // 1) 服务端情绪子闸折半：60% × 0.5 = 30%
+    const halved = buildDisciplineAssessment({
+      review: review({
+        position_status: "watch",
+        next_action: "buy",
+        trigger_price: 10.0,
+        trigger_condition: "放量突破",
+        stop_price: 9.9,
+        initial_stop_price: 9.9,
+        planned_position: 40,
+        risk_budget_pct: 0.5,
+      }),
+      quote: null,
+      kline: [],
+      market,
+      totalCapitalYuan: 0,
+      portfolioRisk,
+      entryGate: {
+        permission: "normal",
+        base_cap_pct: 60,
+        cap_pct: 30,
+        reasons: ["炸板率偏高×0.5"],
+        sentiment: { available: true, factor: 0.5 },
+      },
+    });
+    expect(halved.singlePositionLimitPct).toBe(30);
+    expect(halved.recommendedPositionPct).toBe(30);
+    expect(halved.positionCapReason).toContain("30%");
+    expect(halved.issues.map((i) => i.code)).toContain("position_over_risk_budget");
+
+    // 2) 服务端情绪子闸封死（cap_pct=0）→ 锁定 buy/add
+    const blocked = buildDisciplineAssessment({
+      review: review({
+        position_status: "watch",
+        next_action: "buy",
+        trigger_price: 10.0,
+        trigger_condition: "放量突破",
+        stop_price: 9.7,
+        initial_stop_price: 9.7,
+        planned_position: 10,
+      }),
+      quote: null,
+      kline: [],
+      market,
+      totalCapitalYuan: 0,
+      portfolioRisk,
+      entryGate: {
+        permission: "blocked",
+        base_cap_pct: 60,
+        cap_pct: 0,
+        reasons: ["情绪周期冰点禁止开仓"],
+        sentiment: { available: true, factor: 0 },
+      },
+    });
+    expect(blocked.blockedActions).toContain("buy");
+    expect(blocked.blockedActions).toContain("add");
+    expect(blocked.issues.map((i) => i.code)).toContain("server_entry_gate_closed");
+  });
+
+  it("recommends observe (not sell) when a watch stock has invalid logic (Wave 2)", () => {
+    const assessment = assess({
+      review: review({
+        position_status: "watch",
+        next_action: "observe",
+        logic_status: "invalid",
+      }),
+    });
+    expect(assessment.issues.map((i) => i.code)).not.toContain("invalid_logic_not_exiting");
+    expect(assessment.recommendation.action).toBe("observe");
+    expect(assessment.recommendation.label).toBe("回避观察");
+  });
 });

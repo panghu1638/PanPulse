@@ -957,6 +957,289 @@ class BandTimelineTest(unittest.TestCase):
         )
 
 
+def _flow_row(key: str, items: list[dict], **extra) -> dict:
+    """留档行最小壳：snapshot_key + payload.items（全板块窗口资金单源的输入）。"""
+    return {"snapshot_key": key, "payload": {"items": items, **extra}}
+
+
+def _flow_item(sector: str, net, **extra) -> dict:
+    return {"sector": sector, "today_net_yi": net, **extra}
+
+
+class BoardWindowFlowsTest(unittest.TestCase):
+    """全板块窗口资金单源（2026-12-11 方案 A 配套，P0-2 同族盲区）：
+    camp_flows.members 只含 emerging 动态概念，核心行业板块无窗口差分 →
+    定格组头资金窗与三源串联闸静默拦截。新单源按最新留档行全板块输出，
+    fail-closed：缺口不差分、新入选不补零、parent 不剔除、不手填显示名。"""
+
+    DATE = "2026-10-12"  # V1 网格日（9 档：09:35/10:00/10:30/…）
+
+    def setUp(self):
+        # 进程 memo 跨用例共享：本类夹具行不带版本字段，同 key 不同载荷会互相命中，
+        # 逐例清掉本单源的缓存条目（只清 bwf: 前缀，不动其他摘要缓存）
+        with market_sources._summary_memo_lock:
+            for key in [k for k in market_sources._summary_memo if k.startswith("bwf:")]:
+                market_sources._summary_memo.pop(key, None)
+
+    def test_waiting_without_latest_row(self):
+        self.assertEqual(
+            market_sources._build_board_window_flows(None, None, baseline_zero=False),
+            {"status": "waiting", "from": None, "to": None, "items": []},
+        )
+
+    def test_baseline_zero_uses_cumulative_and_keeps_parents(self):
+        latest = _flow_row(f"{self.DATE} 09:35", [
+            _flow_item("半导体", 5.0, state_label="主动回流", taxonomy_level="standalone"),
+            # parent 板（带细分）不剔除：定格组头按东财原名精确查
+            _flow_item("通信设备", 2.0, state_label="持续流入", taxonomy_level="parent",
+                       parent_sector=None, subsector_count=3),
+            _flow_item("银行Ⅱ", -1.2345, state_label="", taxonomy_level="child",
+                       parent_sector="银行"),
+        ])
+        with mock.patch.object(
+            market_sources, "_drop_redundant_parents",
+            side_effect=AssertionError("全板块单源不得剔除 parent 板块"),
+        ):
+            result = market_sources._build_board_window_flows(latest, None, baseline_zero=True)
+        self.assertEqual(
+            result,
+            {
+                "status": "baseline_zero", "from": None, "to": f"{self.DATE} 09:35",
+                "items": [
+                    {"sector": "半导体", "today_net_yi": 5.0, "window_net_yi": 5.0,
+                     "state_label": "主动回流", "taxonomy_level": "standalone", "parent_sector": None},
+                    {"sector": "通信设备", "today_net_yi": 2.0, "window_net_yi": 2.0,
+                     "state_label": "持续流入", "taxonomy_level": "parent", "parent_sector": None},
+                    {"sector": "银行Ⅱ", "today_net_yi": -1.23, "window_net_yi": -1.23,
+                     "state_label": None, "taxonomy_level": "child", "parent_sector": "银行"},
+                ],
+            },
+        )
+        for item in result["items"]:
+            self.assertNotIn("sector_display", item)  # 显示名由 sector_alias.decorate_response 统一装饰
+
+    def test_gap_without_previous_row_never_diffs_across_gap(self):
+        latest = _flow_row(f"{self.DATE} 10:30", [_flow_item("半导体", 20.0), _flow_item("白酒", 6.0)])
+        result = market_sources._build_board_window_flows(latest, None, baseline_zero=False)
+        self.assertEqual(result["status"], "gap")
+        self.assertIsNone(result["from"])
+        self.assertEqual(result["to"], f"{self.DATE} 10:30")
+        # 上一档（10:00）缺失：只给当日累计，窗口一律 None——绝不跨缺口差分、绝不补零
+        self.assertEqual(
+            [(i["sector"], i["today_net_yi"], i["window_net_yi"]) for i in result["items"]],
+            [("半导体", 20.0, None), ("白酒", 6.0, None)],
+        )
+
+    def test_ready_diffs_same_name_and_leaves_new_sector_null(self):
+        previous = _flow_row(f"{self.DATE} 10:00", [_flow_item("半导体", 18.0), _flow_item("电池", 4.0)])
+        latest = _flow_row(f"{self.DATE} 10:30", [
+            _flow_item("半导体", 20.0),
+            _flow_item("电池", 1.5),      # 回落：差分为负
+            _flow_item("白酒", 6.0),      # 盘中新入选：上档无同名 → None
+        ])
+        result = market_sources._build_board_window_flows(latest, previous, baseline_zero=False)
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["from"], f"{self.DATE} 10:00")
+        self.assertEqual(result["to"], f"{self.DATE} 10:30")
+        self.assertEqual(
+            {i["sector"]: (i["today_net_yi"], i["window_net_yi"]) for i in result["items"]},
+            {"半导体": (20.0, 2.0), "电池": (1.5, -2.5), "白酒": (6.0, None)},
+        )
+
+    def test_skips_items_without_sector_or_numeric_net(self):
+        latest = _flow_row(f"{self.DATE} 09:35", [
+            _flow_item("", 1.0),
+            {"today_net_yi": 2.0},
+            _flow_item("缺净额", None),
+            _flow_item("非数值", "--"),
+            _flow_item("非有限", float("nan")),
+            "not-a-dict",
+            _flow_item("有效板", 3.0),
+        ])
+        result = market_sources._build_board_window_flows(latest, None, baseline_zero=True)
+        self.assertEqual([i["sector"] for i in result["items"]], ["有效板"])
+        # 上档同名但净额非数值：视同无值 → 窗口 None（不伪造差分）
+        previous = _flow_row(f"{self.DATE} 10:00", [{"sector": "有效板", "today_net_yi": "n/a"}])
+        later = _flow_row(f"{self.DATE} 10:30", [_flow_item("有效板", 5.0)])
+        ready = market_sources._build_board_window_flows(later, previous)
+        self.assertEqual(ready["items"][0]["window_net_yi"], None)
+
+    def test_memo_isolated_by_row_version_and_baseline_flag(self):
+        previous = _flow_row(f"{self.DATE} 10:00", [_flow_item("半导体", 18.0)])
+        latest = _flow_row(f"{self.DATE} 10:30", [_flow_item("半导体", 20.0)],
+                           generated_at=f"{self.DATE}T10:30:06+08:00")
+        first = market_sources._build_board_window_flows(latest, previous)
+        self.assertIs(market_sources._build_board_window_flows(latest, previous), first)  # 同版本命中 memo
+        self.assertIsNot(market_sources._build_board_window_flows(latest, previous, baseline_zero=True), first)
+        # 行版本变化（同桶重采：generated_at/created_at 变）→ 换键重算，不服务旧差分
+        refreshed = _flow_row(f"{self.DATE} 10:30", [_flow_item("半导体", 21.0)],
+                              generated_at=f"{self.DATE}T10:30:08+08:00")
+        refreshed["created_at"] = "2026-10-12 10:30:09"
+        self.assertEqual(
+            market_sources._build_board_window_flows(refreshed, previous)["items"][0]["today_net_yi"], 21.0,
+        )
+        # 旧版本未被原地改写（memo 值跨请求共享，调用方只读）
+        self.assertEqual(first["items"][0]["today_net_yi"], 20.0)
+
+    def _v1_rows(self, keys_and_cum):
+        rows = []
+        for key, cum in keys_and_cum:
+            rows.append(_flow_row(
+                f"{self.DATE} {key}",
+                [{"sector": name, "today_net_yi": value, "side": "technology",
+                  "state": "active_reflow", "state_label": "主动回流", "board_code": f"BK{i:04d}",
+                  "board_kind": "industry"}
+                 for i, (name, value) in enumerate(cum.items())],
+                snapshot_mode="checkpoint_v2", status="ready", status_label="直连资金正常",
+                trade_date=self.DATE, planned_at=f"{self.DATE} {key}",
+                generated_at=f"{self.DATE}T{key}:06+08:00",
+            ))
+        return rows  # 最新在前（_read_sector_snapshots 语义）
+
+    def _monitor(self, rows, **kwargs):
+        with mock.patch.object(market_sources, "_read_sector_snapshots", return_value=rows), mock.patch.object(
+            market_sources, "get_thsdk_auction_snapshot", return_value={"status": "unavailable"},
+        ):
+            return market_sources.get_intraday_sector_monitor(self.DATE, "2026-10-13", **kwargs)
+
+    def test_monitor_default_omits_band_timeline_and_ships_board_window_flows(self):
+        rows = self._v1_rows([("10:00", {"半导体": 8.0, "白酒": 6.0}), ("09:35", {"半导体": 5.0})])
+        result = self._monitor(rows)
+        # 方案 A：默认不算不回 band_timeline（省 ~112KB/分钟），rhythm_summary 照常保留
+        self.assertNotIn("band_timeline", result)
+        self.assertTrue(result["rhythm_summary"])
+        flows = result["board_window_flows"]
+        self.assertEqual(flows["status"], "ready")
+        self.assertEqual(flows["from"], f"{self.DATE} 09:35")
+        self.assertEqual(flows["to"], f"{self.DATE} 10:00")
+        self.assertEqual(
+            {i["sector"]: (i["today_net_yi"], i["window_net_yi"]) for i in flows["items"]},
+            {"半导体": (8.0, 3.0), "白酒": (6.0, None)},  # 白酒盘中新入选：窗口 None 不补零
+        )
+        self.assertEqual(flows["items"][0]["state_label"], "主动回流")
+        # 与 latest_camp_flows 同判定：非开盘首档，两者都是「最新 − 上一档」差分
+        # （阵营口径按排名折扣压重叠，板块单源不折扣——只比差分形态不比数值）
+        tech = next(f for f in result["camp_flows"] if f["camp"] == "technology")
+        prev_tech = next(
+            f for f in market_sources._row_summary(rows[1])["camp_flows"] if f["camp"] == "technology"
+        )
+        self.assertIsNotNone(tech["window_flow_yi"])
+        self.assertEqual(tech["window_flow_yi"], round(tech["flow_yi"] - prev_tech["flow_yi"], 2))
+
+    def test_monitor_opt_in_band_timeline(self):
+        rows = self._v1_rows([("10:00", {"半导体": 8.0}), ("09:35", {"半导体": 5.0})])
+        result = self._monitor(rows, include_band_timeline=True)
+        self.assertIn("band_timeline", result)
+        # 节奏带 = 开盘首档 + 30 分钟锯：已采两锚在前，其余锚为缺档
+        band = result["band_timeline"]
+        self.assertEqual([p["snapshot_at"][-5:] for p in band[:2]], ["09:35", "10:00"])
+        self.assertFalse(band[0]["missing"])
+        self.assertFalse(band[1]["missing"])
+        self.assertTrue(all(p["missing"] for p in band[2:]))
+        self.assertIn("board_window_flows", result)
+
+    def test_monitor_opening_anchor_is_baseline_zero(self):
+        result = self._monitor(self._v1_rows([("09:35", {"半导体": 5.0})]))
+        flows = result["board_window_flows"]
+        self.assertEqual(flows["status"], "baseline_zero")
+        self.assertIsNone(flows["from"])
+        self.assertEqual(flows["to"], f"{self.DATE} 09:35")
+        self.assertEqual(flows["items"][0]["window_net_yi"], 5.0)
+        tech = next(f for f in result["camp_flows"] if f["camp"] == "technology")
+        self.assertEqual(tech["window_flow_yi"], tech["flow_yi"])  # 开盘首档基线为零：两者都等于当日累计
+
+    def test_monitor_gap_when_previous_bucket_row_missing(self):
+        # V1 网格：10:30 的邻档是 10:00；10:00 行缺失 → gap，全部窗口 None
+        rows = self._v1_rows([("10:30", {"半导体": 20.0}), ("09:35", {"半导体": 5.0})])
+        result = self._monitor(rows)
+        flows = result["board_window_flows"]
+        self.assertEqual(flows["status"], "gap")
+        self.assertIsNone(flows["from"])
+        self.assertEqual(flows["to"], f"{self.DATE} 10:30")
+        self.assertEqual([(i["sector"], i["today_net_yi"], i["window_net_yi"]) for i in flows["items"]],
+                         [("半导体", 20.0, None)])
+        tech = next(f for f in result["camp_flows"] if f["camp"] == "technology")
+        self.assertIsNone(tech["window_flow_yi"])  # 阵营窗口同样断档（同口径）
+
+    def test_historical_unavailable_ships_waiting_without_band_timeline(self):
+        with mock.patch.object(market_sources, "_read_sector_snapshots", return_value=[]), mock.patch.object(
+            market_sources, "get_eastmoney_sector_fund_snapshot",
+            return_value={"status": "degraded", "trade_date": self.DATE, "items": []},
+        ), mock.patch.object(
+            market_sources, "get_thsdk_auction_snapshot", return_value={"status": "unavailable"},
+        ):
+            result = market_sources.get_intraday_sector_monitor(
+                self.DATE, "2026-10-13", include_band_timeline=True,
+            )
+        self.assertEqual(result["status"], "historical_unavailable")
+        self.assertEqual(
+            result["board_window_flows"], {"status": "waiting", "from": None, "to": None, "items": []},
+        )
+        self.assertNotIn("band_timeline", result)
+
+    def test_decorate_response_adds_display_name_without_touching_cache(self):
+        import sector_alias
+
+        rows = self._v1_rows([("10:00", {"银行Ⅱ": 8.0, "CPO概念": 6.0}), ("09:35", {"银行Ⅱ": 5.0})])
+        result = self._monitor(rows)
+        cached_items = result["board_window_flows"]["items"]
+        self.assertTrue(all("sector_display" not in i for i in cached_items))
+        decorated = sector_alias.decorate_response({"board_window_flows": result["board_window_flows"]})
+        shown = {i["sector"]: i.get("sector_display") for i in decorated["board_window_flows"]["items"]}
+        self.assertEqual(shown, {"银行Ⅱ": "银行", "CPO概念": "共封装光学(CPO)"})
+        # 装饰逐层新建 dict：memo 里的共享结构不被原地修改
+        self.assertTrue(all("sector_display" not in i for i in cached_items))
+        self.assertIs(self._monitor(rows)["board_window_flows"]["items"], cached_items)
+
+
+class IntradayStateRouteBandOptInTest(unittest.TestCase):
+    """路由层：/market/intraday-state 默认省略 band_timeline，include_band_timeline
+    显式透传给 get_intraday_sector_monitor；board_window_flows 经 sector_alias 统一装饰。"""
+
+    def test_route_default_and_passthrough(self):
+        import inspect
+        import stocks_api
+        from fastapi import params
+
+        # FastAPI 声明默认 False：未传参即省略节奏带序列（省 ~112KB/分钟）
+        default = inspect.signature(stocks_api.market_intraday_state).parameters["include_band_timeline"].default
+        self.assertIsInstance(default, params.Query)
+        self.assertIs(default.default, False)
+
+        monitor_stub = {
+            "status": "ready", "trade_date": "2026-10-12",
+            "current_snapshot": {"status_label": "正常", "items": []},
+            "board_window_flows": {
+                "status": "ready", "from": "2026-10-12 09:35", "to": "2026-10-12 10:00",
+                "items": [{"sector": "银行Ⅱ", "today_net_yi": 8.0, "window_net_yi": 3.0}],
+            },
+        }
+        calls = []
+
+        def fake_monitor(trade_date, latest_trade_date, *, include_band_timeline=False):
+            calls.append((trade_date, latest_trade_date, include_band_timeline))
+            return dict(monitor_stub)
+
+        with mock.patch.object(
+            stocks_api.tc, "resolve_calendar_trade_date",
+            side_effect=lambda date_iso=None: (date_iso or "2026-10-13").replace("-", ""),
+        ), mock.patch.object(
+            stocks_api.tc.market_sources, "get_intraday_sector_monitor", side_effect=fake_monitor,
+        ), mock.patch("radar_ledger.get_sector_mainline_stats", return_value={}):
+            # 直调路由函数时 FastAPI 不会注入 Query 默认值（默认 False 由上面的签名断言锁定），显式传参
+            implicit = stocks_api.market_intraday_state(date="2026-10-12", include_band_timeline=False)
+            explicit = stocks_api.market_intraday_state(date="2026-10-12", include_band_timeline=True)
+
+        self.assertEqual(calls, [("2026-10-12", "2026-10-13", False), ("2026-10-12", "2026-10-13", True)])
+        self.assertNotIn("band_timeline", implicit)
+        # board_window_flows 由路由统一按列表撞名规则装饰显示名（单源不手填）
+        item = explicit["board_window_flows"]["items"][0]
+        self.assertEqual(item["sector_display"], "银行")
+        self.assertEqual(item["sector"], "银行Ⅱ")
+        # 装饰不回写监控载荷（memo 共享结构只读）
+        self.assertNotIn("sector_display", monitor_stub["board_window_flows"]["items"][0])
+
+
 class SnapshotTierMissingTest(unittest.TestCase):
     """tier 断供检测+拒收重试（2026-10-20 14:00 断点：三道防线同刻全穿，
     ready 收货无重试 → 点位永久空洞；14:10 主源已恢复，差的就是一次重试）。
@@ -1563,13 +1846,14 @@ class EastmoneyClistHostRotationTest(unittest.TestCase):
                 market_sources._fetch_market_amount_minutes("2026-10-22")
 
     def test_tencent_amount_minutes_diffing(self):
-        """腾讯原始解析：累计额差分 + qt[30] 交易日截取 + 行格式异常跳过。"""
+        """腾讯原始解析：累计额差分 + 交易日截取 + 行格式异常跳过（走 emhttp 单源多域）。"""
         from unittest.mock import patch
+        import emhttp
 
         payload = self._tencent_payload("sh000001")
-        with patch("requests.get") as fake_get:
-            fake_get.return_value.json.return_value = payload
+        with patch.object(emhttp, "get_tx_minute_json", return_value=payload) as fake_tx:
             date, minutes = market_sources._tencent_amount_minutes("sh000001")
+        fake_tx.assert_called_once_with("sh000001", timeout=8)
         self.assertEqual(date, "2026-10-22")
         self.assertEqual(minutes, {"09:30": 2000.0, "09:31": 500.0})
 

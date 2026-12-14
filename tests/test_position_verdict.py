@@ -151,8 +151,22 @@ def test_hold_when_clean():
     assert (c["verdict"], c["label"], c["reason"]) == ("hold", "持有", "")
 
 
-def test_hold_with_one_non_flow_negative():
-    assert _c(market=BAD_MARKET)["verdict"] == "hold"
+def test_single_negative_layer_downgrades_to_hold_watch_with_reason():
+    """2026-12-14 L2 审计：任意单层为负（大盘防守/弱于板块/疑似诱多）均不再给绿色无理由 hold。"""
+    c_mkt = _c(market=BAD_MARKET)
+    assert (c_mkt["verdict"], c_mkt["reason"]) == ("hold_watch", "大盘防守")
+    c_trap = _c(verdict="trap")
+    assert (c_trap["verdict"], c_trap["reason"]) == ("hold_watch", "疑似诱多")
+    c_sec = _c(sector=BAD_SECTOR)
+    assert (c_sec["verdict"], c_sec["reason"]) == ("hold_watch", "弱于板块")
+
+
+def test_flow_or_trap_plus_second_negative_upgrades_to_reduce():
+    """2026-12-14 L2 审计：主力连流出或疑似诱多叠加任意第二负票直降减仓。"""
+    c1 = _c(flow=BAD_FLOW, sector=BAD_SECTOR)
+    assert (c1["verdict"], c1["reason"]) == ("reduce", "主力连流出、弱于板块")
+    c2 = _c(verdict="trap", market=BAD_MARKET)
+    assert (c2["verdict"], c2["reason"]) == ("reduce", "疑似诱多、大盘防守")
 
 
 def test_hold_watch_when_flow_negative():
@@ -201,6 +215,23 @@ def test_record_only_from_1450_and_once_per_day(conn_factory):
 
 def test_record_skips_unknown(conn_factory):
     assert pvd.record_conclusions([_entry(verdict="unknown")], TODAY, "14:50", conn_factory) == 0
+
+
+def test_record_skips_consecutive_zombie_clear_but_records_new_trade_or_recovery(conn_factory):
+    """2026-12-14 L2 审计：同一笔持仓未平仓连日破防守价不重复写僵尸 clear；
+    恢复非 clear 后再破位、或平仓重开新 entry_date 再破位则正常入账。"""
+    e1 = {**_entry(verdict="clear"), "entry_date": "2026-11-10"}
+    assert pvd.record_conclusions([e1], "2026-11-13", "14:50", conn_factory) == 1
+    assert pvd.record_conclusions([e1], "2026-11-16", "14:50", conn_factory) == 0   # 同笔僵尸续记跳过
+    # 期间平仓后新开一笔持仓（entry_date 晚于上次 clear）再破位 → 正常记账
+    e_new = {**_entry(verdict="clear"), "entry_date": "2026-11-17"}
+    assert pvd.record_conclusions([e_new], "2026-11-18", "14:50", conn_factory) == 1
+    # 恢复 hold 后再次转 clear → 正常记账
+    assert pvd.record_conclusions([_entry(verdict="hold")], "2026-11-19", "14:50", conn_factory) == 1
+    assert pvd.record_conclusions([e_new], "2026-11-20", "14:50", conn_factory) == 1
+    assert [(r["date"], r["verdict"]) for r in _rows(conn_factory)] == [
+        ("2026-11-13", "clear"), ("2026-11-18", "clear"), ("2026-11-19", "hold"), ("2026-11-20", "clear"),
+    ]
 
 
 def _bars(*rows):
@@ -280,6 +311,82 @@ def test_stats_empty(conn_factory):
     stats = pvd.conclusion_stats(conn_factory)
     assert stats["groups"]["exit"] == {"n": 0, "days": 0, "mean_t1_net": None, "mean_t3_net": None}
     assert stats["verdict"] == "样本不足"
+    assert stats["zombie_clears_skipped"] == 0
+
+
+def test_stats_dedups_consecutive_zombie_clears(conn_factory):
+    """2026-12-14 L2 审计：同票连日未平仓僵尸 clear 只计首次转入，避免底部反弹污染 exit 组。"""
+    _seed_settled(conn_factory, [
+        ("2026-11-13", "600001", "clear", -7.0, -9.0),     # 首次破防守价 → 计入
+        ("2026-11-16", "600001", "clear", +1.0, +4.0),     # 僵尸续记 → 跳过
+        ("2026-11-17", "600001", "clear", +5.0, +12.0),    # 僵尸续记 → 跳过
+        ("2026-11-18", "600001", "hold", -2.0, -5.0),      # 恢复 hold → 计入
+        ("2026-11-19", "600001", "clear", -3.0, -5.0),     # 恢复后再破位 → 计入
+    ])
+    stats = pvd.conclusion_stats(conn_factory)
+    assert stats["zombie_clears_skipped"] == 2
+    assert stats["groups"]["exit"] == {"n": 2, "days": 2, "mean_t1_net": -5.0, "mean_t3_net": -7.0}
+    assert stats["groups"]["hold"] == {"n": 1, "days": 1, "mean_t1_net": -2.0, "mean_t3_net": -5.0}
+
+
+def test_stats_keeps_reentered_trade_and_unsettled_recovery_clear(conn_factory):
+    """2026-12-14 codex_review P1 回归：
+    1. 15 日内平仓重开新 entry_date 再破位，统计端须保留为独立 clear；
+    2. 两次 clear 之间存在未结算(settled=0)的 hold 恢复行，后一次 clear 须保留。"""
+    pvd.record_conclusions([], TODAY, "14:50", conn_factory)
+    conn = conn_factory()
+    # 场景 1：600001 11-13 clear（11-10建仓）→ 11-18 新开仓(entry_date=11-17) 再 clear
+    conn.execute(
+        "INSERT INTO position_verdict_ledger (date, code, name, hhmm, verdict, reason, price, votes_json,"
+        " entry_date, t1_ret_net, t3_ret_net, settled) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("2026-11-13", "600001", "", "14:50", "clear", "", 10, "{}", "2026-11-10", -4.0, -6.0, 1))
+    conn.execute(
+        "INSERT INTO position_verdict_ledger (date, code, name, hhmm, verdict, reason, price, votes_json,"
+        " entry_date, t1_ret_net, t3_ret_net, settled) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("2026-11-18", "600001", "", "14:50", "clear", "", 10, "{}", "2026-11-17", -2.0, -4.0, 1))
+    # 场景 2：600002 11-13 clear(settled=1) → 11-16 hold(settled=0) → 11-17 clear(settled=1)
+    conn.execute(
+        "INSERT INTO position_verdict_ledger (date, code, name, hhmm, verdict, reason, price, votes_json,"
+        " entry_date, t1_ret_net, t3_ret_net, settled) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("2026-11-13", "600002", "", "14:50", "clear", "", 10, "{}", "", -5.0, -7.0, 1))
+    conn.execute(
+        "INSERT INTO position_verdict_ledger (date, code, name, hhmm, verdict, reason, price, votes_json,"
+        " entry_date, t1_ret_net, t3_ret_net, settled) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("2026-11-16", "600002", "", "14:50", "hold", "", 10, "{}", "", None, None, 0))
+    conn.execute(
+        "INSERT INTO position_verdict_ledger (date, code, name, hhmm, verdict, reason, price, votes_json,"
+        " entry_date, t1_ret_net, t3_ret_net, settled) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("2026-11-17", "600002", "", "14:50", "clear", "", 10, "{}", "", -1.0, -3.0, 1))
+    conn.commit()
+    conn.close()
+
+    stats = pvd.conclusion_stats(conn_factory)
+    assert stats["zombie_clears_skipped"] == 0
+    assert stats["groups"]["exit"] == {"n": 4, "days": 3, "mean_t1_net": -3.0, "mean_t3_net": -5.0}
+
+
+def test_legacy_ledger_table_auto_migrates_entry_date(conn_factory):
+    """老库缺失 entry_date 列时自动迁移，不报错且正确去重。"""
+    conn = conn_factory()
+    conn.execute("""
+        CREATE TABLE position_verdict_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, code TEXT NOT NULL,
+            name TEXT DEFAULT '', hhmm TEXT DEFAULT '', verdict TEXT NOT NULL, reason TEXT DEFAULT '',
+            price REAL, votes_json TEXT DEFAULT '{}', t1_ret_net REAL, t3_ret_net REAL,
+            settled INTEGER DEFAULT 0, UNIQUE(date, code)
+        )
+    """)
+    conn.execute(
+        "INSERT INTO position_verdict_ledger (date, code, verdict, t1_ret_net, t3_ret_net, settled)"
+        " VALUES ('2026-11-13', '600001', 'clear', -6.0, -8.0, 1),"
+        "        ('2026-11-16', '600001', 'clear', +2.0, +5.0, 1)")
+    conn.commit()
+    conn.close()
+
+    stats = pvd.conclusion_stats(conn_factory)
+    assert stats["zombie_clears_skipped"] == 1
+    assert stats["groups"]["exit"]["n"] == 1
+    assert stats["groups"]["exit"]["mean_t1_net"] == -6.0
 
 
 # ---------------------------------------------------------------- 快照接入
@@ -367,6 +474,16 @@ def test_health_payload_carries_conclusion(conn_factory, quiet_sources):
     out = wh.build_health("600001", snapshot={"today": TODAY, "stocks": [_stock("600001", 10.5)]},
                           conn_factory=lambda: sqlite3.connect(":memory:"))
     assert out["conclusion"] is None                                     # 持仓层缺档 → 不下结论
+
+
+def test_held_codes_matches_suffixed_variants_and_uses_true_latest_status(conn_factory):
+    """2026-12-14 L2 审计：_held_codes 与 watch_health._holding_layer 同源支持 .SH/.SZ 后缀，
+    且跨裸码/带后缀多行按真正最新复盘日裁定持仓状态。"""
+    _reviews_db(conn_factory,
+                (1, "600001.SH", "2026-11-10", "holding", 10.0, 9.5, "2026-11-10", 3, "valid"),
+                (2, "000001", "2026-11-09", "holding", 10.0, 9.5, "2026-11-09", 3, "valid"),
+                (3, "000001.SZ", "2026-11-10", "exited", 10.0, 9.5, "2026-11-09", 3, "valid"))
+    assert pvd._held_codes(["600001", "000001"], conn_factory) == {"600001"}
 
 
 def test_stats_route(monkeypatch):

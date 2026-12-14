@@ -158,6 +158,16 @@ def _get_scan_schedule():
         schedule.append(("old_cycle_pullback", "老周期回捞", old_cycle_sync, 18 * 60 + 50, True))  # 18:50
     except Exception as exc:
         logger.warning("old_cycle_pullback_screener unavailable: %s", exc)
+    try:
+        # 贴线·核心低吸(#31，2026-12-10 拍板预注册)：当日涨停聚集最强线内紧贴 MA5 的
+        # 未涨停核心标的（不读判词，随涨停聚集自动轮动）。退潮分轨依赖当日脉搏行落库
+        # （P0 前置闸：未落库抛 ScanDataUnavailable 走链式重试，绝不盲出 live 票），
+        # 故排 18:35 档（#26 转折窗口首板 18:30 之后、脉搏链之后），
+        # needs_index_bar=True（脉搏链含指数口径，指数未发布不吃 probe_fallback 挂起）
+        from ma5_core_screener import sync_ma5_core_today as ma5_core_sync
+        schedule.append(("ma5_core", "贴线核心低吸", ma5_core_sync, 18 * 60 + 35, True))  # 18:35
+    except Exception as exc:
+        logger.warning("ma5_core_screener unavailable: %s", exc)
     return schedule
 
 

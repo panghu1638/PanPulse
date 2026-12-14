@@ -71,6 +71,15 @@ _EXTRA_PULSE_COLUMNS = {
 
 _verdict_cache: dict[str, tuple[float, dict]] = {}
 _verdict_cache_lock = threading.Lock()
+
+
+def invalidate_verdict_cache(trade_date: str | None = None) -> None:
+    """清理判词缓存（2026-12-08 Wave 4：17:25 主力资金落库后失效，防固化 15:15 预热假修复）。"""
+    with _verdict_cache_lock:
+        if trade_date is None:
+            _verdict_cache.clear()
+        else:
+            _verdict_cache.pop(trade_date, None)
 _VERDICT_CACHE_TTL_SECONDS = 120
 
 
@@ -325,7 +334,8 @@ def classify_emotion(m: dict, prev_phase: str) -> tuple[str, dict]:
         "fund_outflow_divergence": fund_outflow_div,
     }
 
-    if broad_oversold:
+    # 2026-12-08 Wave 4：仅冰点/退潮后的真超跌修复豁免资金流出拦截；非冰点/退潮阶段遭遇主力流出分歧不得穿透为 repair
+    if broad_oversold and (not fund_outflow_div or prev_phase in ("ice", "retreat")):
         return "repair", flags
 
     if m["limit_down_state"]:
@@ -1621,7 +1631,7 @@ async def run_market_verdict_scheduler(stop_event: asyncio.Event) -> None:
                 evaluated = await asyncio.to_thread(evaluate_posture_signals)
                 if evaluated:
                     logger.info("market_posture_evaluated rows=%s", evaluated)
-                scheduler_health.record_success("market_verdict")
+                await asyncio.to_thread(scheduler_health.record_success, "market_verdict")
         except asyncio.CancelledError:
             raise
         except Exception as exc:

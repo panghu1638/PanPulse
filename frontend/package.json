@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "d3-force": "3.0.1",
     "dayjs": "1.11.13",
     "echarts": "6.1.0",
     "echarts-for-react": "3.0.6",
@@ -22,6 +23,7 @@
     "react-dom": "18.3.1"
   },
   "devDependencies": {
+    "@types/d3-force": "3.0.10",
     "@types/node": "24.13.3",
     "@types/react": "18.3.3",
     "@types/react-dom": "18.3.0",

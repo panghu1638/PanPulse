@@ -191,6 +191,150 @@ class PersistGateTest(unittest.TestCase):
         self.assertEqual(peak, 1037.0)
         self.assertTrue(drf.is_giveback_day(peak, close))
 
+class BalanceShadowColumnsTest(unittest.TestCase):
+    """2026-12-10 实证法庭 4 个只读 shadow 列：存量表补列、落库/冲突更新、聚合单源调用与异常容错。"""
+
+    SHADOW = {
+        "sync_fade_20m_triggered": 1,
+        "sync_fade_20m_time": "10:20",
+        "sync_fade_20m_fwd_pct": -0.7,
+        "weight_growth_tear_pct": 0.31,
+    }
+
+    def _legacy_conn(self):
+        """老结构表（无 shadow 列）：验证 _ensure_table 的 ALTER 补列路径。"""
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.execute("""CREATE TABLE daily_regime_features (
+            trade_date TEXT PRIMARY KEY, open_reception INTEGER, intraday_rally_pct REAL,
+            close_width INTEGER, top_streak INTEGER, amount_yi REAL, vol_ratio REAL,
+            promotion_rate REAL, main_net_yi REAL, morning_peak_yi REAL, tail_giveback_pct REAL,
+            pre_holiday_day INTEGER, next_index_pct REAL, next_open_reception INTEGER,
+            updated_at TEXT NOT NULL)""")
+        return conn
+
+    def test_ensure_table_adds_four_shadow_columns_to_legacy_table(self):
+        self.assertEqual(drf.SHADOW_FEATURE_KEYS, (
+            "sync_fade_20m_triggered", "sync_fade_20m_time", "sync_fade_20m_fwd_pct", "weight_growth_tear_pct",
+        ))
+        conn = self._legacy_conn()
+        before = {r[1] for r in conn.execute("PRAGMA table_info(daily_regime_features)")}
+        self.assertFalse(set(drf.SHADOW_FEATURE_KEYS) & before)
+        drf._ensure_table(conn)
+        after = {r[1] for r in conn.execute("PRAGMA table_info(daily_regime_features)")}
+        self.assertTrue(set(drf.SHADOW_FEATURE_KEYS) <= after)
+        drf._ensure_table(conn)  # 幂等：二次执行不抛错
+        self.assertEqual({r[1] for r in conn.execute("PRAGMA table_info(daily_regime_features)")}, after)
+        types = {r[1]: r[2].upper() for r in conn.execute("PRAGMA table_info(daily_regime_features)")}
+        self.assertEqual(types["sync_fade_20m_triggered"], "INTEGER")
+        self.assertEqual(types["sync_fade_20m_time"], "TEXT")
+        self.assertEqual(types["sync_fade_20m_fwd_pct"], "REAL")
+        self.assertEqual(types["weight_growth_tear_pct"], "REAL")
+        # 新建表同样含 4 列（_CREATE_SQL 与补列字典同源一致）
+        fresh = sqlite3.connect(":memory:")
+        fresh.row_factory = sqlite3.Row
+        drf._ensure_table(fresh)
+        self.assertTrue(set(drf.SHADOW_FEATURE_KEYS) <= {r[1] for r in fresh.execute("PRAGMA table_info(daily_regime_features)")})
+        conn.close()
+        fresh.close()
+
+    def test_upsert_features_inserts_and_updates_shadow_columns(self):
+        conn = self._legacy_conn()
+        drf._ensure_table(conn)
+        base = {"trade_date": "2026-11-20", "open_reception": 5, "intraday_rally_pct": 0.4,
+                "close_width": 52, "top_streak": 5, "amount_yi": 15000.0, "vol_ratio": 0.9,
+                "promotion_rate": 12.0, "main_net_yi": -226.0, "morning_peak_yi": 30.0,
+                "tail_giveback_pct": 256.0, "pre_holiday_day": 2,
+                "next_index_pct": None, "next_open_reception": None}
+        drf.upsert_features(conn, {**base, **self.SHADOW})
+        row = conn.execute("SELECT * FROM daily_regime_features WHERE trade_date='2026-11-20'").fetchone()
+        for key, value in self.SHADOW.items():
+            self.assertEqual(row[key], value)
+        self.assertIsNotNone(row["updated_at"])
+
+        # 冲突更新：shadow 列随重算覆盖（非 COALESCE 留旧值）；next_* 滞后列仍保留已回填值
+        conn.execute("UPDATE daily_regime_features SET next_index_pct=1.23 WHERE trade_date='2026-11-20'")
+        drf.upsert_features(conn, {**base, "sync_fade_20m_triggered": 0, "sync_fade_20m_time": None,
+                                   "sync_fade_20m_fwd_pct": None, "weight_growth_tear_pct": -2.62})
+        row = conn.execute("SELECT * FROM daily_regime_features WHERE trade_date='2026-11-20'").fetchone()
+        self.assertEqual(row["sync_fade_20m_triggered"], 0)
+        self.assertIsNone(row["sync_fade_20m_time"])
+        self.assertIsNone(row["sync_fade_20m_fwd_pct"])
+        self.assertEqual(row["weight_growth_tear_pct"], -2.62)
+        self.assertEqual(row["next_index_pct"], 1.23)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM daily_regime_features").fetchone()[0], 1)
+
+        # 旧调用方不传 shadow 键：features.get 缺省 None，不抛错
+        drf.upsert_features(conn, base)
+        row = conn.execute("SELECT * FROM daily_regime_features WHERE trade_date='2026-11-20'").fetchone()
+        self.assertIsNone(row["sync_fade_20m_triggered"])
+        self.assertIsNone(row["weight_growth_tear_pct"])
+        conn.close()
+
+    def _patched_build_env(self, tmp_db_path, shadow_value, shadow_effect=None):
+        """隔离聚合环境：临时库 + 三张源表 + 外部源全 mock。"""
+        import limit_pool_snapshots as lps
+
+        def _conn():
+            c = sqlite3.connect(tmp_db_path)
+            c.row_factory = sqlite3.Row
+            return c
+
+        real_conn = _conn()
+        real_conn.execute("""CREATE TABLE IF NOT EXISTS market_pulse_history (
+            trade_date TEXT PRIMARY KEY, amount_yi REAL, promotion_rate REAL)""")
+        real_conn.execute("""CREATE TABLE IF NOT EXISTS market_limit_snapshots (
+            trade_date TEXT, bucket_ts TEXT, direction TEXT, total INTEGER,
+            symbols TEXT, streaks TEXT, updated_at TEXT,
+            PRIMARY KEY (trade_date, bucket_ts, direction))""")
+        real_conn.execute("""CREATE TABLE IF NOT EXISTS market_sector_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, trade_date TEXT, snapshot_key TEXT, source TEXT,
+            payload TEXT, created_at TEXT, UNIQUE(trade_date, snapshot_key, source))""")
+        real_conn.execute("INSERT OR REPLACE INTO market_pulse_history VALUES ('2026-11-20', 15000.0, 12.0)")
+        real_conn.commit()
+        real_conn.close()
+
+        shadow = mock.Mock(side_effect=shadow_effect, return_value=shadow_value)
+        empty_df = mock.Mock()
+        empty_df.empty = True
+        patches = [
+            mock.patch.object(drf, "get_conn", side_effect=_conn),
+            mock.patch.object(lps, "open_reception_width", return_value=7),
+            mock.patch.object(drf.tc.pro, "index_daily", return_value=empty_df),
+            mock.patch.object(drf.sector_balance_timeline, "compute_daily_balance_shadow_features", shadow),
+        ]
+        return patches, shadow
+
+    def test_build_daily_features_fills_shadow_columns_from_single_source(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            patches, shadow = self._patched_build_env(str(Path(tmp) / "shadow.db"), dict(self.SHADOW))
+            with patches[0], patches[1], patches[2], patches[3]:
+                feats = drf.build_daily_features("2026-11-20")
+            shadow.assert_called_once()
+            args = shadow.call_args[0]
+            self.assertEqual(args[1], "2026-11-20")
+            self.assertTrue(hasattr(args[0], "execute"))  # 首参为同一聚合连接
+        for key, value in self.SHADOW.items():
+            self.assertEqual(feats[key], value)
+        # 既有列不受影响
+        self.assertEqual(feats["open_reception"], 7)
+        self.assertEqual(feats["trade_date"], "2026-11-20")
+
+    def test_build_daily_features_tolerates_shadow_failure(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            patches, _shadow = self._patched_build_env(
+                str(Path(tmp) / "shadow_fail.db"), None, shadow_effect=RuntimeError("boom"),
+            )
+            with patches[0], patches[1], patches[2], patches[3], \
+                 self.assertLogs(drf.logger, level="ERROR") as logs:
+                feats = drf.build_daily_features("2026-11-20")
+        self.assertTrue(any("daily_features_balance_shadow_failed" in line for line in logs.output))
+        for key in drf.SHADOW_FEATURE_KEYS:
+            self.assertIsNone(feats[key])
+        self.assertEqual(feats["open_reception"], 7)  # 其余日特征照常产出
+
 
 if __name__ == "__main__":
     unittest.main()

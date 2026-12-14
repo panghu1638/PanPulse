@@ -86,6 +86,14 @@ function NewsSceneCard({
       <div className="news-scene-meta">
         <span className="news-dot" style={{ background: color }} />
         <span className="news-source" style={{ color }}>{item.source}</span>
+        {(item.corroborating_sources?.length ?? 0) >= 2 && (
+          <span
+            className="news-corroborate-badge"
+            title={`多源印证：${item.corroborating_sources!.join(" / ")}`}
+          >
+            {item.corroborating_sources!.length}源印证
+          </span>
+        )}
         <span className="news-time">{timeAgo(item.pub_date, showDate)}</span>
       </div>
       <p className="news-title">{item.title}</p>
@@ -177,17 +185,19 @@ function RealtimeNewsPanelInner({
   const [view, setView] = useState<NewsView>("story");
   const [activeChapterId, setActiveChapterId] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
+  const [expandedChapters, setExpandedChapters] = useState<Record<string, boolean>>({});
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const fetchSeqRef = useRef(0);
 
   const normalizedKeyword = keyword.trim().toLowerCase();
   const filteredItems = useMemo(() => {
     const items = data?.items ?? [];
+    // 2026-12-09 L2 进化审 P0-2：服务端已按 range 过滤全池，保留 withinRange 做前端兜底；
+    // 移除粗暴 .slice(0, 200) 避免腰斩今天早盘快讯，章节与速览均基于全量 filteredItems 计算
     return items
       .filter((item) => withinRange(item.pub_date, range))
-      .filter((item) => !normalizedKeyword || `${item.title} ${item.detail}`.toLowerCase().includes(normalizedKeyword))
-      // 历史池最多回 500 条：渲染截断，避免长列表拖垮 DOM
-      .slice(0, 200);
+      .filter((item) => !normalizedKeyword || `${item.title} ${item.detail}`.toLowerCase().includes(normalizedKeyword));
   }, [data, normalizedKeyword, range]);
 
   const chapters = useMemo(() => buildNewsChapters(filteredItems), [filteredItems]);
@@ -203,27 +213,36 @@ function RealtimeNewsPanelInner({
     [chapters],
   );
 
-  const fetchNews = useCallback(async () => {
+  const fetchNews = useCallback(async (targetRange: NewsRange = range, force = false) => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      const result = await getRealtimeNews();
-      setData(result);
+      const result = await getRealtimeNews({ range: targetRange, force });
+      if (seq === fetchSeqRef.current) {
+        setData(result);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "快讯获取失败");
+      if (seq === fetchSeqRef.current) {
+        setError(err instanceof Error ? err.message : "快讯获取失败");
+      }
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [range]);
 
   useEffect(() => {
-    fetchNews();
-  }, [fetchNews]);
+    fetchNews(range, false);
+  }, [fetchNews, range]);
 
   useEffect(() => {
-    const timer = window.setInterval(fetchNews, 60_000);
+    const timer = window.setInterval(() => {
+      void fetchNews(range, false);
+    }, 60_000);
     return () => clearInterval(timer);
-  }, [fetchNews]);
+  }, [fetchNews, range]);
 
   // 滚动揭示：场景卡进入视口一次性淡入上移；无 IntersectionObserver 的老设备直接全显（静态分段降级）。
   // 依赖必须带 view：切「电报流」再切回「故事章节」会整体重挂载场景卡（data-reveal
@@ -249,7 +268,7 @@ function RealtimeNewsPanelInner({
     );
     stage.querySelectorAll("[data-reveal]:not(.is-revealed)").forEach((el) => observer.observe(el));
     return () => observer.disconnect();
-  }, [chapters, view]);
+  }, [chapters, view, expandedChapters]);
 
   // 滚动进度条 + 当前线索：一个 rAF 节流的滚动处理器双职（进度=故事位置，章节=分镜位置）
   useEffect(() => {
@@ -315,11 +334,15 @@ function RealtimeNewsPanelInner({
     }
   }, [chapters, jumpChapter, scrollToChapter]);
 
-  // 换日期范围/搜索词=换一个故事，回到开场
+  // 换日期范围/搜索词=换一个故事，回到开场并重置单章展开状态
   useEffect(() => {
     stageRef.current?.scrollTo({ top: 0 });
     setActiveChapterId(null);
+    setExpandedChapters({});
   }, [range, normalizedKeyword]);
+
+  const CHAPTER_ITEM_FOLD = 40;
+  const poolTotal = data?.pool_total ?? data?.total ?? 0;
 
   return (
     <div className="realtime-news-panel">
@@ -329,8 +352,9 @@ function RealtimeNewsPanelInner({
           <div>
             <strong>财经快讯</strong>
             <small>
-              符合规则的重点信息 {data?.total ?? 0} 条
-              {normalizedKeyword && data ? ` · 匹配 ${filteredItems.length} 条` : ""}
+              符合规则的重点信息 {filteredItems.length} 条
+              {poolTotal > filteredItems.length ? ` · 7日池 ${poolTotal} 条` : ""}
+              {normalizedKeyword && data ? ` · 搜索过滤` : ""}
               {data ? ` · 更新于 ${data.updated_at.slice(11, 16)}` : ""}
             </small>
           </div>
@@ -389,7 +413,7 @@ function RealtimeNewsPanelInner({
           <button
             type="button"
             className="btn btn-light"
-            onClick={fetchNews}
+            onClick={() => void fetchNews(range, true)}
             disabled={loading}
             title="刷新重点快讯"
           >
@@ -529,25 +553,41 @@ function RealtimeNewsPanelInner({
                 </div>
               </section>
 
-              {chapters.map((chapter) => (
-                <section className="news-chapter" data-chapter-section={chapter.id} key={chapter.id}>
-                  <header className="news-chapter-head">
-                    <span className="news-chapter-keyword">{chapter.keyword}</span>
-                    <span className="news-chapter-count">{chapter.items.length} 条</span>
-                    <span className="news-chapter-range">{chapter.timeRange}</span>
-                  </header>
-                  {chapter.items.map((item, index) => (
-                    <NewsSceneCard
-                      key={`${item.source}-${item.timestamp}-${item.title}`}
-                      item={item}
-                      index={index}
-                      showDate={chapter.spanDays}
-                      onPickStock={onPickStock}
-                      onPickSector={onPickSector}
-                    />
-                  ))}
-                </section>
-              ))}
+              {chapters.map((chapter) => {
+                const isExpanded = Boolean(expandedChapters[chapter.id]);
+                const visibleItems = !isExpanded && chapter.items.length > CHAPTER_ITEM_FOLD
+                  ? chapter.items.slice(0, CHAPTER_ITEM_FOLD)
+                  : chapter.items;
+                const hiddenCount = chapter.items.length - visibleItems.length;
+                return (
+                  <section className="news-chapter" data-chapter-section={chapter.id} key={chapter.id}>
+                    <header className="news-chapter-head">
+                      <span className="news-chapter-keyword">{chapter.keyword}</span>
+                      <span className="news-chapter-count">{chapter.items.length} 条</span>
+                      <span className="news-chapter-range">{chapter.timeRange}</span>
+                    </header>
+                    {visibleItems.map((item, index) => (
+                      <NewsSceneCard
+                        key={`${item.source}-${item.timestamp}-${item.title}`}
+                        item={item}
+                        index={index}
+                        showDate={chapter.spanDays}
+                        onPickStock={onPickStock}
+                        onPickSector={onPickSector}
+                      />
+                    ))}
+                    {hiddenCount > 0 && (
+                      <button
+                        type="button"
+                        className="news-load-more"
+                        onClick={() => setExpandedChapters((prev) => ({ ...prev, [chapter.id]: true }))}
+                      >
+                        展开本线索其余 {hiddenCount} 条
+                      </button>
+                    )}
+                  </section>
+                );
+              })}
             </div>
           </div>
         )}

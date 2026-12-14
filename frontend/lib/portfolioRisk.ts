@@ -59,6 +59,7 @@ export function calculatePortfolioRisk({
   reviews,
   current,
   pool,
+  settings,
   market,
   quote,
   date,
@@ -74,6 +75,7 @@ export function calculatePortfolioRisk({
   const holdings = latestReviews(reviews, current, date).filter((item) => item.position_status === "holding");
   const poolBySymbol = new Map(pool.map((item) => [item.symbol, item]));
   let breachedStopCount = 0;
+  let stopRiskYuan = 0;
 
   holdings.forEach((item) => {
     const poolItem = poolBySymbol.get(item.symbol);
@@ -89,6 +91,12 @@ export function calculatePortfolioRisk({
     const stop = (item.stop_price || 0) > 0 ? item.stop_price! : item.initial_stop_price || 0;
     if (stop > 0 && currentPrice != null && currentPrice <= stop) {
       breachedStopCount += 1;
+    }
+    const cost = item.holding_cost || 0;
+    if (stop > 0 && cost > stop) {
+      const unit = item.position_unit_amount && item.position_unit_amount > 0 ? item.position_unit_amount : 100000;
+      const capital = unit * Math.max(item.current_position || 0, 0) / 100;
+      stopRiskYuan += capital * (cost - stop) / cost;
     }
   });
 
@@ -113,6 +121,26 @@ export function calculatePortfolioRisk({
   if (breachedStopCount > 0) blockers.push(`${breachedStopCount}只持仓已跌破防守价，必须优先退出`);
   if (exposurePct != null && exposurePct > exposureLimitPct + 0.01) {
     blockers.push(`总仓位${exposurePct.toFixed(1)}%，超过${market?.suggested_emotion || "当前环境"}${exposureLimitPct}%上限`);
+  }
+
+  // 2026-12-08 进化审 Wave 2：与后端 _account_gate_state 对齐三条 RiskSettings 账户级熔断
+  // （此前 settings 仅在类型声明中存在却未解构，致三条熔断在前端静默失效）
+  const equity = Number(settings?.account_equity_yuan || 0);
+  const maxPortfolioStopLossPct = Number(settings?.max_portfolio_stop_loss_pct || 2);
+  if (equity > 0 && (stopRiskYuan / equity) * 100 > maxPortfolioStopLossPct) {
+    blockers.push(`账户止损风险超上限（${((stopRiskYuan / equity) * 100).toFixed(2)}% > ${maxPortfolioStopLossPct}%）`);
+  }
+  if (settings?.status_date === date && equity > 0) {
+    const dailyLimitPct = Number(settings?.daily_loss_limit_pct || 2);
+    const dailyPnl = Number(settings?.daily_pnl_yuan || 0);
+    if (dailyPnl <= -(equity * dailyLimitPct) / 100) {
+      blockers.push(`当日亏损触发${dailyLimitPct}%熔断`);
+    }
+  }
+  const weeklyDrawdownPct = Number(settings?.weekly_drawdown_pct || 0);
+  const weeklyLimitPct = Number(settings?.weekly_drawdown_limit_pct || 5);
+  if (weeklyDrawdownPct > 0 && weeklyDrawdownPct >= weeklyLimitPct) {
+    blockers.push(`周回撤${weeklyDrawdownPct.toFixed(1)}%触发${weeklyLimitPct}%熔断`);
   }
 
   return {

@@ -57,14 +57,16 @@ describe("standalone intraday rhythm page", () => {
   });
 
   it("fetches limit pools once at page level and shares them across panels", () => {
-    // 2026-08-30 池单源化：情绪面板不再自拉当日 up/broken 池（唯一保留的
-    // getMarketLimitPool 调用是 C 题材接力的昨日对照基准），也不再自建轮询
+    // 2026-08-30 池单源化：情绪面板不再自拉当日 up/broken 池，也不再自建轮询
+    // 2026-12-09 瘦身主包：右栏「题材聚集·接力对照」下线，原唯一保留的 getMarketLimitPool
+    // （题材接力昨日对照基准）随之退场——情绪面板零池请求，页面也不再传 sharedPrevPool
     const source = readFileSync(pageUrl, "utf8");
     const sentiment = readFileSync(new URL("../components/intraday/IntradaySentimentPanel.tsx", import.meta.url), "utf8");
     expect(source).toContain("useLiveLimitPools(date, todayIsTradingDay)");
-    expect(source).toContain("<IntradaySentimentPanel date={date} pools={pools} sharedPrevPool={sharedPrevPool} />");
+    expect(source).toContain("<IntradaySentimentPanel date={date} pools={pools} />");
+    expect(source).not.toContain("sharedPrevPool={");
     expect(source).toContain("<LiveCoreLadder pools={pools} date={date} onPickStock={onPickReviewStock} />");
-    expect(sentiment.match(/getMarketLimitPool\(/g)).toHaveLength(1);
+    expect(sentiment).not.toContain("getMarketLimitPool("); // 调用点绝迹（头注释可提及）
     expect(sentiment).not.toContain("window.setInterval");
   });
 

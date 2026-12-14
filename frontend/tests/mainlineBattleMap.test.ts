@@ -81,10 +81,12 @@ describe("MainlineBattleMap", () => {
 
   it("waits for sector-fund evidence before declaring the map empty", () => {
     const dashboard = readFileSync(new URL("../components/MarketHeatDashboard.tsx", import.meta.url), "utf8");
+    const cockpit = readFileSync(new URL("../components/market-heat/cockpit/OverviewCockpitWorkspace.tsx", import.meta.url), "utf8");
 
     expect(dashboard).toContain("const mainlineBattleLoading = workbench.loading");
     expect(dashboard).toContain("decisionItems.length === 0 && technologyFlowLoading");
-    expect(dashboard).toContain("loading={mainlineBattleLoading}");
+    expect(dashboard).toContain("mainlineBattleLoading={mainlineBattleLoading}");
+    expect(cockpit).toContain("loading={mainlineBattleLoading}");
   });
 
   it("always reserves an invalidation line when battle-plan evidence is missing", () => {

@@ -264,6 +264,13 @@ def build_theme_events(
         if source["source"] not in event["source_keys"]:
             event["sources"].append(source)
             event["source_keys"].add(source["source"])
+        # 2026-12-09 L2 进化审 P1-7：快讯跨源聚簇后将印证来源回喂 source_keys，
+        # 保持多源印证分（source_count）不因去重合并而下降。
+        for extra_src in raw.get("corroborating_sources") or []:
+            extra_name = str(extra_src or "").strip()
+            if extra_name and extra_name not in event["source_keys"]:
+                event["sources"].append({**source, "source": extra_name})
+                event["source_keys"].add(extra_name)
         event["matched_entities"] = sorted(set(event["matched_entities"]).union(entities))
         event["matched_signals"] = sorted(set(event["matched_signals"]).union(signals))
         if timestamp < event["at_ms"]:

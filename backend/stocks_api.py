@@ -177,6 +177,36 @@ def market_decision_workbench(
         raise HTTPException(status_code=500, detail="获取判词工作台失败，请稍后重试")
 
 
+@router.get("/market/sector-balance-timeline")
+def market_sector_balance_timeline(
+    date: Optional[str] = Query(None, description="YYYY-MM-DD，默认最新板块快照日"),
+    mode: str = Query("full", description="full=26档全量 | intraday_delta=盘中轻量边际增量"),
+):
+    """板块多空制衡力场（Balance Bubbles）只读 26 档分时快照与峰谷回落聚合。
+
+    纯读本地 reviews.db（market_sector_snapshots + market_limit_snapshots），零外部源。
+    mode=full：26 档全量（主页原版，缓存键 sector-balance-timeline:* 不变）；
+    mode=intraday_delta：盘中特别版精简载荷（最新有效帧 + 近 20 分钟边际，单次 JSON < 60KB）。
+    """
+    resolved_mode = mode if isinstance(mode, str) else "full"
+    if resolved_mode not in ("full", "intraday_delta"):
+        raise HTTPException(status_code=400, detail="mode 仅支持 full 或 intraday_delta")
+    try:
+        import sector_balance_timeline
+
+        if resolved_mode == "intraday_delta":
+            payload = sector_balance_timeline.get_intraday_balance_delta(date)
+        else:
+            # 原版路径原样保留：仅传位置参数 date，不追加关键字（既有单测直接调用兼容）
+            payload = sector_balance_timeline.get_sector_balance_timeline(date)
+        return sector_alias.decorate_response(payload)
+    except ValueError as invalid:
+        raise HTTPException(status_code=400, detail=str(invalid))
+    except Exception:
+        logger.exception("获取板块多空制衡时序失败")
+        raise HTTPException(status_code=500, detail="获取板块多空制衡时序失败，请稍后重试")
+
+
 @router.get("/market/verification-matrix")
 def market_verification_matrix(
     date: Optional[str] = Query(None, description="YYYY-MM-DD，自动回退到最近交易日"),
@@ -239,9 +269,30 @@ def market_board_stocks(
     board_code: str,
     limit: int = Query(12, ge=5, le=30),
 ):
-    """指定细分板块的当日领涨个股。"""
+    """指定细分板块的当日领涨个股。
+
+    2026-12-09 L2 进化审 P0-1：当东财实时源冷却且本地成分无归档时，返回结构化
+    降级空态（degraded=True, stocks=[]）而非抛 500 刷屏报错。
+    """
     try:
         return tc.get_market_board_stocks(board_code, limit)
+    except ValueError as invalid:
+        raise HTTPException(status_code=400, detail=str(invalid))
+    except RuntimeError as degraded_err:
+        msg = str(degraded_err)
+        if "板块成分无档" in msg or "cooldown" in msg.lower():
+            clean_code = str(board_code or "").upper().strip()
+            logger.warning("market_board_stocks_degraded_empty board=%s detail=%s", clean_code, msg)
+            return {
+                "board_code": clean_code,
+                "total": 0,
+                "stocks": [],
+                "source": "unavailable",
+                "degraded": True,
+                "detail": "实时源冷却且本地成分无归档，暂无法展开该板成分股",
+            }
+        logger.exception("获取板块个股失败")
+        raise HTTPException(status_code=500, detail="获取板块个股失败，请稍后重试")
     except Exception:
         logger.exception("获取板块个股失败")
         raise HTTPException(status_code=500, detail="获取板块个股失败，请稍后重试")
@@ -332,8 +383,15 @@ def _limit_pool_response(date: str | None, direction: str, limit: int) -> dict:
     try:
         pool = tc.get_market_limit_pool(date, direction, limit)
     except Exception:
-        # 东财断供（历史日期超出接口回看窗口）：回退本地收盘存档
+        # 东财断供（熔断或历史日期超出回看窗口）：依次回退本地收盘存档 → 当日 5 分钟桶末桶
         pool = _archived_limit_pool_fallback(date, direction, limit)
+        if pool is None and date:
+            try:
+                import limit_pool_snapshots
+
+                pool = limit_pool_snapshots.get_latest_bucket_pool(date[:10], direction, limit)
+            except Exception:
+                pool = None
         if pool is None:
             raise
     if not pool.get("total") and date:
@@ -874,6 +932,7 @@ def market_sector_stocks(
 @router.get("/market/intraday-state")
 def market_intraday_state(
     date: Optional[str] = Query(None, description="YYYY-MM-DD，自动回退到最近交易日"),
+    include_band_timeline: bool = Query(False, description="是否附带30分钟节奏带聚合序列（默认省略）"),
 ):
     """Persist and compare 30-minute technology/defense snapshots during trading hours."""
     try:
@@ -882,6 +941,7 @@ def market_intraday_state(
         monitor = tc.market_sources.get_intraday_sector_monitor(
             tc._format_date(requested),
             tc._format_date(latest),
+            include_band_timeline=include_band_timeline,
         )
         # current_snapshot 与 /market/sector-radar 同源，但该路由合并了 mainline_stats
         # 并做板块别名装饰，这里不补的话：前端盘中轮询用本路由覆盖 radarSnapshot 后，
@@ -907,9 +967,10 @@ def market_intraday_state(
 
 @router.get("/market/index-trends")
 def market_index_trends():
-    """三指数盘中分时条（上证/深成/创业板，东财 trends2 secid 口径）。
+    """四指数盘中分时条（上证/深成/创业板/上证50，东财 trends2 主源 + 腾讯 minute 备源）。
 
     03 作战一屏阶段 2（2026-10-02）**唯一获批的新上游**：60s 内存缓存；
+    2026-12-08 拍板补入上证50（000016.SH）及分时均线。
     盘中返回当日线（session=live），非交易时段返回最近交易日全天线
     （session=closed）；失败/失配 HTTP 200 + 同构 degraded（不补零、
     不半指数混真——market-source-degradation spec）。
@@ -921,6 +982,77 @@ def market_index_trends():
     except Exception:
         logger.exception("获取指数分时失败")
         raise HTTPException(status_code=500, detail="获取指数分时失败，请稍后重试")
+
+
+@router.get("/market/intraday-reversal-unlock")
+def market_intraday_reversal_unlock(
+    date: str = Query(None, description="YYYY-MM-DD，默认当日"),
+    cutoff: str = Query(None, description="可选回放截断时刻 HH:MM"),
+):
+    """退潮日盘中真反转 5 闸试错解禁评估（2026-12-08 拍板）。"""
+    import intraday_reversal_unlock
+
+    try:
+        return intraday_reversal_unlock.build_intraday_reversal_unlock(
+            trade_date=date,
+            cutoff_hhmm=cutoff,
+            persist_ledger=cutoff is None,
+        )
+    except tc.TushareTokenRequiredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception:
+        logger.exception("获取盘中反转5闸评估失败")
+        raise HTTPException(status_code=500, detail="获取盘中反转评估失败，请稍后重试")
+
+
+@router.get("/market/openclaw-intraday-brief")
+def market_openclaw_intraday_brief(
+    date: Optional[str] = Query(None, description="YYYY-MM-DD，默认最近交易日"),
+    cutoff: Optional[str] = Query(None, description="可选截断时刻 HH:MM（如 11:30）"),
+):
+    """盘中单源轻量只读简报（2026-12-08 P1）。"""
+    import openclaw_brief
+
+    try:
+        return openclaw_brief.build_openclaw_intraday_brief(date=date, cutoff=cutoff)
+    except tc.TushareTokenRequiredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception:
+        logger.exception("获取盘中轻量简报失败")
+        raise HTTPException(status_code=500, detail="获取盘中简报失败，请稍后重试")
+
+
+@router.get("/market/daily-plan-sync")
+def market_daily_plan_sync(
+    date: Optional[str] = Query(None, description="YYYY-MM-DD，默认今日"),
+    moment: Optional[str] = Query(None, description="可选时点标记 0925/0940/1030/1400"),
+):
+    """跨日作战计划唯一真源只读对照 + Plan A/B1/B2/C 应对状态机（2026-12-14 Shape B）。"""
+    import daily_plan_sync
+
+    try:
+        return daily_plan_sync.build_daily_plan_sync(date=date, moment=moment, persist_shadow=False)
+    except tc.TushareTokenRequiredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception:
+        logger.exception("获取跨日作战计划实时对照失败")
+        raise HTTPException(status_code=500, detail="获取跨日作战计划对照失败，请稍后重试")
+
+
+@router.post("/market/daily-plan", dependencies=[Depends(require_local_write)])
+def market_daily_plan_save(payload: dict = Body(...)):
+    """写入跨日作战计划至唯一真源 daily_battle_plans（仅本机写防护放行）。"""
+    import daily_plan_sync
+
+    try:
+        return daily_plan_sync.save_daily_plan(payload)
+    except tc.TushareTokenRequiredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        logger.exception("写入跨日作战计划失败")
+        raise HTTPException(status_code=500, detail="写入跨日作战计划失败，请稍后重试")
 
 
 # ---------------- 形态猎人（10-01-shape-hunter）：全市场形态实验室 ----------------

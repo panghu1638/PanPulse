@@ -124,6 +124,7 @@ export default function SkyeyeFeedPanel({
   todayIsTradingDay,
   refreshTick,
   onPickStock,
+  onEvents,
 }: {
   date: string;
   todayIsTradingDay?: boolean | null;
@@ -131,12 +132,18 @@ export default function SkyeyeFeedPanel({
   refreshTick?: number;
   /** 行内个股直达个股复盘（盘中页跨页通道，未传退化为纯文本） */
   onPickStock?: (symbol: string, name: string) => void;
+  /** 2026-12-08 Wave B：上抛事件流供播报引擎消费（零新增请求） */
+  onEvents?: (events: SkyeyeEvent[], feedDate: string) => void;
 }) {
   const [data, setData] = useState<SkyeyeFeedResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [filter, setFilter] = useState<"all" | SkyeyeKind>("all");
   const generationRef = useRef(0);
+  const onEventsRef = useRef(onEvents);
+  useEffect(() => {
+    onEventsRef.current = onEvents;
+  }, [onEvents]);
 
   const load = useCallback(async (tradeDate: string) => {
     const generation = ++generationRef.current;
@@ -146,6 +153,7 @@ export default function SkyeyeFeedPanel({
       const result = await getSkyeyeFeed(tradeDate);
       if (generation !== generationRef.current) return;
       setData(result);
+      onEventsRef.current?.(result.events ?? [], result.date || tradeDate);
     } catch (loadError) {
       if (generation !== generationRef.current) return;
       setError((loadError as Error).message || "天眼流暂时不可用");

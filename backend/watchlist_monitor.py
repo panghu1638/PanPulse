@@ -40,7 +40,6 @@ from datetime import datetime, time as dt_time
 from zoneinfo import ZoneInfo
 
 import emhttp
-import vwap_fade
 from db import ensure_columns, get_conn
 import scheduler_health  # P0-4：调度链健康账本（静默失败可观测）
 
@@ -205,6 +204,32 @@ def record_ths_mainnet(code: str, value: float | None, today_iso: str) -> dict:
     return deltas
 
 
+def get_ths_flow_samples(code: str, today_iso: str) -> list[tuple[float, float]]:
+    """只读读取某票当日全天 THS 主力净额采样序列（合并库内全天行 + 内存最新采样，升序去重）。
+
+    用于盈利票峰后主力回吐检测与东财 fflow 断供时的同源分钟资金兜底；失败返回内存快照或 []。
+    """
+    code_s = str(code)
+    merged: dict[float, float] = {}
+    try:
+        with closing(get_conn()) as conn:
+            _ensure_flow_sample_table(conn)
+            rows = conn.execute(
+                "SELECT ts, value FROM watch_flow_samples"
+                " WHERE trade_date=? AND family='ths' AND code=? ORDER BY ts",
+                (today_iso, code_s),
+            ).fetchall()
+            for ts_v, val in rows:
+                merged[float(ts_v)] = float(val)
+    except Exception:
+        logger.debug("get_ths_flow_samples_db_failed code=%s", code_s, exc_info=True)
+    with _samples_lock:
+        if _ths_mainnet_samples_day == today_iso:
+            for ts_v, val in _ths_mainnet_samples.get(code_s) or ():
+                merged[float(ts_v)] = float(val)
+    return sorted(merged.items(), key=lambda item: item[0])
+
+
 def _ensure_flow_sample_table(conn) -> None:
     conn.execute(
         "CREATE TABLE IF NOT EXISTS watch_flow_samples ("
@@ -313,10 +338,11 @@ def minute_flow_for(code: str, today_iso: str) -> dict:
         if cached and cached[1] == today_iso and now_mono - cached[0] < _MINUTE_FLOW_TTL:
             return cached[2]
     try:
+        # 2026-12-14 L2 审查同族修复：fflow/kline klt=1 传 lmt=0 会触发 100% RemoteDisconnected
         payload = _push2_get(
             "/api/qt/stock/fflow/kline/get", _ULIST_HOSTS, "minute_flow",
             params={
-                "secid": _secid(code), "klt": 1, "lmt": 0,
+                "secid": _secid(code), "klt": 1, "lmt": 250,
                 "fields1": "f1,f2,f3,f7", "fields2": "f51,f52",
             },
             timeout=_MINUTE_FLOW_TIMEOUT,
@@ -377,6 +403,24 @@ def _sample_ths_mainnet_for_alerts(payload: dict, today_iso: str):
     return _ths_mainnet_map(today_iso)
 
 
+FLOW_WARMUP_SECONDS = 600.0   # 新加票资金增量 warm-up 窗（2026-12-09）
+
+
+def _added_seconds_ago(added_at, now: datetime | None = None) -> float | None:
+    """added_at（ISO 文本）距今秒数；解析不了/在未来 → None（naive 按上海时间解读）。"""
+    try:
+        added = datetime.fromisoformat(str(added_at).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if added.tzinfo is None:
+        added = added.replace(tzinfo=_CN_TZ)
+    current = now or datetime.now(_CN_TZ)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=_CN_TZ)
+    elapsed = (current - added).total_seconds()
+    return elapsed if elapsed >= 0 else None
+
+
 def classify_stock_outflow(
     row: dict, *, outage: bool = False, gate_open: bool = True,
 ) -> dict:
@@ -411,6 +455,9 @@ def classify_stock_outflow(
         and delta_10m <= -20_000_000.0
         and amount > 0.0
         and -delta_10m / amount * 100.0 >= 1.5
+        # 2026-12-09：当日主力累计必须为净流出，主力整体流入时的单窗回落不是出货
+        and main_net is not None
+        and main_net < 0.0
     )
     cumulative_passes = bool(
         main_net is not None
@@ -634,7 +681,7 @@ def board_index() -> dict[str, dict]:
         # 东财口径；隔档降级（当日档 15:00 后才落）标 source=ths_fallback。
         today_iso = datetime.now().astimezone().date().isoformat()
         try:
-            with get_conn() as conn:
+            with closing(get_conn()) as conn:
                 rows = conn.execute(
                     "SELECT trade_date, sector_name, pct_chg, main_net_inflow "
                     "FROM sector_snapshots WHERE trade_date<=? "
@@ -690,7 +737,7 @@ def board_pct_map() -> dict[str, float]:
     today_iso = datetime.now().astimezone().date().isoformat()
     out: dict[str, float] = {}
     try:
-        with get_conn() as conn:
+        with closing(get_conn()) as conn:
             # 当日档盘中未落（同花顺快照 15:00 后才写），取 ≤今日最近一份；
             # 板块涨跌是盘中实时量，隔档只做降级对照（比整页挂掉好）
             row = conn.execute(
@@ -751,8 +798,13 @@ def board_fund_window_map_from_summary(summary: dict) -> dict[str, dict]:
 
 
 def board_fund_window_map() -> dict[str, dict]:
-    """最新检查点的板块资金窗（TTL 60s，读 market_sources 的记忆化 summary）。
-    非交易日/无快照/异常返回空 map——行内诚实降级。"""
+    """最新检查点的板块资金窗（TTL 60s）。
+
+    2026-12-10 L2 进化审修复：原先只读 camp_flows 导致仅覆盖 ~15 个动态概念、38 个固定核心行业
+    （半导体材料/半导体设备/通信/白酒/银行/机械设备等）全部失配返回 None。现优先从
+    sector_balance_timeline.get_intraday_balance_delta 提取全部 38 固定行业 + 在榜动态板
+    （按 board_code 与板块名双键索引，附 delta_pct_chg 与 pullback_pct），无有效帧时回退原 camp_flows。
+    """
     now = datetime.now().astimezone()
     today_iso = now.date().isoformat()
     with _caches_lock:
@@ -763,22 +815,44 @@ def board_fund_window_map() -> dict[str, dict]:
             return _board_flow_cache["map"]
     board_map: dict[str, dict] = {}
     try:
-        import market_sources as ms
+        import sector_balance_timeline as sbt
 
-        # window_flow_yi 是相邻检查点差分：必须读最新两行并走
-        # _attach_window_flows（只读最新一行的 summary 里 window 恒 None）
-        rows = ms._read_sector_snapshots(today_iso, limit=2)
-        if rows:
-            latest = ms._row_summary(rows[0])
-            previous = ms._row_summary(rows[1]) if len(rows) > 1 else None
-            board_map = board_fund_window_map_from_summary({
-                "camp_flows": ms._attach_window_flows(
-                    latest["camp_flows"],
-                    previous["camp_flows"] if previous else None,
-                ),
-            })
+        delta = sbt.get_intraday_balance_delta(today_iso)
+        items = ((delta or {}).get("latest_frame") or {}).get("items") or []
+        for item in items:
+            entry = {
+                "window_flow_yi": item.get("delta_net_yi"),
+                "flow_yi": item.get("today_net_yi"),
+                "delta_pct_chg": item.get("delta_pct_chg"),
+                "pullback_pct": item.get("pullback_pct"),
+                "peak_pct": item.get("peak_pct"),
+                "board_code": item.get("board_code"),
+            }
+            if entry["window_flow_yi"] is None and entry["pullback_pct"] is None and entry["delta_pct_chg"] is None:
+                continue
+            for key in (item.get("board_code"), item.get("sector_display"), item.get("sector")):
+                if key:
+                    board_map[str(key)] = entry
     except Exception:
-        logger.debug("watch_board_fund_window_failed", exc_info=True)
+        logger.debug("watch_board_fund_window_delta_failed", exc_info=True)
+    if not board_map:
+        try:
+            import market_sources as ms
+
+            # window_flow_yi 是相邻检查点差分：必须读最新两行并走
+            # _attach_window_flows（只读最新一行的 summary 里 window 恒 None）
+            rows = ms._read_sector_snapshots(today_iso, limit=2)
+            if rows:
+                latest = ms._row_summary(rows[0])
+                previous = ms._row_summary(rows[1]) if len(rows) > 1 else None
+                board_map = board_fund_window_map_from_summary({
+                    "camp_flows": ms._attach_window_flows(
+                        latest["camp_flows"],
+                        previous["camp_flows"] if previous else None,
+                    ),
+                })
+        except Exception:
+            logger.debug("watch_board_fund_window_failed", exc_info=True)
     with _caches_lock:
         _board_flow_cache.update({"at": time.monotonic(), "day": today_iso, "map": board_map})
     return board_map
@@ -1172,21 +1246,145 @@ def _mirror_to_pool_add(code: str, name: str) -> None:
         logger.warning("pool_mirror_add_failed code=%s", code, exc_info=True)
 
 
-def _mirror_to_pool_remove(code: str) -> None:
-    """删自选 → 当日池该票 pending 镜像行删除（in_progress+ 不动）。"""
+def _code_variants(code: str) -> tuple[str, ...]:
+    """返回股票代码常见等价写法（6位裸码 + SH/SZ 后缀/前缀），防止盯单与复盘池口径失配漏删。"""
+    raw = str(code or "").strip().upper()
+    digits = "".join(ch for ch in raw if ch.isdigit())[-6:]
+    if len(digits) != 6:
+        return (raw,) if raw else ()
+    ex = "SH" if digits.startswith(("5", "6", "9")) else "SZ"
+    variants = [digits, f"{digits}.{ex}", f"{ex}{digits}", f"{ex.lower()}{digits}", f"{digits}.{ex.lower()}"]
+    if raw and raw not in variants:
+        variants.append(raw)
+    return tuple(dict.fromkeys(variants))
+
+
+def _table_exists(conn, table: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
+        (table,),
+    ).fetchone()
+    return row is not None
+
+
+def _active_holding_rows(conn, code: str) -> list[dict]:
+    """查询 reviews 中该票（含等价写法）当前最新状态仍为 holding 的行。"""
+    if not _table_exists(conn, "reviews"):
+        return []
+    variants = _code_variants(code)
+    if not variants:
+        return []
+    placeholders = ",".join("?" for _ in variants)
+    rows = conn.execute(
+        f"""
+        SELECT r.symbol, r.name, r.review_date, r.holding_cost, r.stop_price,
+               r.initial_stop_price, r.entry_date, r.sector_name, r.setup_type, r.thesis
+        FROM reviews r
+        WHERE r.symbol IN ({placeholders})
+          AND r.id = (
+              SELECT r2.id FROM reviews r2
+              WHERE r2.symbol = r.symbol
+              ORDER BY r2.review_date DESC, r2.id DESC LIMIT 1
+          )
+          AND r.position_status = 'holding'
+        """,
+        variants,
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _mirror_to_pool_remove(code: str, *, include_in_progress: bool = False) -> int:
+    """删自选 → 当日池该票镜像行删除。
+    默认只删 status='pending'（保留既有单测契约）；include_in_progress=True 时
+    连同尚未写完复盘的 in_progress 行一并清理（不误删已完成 done 的当日复盘）。"""
     try:
         date = _pool_trade_date()
-        conn = get_conn()
-        try:
-            conn.execute(
-                "DELETE FROM review_pool WHERE review_date=? AND symbol=? AND status='pending'",
-                (date, code),
+        variants = _code_variants(code)
+        if not variants:
+            return 0
+        placeholders = ",".join("?" for _ in variants)
+        statuses = "('pending', 'in_progress')" if include_in_progress else "('pending')"
+        with closing(get_conn()) as conn:
+            if not _table_exists(conn, "review_pool"):
+                return 0
+            cursor = conn.execute(
+                f"DELETE FROM review_pool WHERE review_date=? AND symbol IN ({placeholders}) AND status IN {statuses}",
+                (date, *variants),
             )
             conn.commit()
-        finally:
-            conn.close()
+            return int(cursor.rowcount or 0)
     except Exception:
         logger.warning("pool_mirror_remove_failed code=%s", code, exc_info=True)
+        return 0
+
+
+def exit_holding_and_clean_pool(code: str, reason: str = "盘中盯单同步清仓") -> dict:
+    """将当前仍为 holding 的票合规记为 exited（不删历史持仓记录），并同步移出盯单与当日复盘池。"""
+    clean_code = "".join(ch for ch in str(code or "").strip() if ch.isdigit())[-6:]
+    if not _CODE_RE.match(clean_code):
+        raise ValueError("股票代码须为 6 位数字")
+    date = _pool_trade_date()
+    variants = _code_variants(clean_code)
+    placeholders = ",".join("?" for _ in variants)
+    exited_count = 0
+    removed_pool = 0
+    removed_watch = False
+    with closing(get_conn()) as conn:
+        _ensure_table(conn)
+        holdings = _active_holding_rows(conn, clean_code)
+        for h in holdings:
+            # 2026-12-08：宪法 §1 合规清仓——保留原持仓复盘记录，以当日 exited 行闭环
+            target_date = max(date, str(h.get("review_date") or date))
+            conn.execute(
+                """INSERT INTO reviews (
+                    symbol, name, review_date, position_status, next_action,
+                    holding_cost, current_position, holding_shares, entry_date,
+                    initial_stop_price, stop_price, sector_name, setup_type, thesis,
+                    exit_date, exit_reason, updated_at
+                ) VALUES (?, ?, ?, 'exited', 'sell', ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now','localtime'))
+                ON CONFLICT(symbol, review_date) DO UPDATE SET
+                    position_status='exited',
+                    next_action='sell',
+                    current_position=0,
+                    holding_shares=0,
+                    exit_date=excluded.exit_date,
+                    exit_reason=CASE WHEN excluded.exit_reason != '' THEN excluded.exit_reason ELSE reviews.exit_reason END,
+                    updated_at=datetime('now','localtime')""",
+                (
+                    h["symbol"],
+                    h.get("name") or "",
+                    target_date,
+                    h.get("holding_cost"),
+                    h.get("entry_date") or "",
+                    h.get("initial_stop_price"),
+                    h.get("stop_price"),
+                    h.get("sector_name") or "",
+                    h.get("setup_type") or "",
+                    h.get("thesis") or "",
+                    date,
+                    str(reason or "盘中盯单同步清仓")[:200],
+                ),
+            )
+            exited_count += 1
+        if _table_exists(conn, "review_pool"):
+            cur_p = conn.execute(
+                f"DELETE FROM review_pool WHERE review_date >= ? AND symbol IN ({placeholders})",
+                (date, *variants),
+            )
+            removed_pool = int(cur_p.rowcount or 0)
+        cur_w = conn.execute("DELETE FROM watchlist_stocks WHERE code = ?", (clean_code,))
+        removed_watch = bool(cur_w.rowcount and cur_w.rowcount > 0)
+        conn.commit()
+    with _snapshot_lock:
+        _snapshot_cache["at"] = 0.0
+    return {
+        "ok": True,
+        "code": clean_code,
+        "pool_date": date,
+        "exited_holding": exited_count > 0,
+        "removed_from_pool": removed_pool,
+        "removed_from_watchlist": removed_watch,
+    }
 
 
 def sync_all_to_pool() -> dict | None:
@@ -1322,6 +1520,45 @@ def add_watchlist_batch(codes: list[str]) -> dict:
         "not_found": not_found,
         "invalid": invalid,
         "full": full,
+    }
+
+
+def remove_watchlist_with_sync(
+    code: str,
+    *,
+    sync_pool: bool = True,
+    exit_holding: bool = False,
+) -> dict | None:
+    """移出盘中盯单并返回与个股复盘池/持仓的同步结果。"""
+    clean_code = str(code or "").strip()
+    with closing(get_conn()) as conn:
+        _ensure_table(conn)
+        cursor = conn.execute("DELETE FROM watchlist_stocks WHERE code = ?", (clean_code,))
+        conn.commit()
+        removed = cursor.rowcount > 0
+        active_holdings = _active_holding_rows(conn, clean_code) if removed else []
+    if not removed:
+        return None
+    with _snapshot_lock:
+        _snapshot_cache["at"] = 0.0
+    if exit_holding:
+        res = exit_holding_and_clean_pool(clean_code)
+        res["still_holding_in_reviews"] = False
+        return res
+    removed_pool = 0
+    if sync_pool and not active_holdings:
+        removed_pool = _mirror_to_pool_remove(clean_code, include_in_progress=True)
+    try:
+        pool_date = _pool_trade_date()
+    except Exception:
+        pool_date = datetime.now().astimezone().date().isoformat()
+    return {
+        "ok": True,
+        "code": clean_code,
+        "pool_date": pool_date,
+        "removed_from_pool": removed_pool,
+        "still_holding_in_reviews": len(active_holdings) > 0,
+        "exited_holding": False,
     }
 
 
@@ -2116,10 +2353,21 @@ def _assemble_rows(watch: list[dict], payload: dict, today_iso: str,
         })
         # 东财 f62 缺失 → ths 逐股主力兜底注入（占额/占盘随之回来，口径标注）
         _inject_ths_mainnet(row, ths_mainnet)
-        # 板块资金窗：盘中节奏显示名与行业名失配时不注入（None=列内不显示）
-        board_flow = board_flow_map.get(industry_name)
+        # 板块资金窗与峰谷回撤（2026-12-10 扩展覆盖 38 固定行业 + board_code 优先匹配）
+        meta_board_code = str(meta.get("board_code") or "").strip()
+        if meta_board_code:
+            row["board_code"] = meta_board_code
+        board_flow = (
+            (board_flow_map.get(meta_board_code) if meta_board_code else None)
+            or board_flow_map.get(industry_name)
+        )
         if board_flow:
-            row["board_flow_window_yi"] = board_flow["window_flow_yi"]
+            if board_flow.get("window_flow_yi") is not None:
+                row["board_flow_window_yi"] = board_flow["window_flow_yi"]
+            if board_flow.get("pullback_pct") is not None:
+                row["board_pullback_pct"] = board_flow["pullback_pct"]
+            if board_flow.get("delta_pct_chg") is not None:
+                row["board_delta_pct"] = board_flow["delta_pct_chg"]
         # 主力增量差分按源独立采样：ths DDE 与东财成交口径有 ~5% 台阶，
         # 禁止跨源混采；THS 只在东财缺窗时补齐，来源随行披露。
         row.update(record_f62(code, em_main_net, today_iso))
@@ -2149,12 +2397,16 @@ def _assemble_rows(watch: list[dict], payload: dict, today_iso: str,
                 limit_up is not None and price >= limit_up, today_iso,
             ))
         row.update(record_limits(code, row.get("limit_up"), row.get("limit_down"), today_iso))
+        # 资金增量 warm-up（2026-12-09）：新加票距今 <10 分钟且尚无任何分钟增量基线，
+        # 这是采样还没攒够的常态而非源故障——标 flow_warming_up，不按 outage 判「判不了」
+        no_deltas = row.get("main_delta_5m") is None and row.get("main_delta_10m") is None
+        added_secs = _added_seconds_ago(meta.get("added_at"))
+        warming = bool(no_deltas and added_secs is not None and added_secs < FLOW_WARMUP_SECONDS)
+        if warming:
+            row["flow_warming_up"] = True
         row.update(classify_stock_outflow(
             row,
-            outage=(
-                row.get("main_delta_5m") is None
-                and row.get("main_delta_10m") is None
-            ),
+            outage=bool(no_deltas and not warming),
             gate_open=outflow_gate_open,
         ))
         try:
@@ -2171,11 +2423,8 @@ def _assemble_rows(watch: list[dict], payload: dict, today_iso: str,
         except Exception:
             logger.warning("watchlist_flow_failed code=%s", code, exc_info=True)
         row["signals"] = compute_signals(row)
-        # 2026-11-20 分时均价偏离回归实验灯（前向验证中，只亮灯不推飞书）：绝不阻断快照
-        try:
-            row["signals"].extend(vwap_fade.live_signals(row, today_iso))
-        except Exception:
-            logger.warning("vwap_fade_live_failed code=%s", code, exc_info=True)
+        # 2026-12-09：分时均价偏离实验灯（vwap_fade.live_signals）不再挂到自选行——
+        # 前向验证改为纯台账结算，不再占用快照行位
 
         # 主线徽标（2026-09-17）：该票行业=推送引擎当前成线板块（≥2板/同频）。
         # 行业名对照（认知改名别名）在推送模块一处收口；缓存未就绪不亮标，
@@ -2225,14 +2474,29 @@ def _build_snapshot() -> dict:
     codes, stocks = _assemble_rows(watch, payload, today_iso, today_compact)
     flush_flow_samples()
     payload["stocks"] = stocks
-    # 盘中判词（2026-11-03）：真拉/存疑/疑似诱多/判不了 chip 插到 signals[0]
-    # 并入台账；只在交易时段跑，整体异常不拖垮快照
+    # 盘中判词（2026-11-03）：真拉/存疑/疑似诱多/判不了 → row.verdict 并入台账；
+    # 2026-12-09 起自选页 emit_signal=False 不占 signals 行位（行位让给做T v3.1），
+    # 龙头页照旧插 signals[0]。只在交易时段跑，整体异常不拖垮快照
     try:
         import pull_trap_verdict
 
-        pull_trap_verdict.attach_verdicts(stocks, payload, "watch", get_conn)
+        pull_trap_verdict.attach_verdicts(stocks, payload, "watch", get_conn, emit_signal=False)
     except Exception:
         logger.exception("watchlist_verdict_failed")
+    # 做T v3.1 观察灯（2026-12-09）：纯观察不进纪律闸链；异常不拖垮快照
+    try:
+        import t0_v31_engine
+
+        t0_v31_engine.attach_t0_signals(stocks, payload, get_conn)
+    except Exception:
+        logger.exception("watchlist_t0_failed")
+    # 全天按分类止盈与条件破盾观察灯（2026-12-10）：纯观察/语音提示，不进纪律硬闸
+    try:
+        import watch_takeprofit
+
+        watch_takeprofit.attach_takeprofit_signals(stocks, payload, get_conn)
+    except Exception:
+        logger.exception("watchlist_takeprofit_failed")
     # 持仓结论（2026-11-11 P3）：只动持仓行，判词 chip 折入结论；异常不拖垮快照
     try:
         import position_verdict
@@ -2376,7 +2640,7 @@ async def run_watchlist_pool_sync_scheduler(stop_event) -> None:
                     if summary:
                         _pool_sync_last_date = summary["date"]
                         logger.info("watchlist_pool_sync_done %s", summary)
-                scheduler_health.record_success("watchlist_pool_sync")
+                await asyncio.to_thread(scheduler_health.record_success, "watchlist_pool_sync")
         except asyncio.CancelledError:
             raise
         except Exception as exc:

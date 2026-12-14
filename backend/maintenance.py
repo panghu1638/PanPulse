@@ -57,6 +57,8 @@ _KEEP_DAYS = [
     ("dragon_tiger_capture_log", "trade_date", DRAGON_TIGER_KEEP_DAYS),
     # 板块雷达历史 payload 每行约 200KB，回测/对比用近两个月足够
     ("sector_radar_history", "trade_date", 60),
+    # 2026-12-08 Wave 4：淘股吧盘中题材每分钟快照已膨胀至 120MB/26万行，补齐 30 自然日保留窗
+    ("tgb_intraday_themes", "trade_date", 30),
 ]
 
 _VACUUM_ROW_THRESHOLD = 1000
@@ -64,7 +66,8 @@ _VACUUM_ROW_THRESHOLD = 1000
 
 def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
     row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
+        (table,),
     ).fetchone()
     return row is not None
 

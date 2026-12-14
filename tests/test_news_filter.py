@@ -128,19 +128,19 @@ class FocusNewsFilterTest(unittest.TestCase):
         items = [
             {
                 "source": "财联社电报",
-                "title": "财联社8月14日电，马来西亚央行表示，预计通胀将保持温和。",
+                "title": "财联社8月14日电，日本央行表示，预计通胀将保持温和。",
                 "detail": "",
                 "timestamp": 3,
             },
             {
                 "source": "金十数据",
-                "title": "马来西亚央行：价格上涨将对通胀构成压力。",
+                "title": "日本央行：价格上涨将对通胀构成压力。",
                 "detail": "",
                 "timestamp": 2,
             },
             {
                 "source": "金十数据",
-                "title": "日央行或为配合政策进一步加息",
+                "title": "欧洲央行或为配合政策进一步加息",
                 "detail": "",
                 "timestamp": 1,
             },
@@ -721,3 +721,181 @@ class NewsAuditFixes20260918Test(unittest.TestCase):
 
         self.assertEqual(robot["total"], 0)   # 通用名词不入 by_name
         self.assertEqual(real["total"], 1)    # by_name + by_code 双命中
+
+
+class NewsEvolutionAuditP0P1Test(unittest.TestCase):
+    """2026-12-09 L2 进化审 P0+P1 不可退化回归护栏。"""
+
+    def setUp(self):
+        self._saved_aliases = (
+            news_api._STOCK_ALIAS_MAP, news_api._STOCK_ALIAS_RE, news_api._STOCK_ALIAS_FAILED_AT,
+        )
+        news_api._STOCK_ALIAS_MAP = {}
+        news_api._STOCK_ALIAS_RE = None
+        news_api._STOCK_ALIAS_FAILED_AT = time.time()
+
+    def tearDown(self):
+        news_api._STOCK_ALIAS_MAP, news_api._STOCK_ALIAS_RE, news_api._STOCK_ALIAS_FAILED_AT = self._saved_aliases
+
+    def test_fetch_source_parses_extra_date_ms_and_sec_and_drops_zero_ts(self):
+        """P0-1：NewsNow wallstreetcn-quick 的 extra.date 正常解析（兼容秒/毫秒），个别无时间戳条目被丢弃。"""
+        import json as json_mod
+
+        payload = json_mod.dumps({"items": [
+            {"title": "华尔街见闻毫秒条", "extra": {"date": 1796818956000}, "url": "u1"},
+            {"title": "华尔街见闻秒级条", "extra": {"date": 1796818799}, "url": "u2"},
+            {"title": "缺时间戳脏条", "pubDate": None, "url": "u3"},
+        ]}).encode("utf-8")
+
+        class FakeResp:
+            def read(self):
+                return payload
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        with unittest.mock.patch.object(news_api.urllib.request, "urlopen", return_value=FakeResp()):
+            items = news_api._fetch_source("wallstreetcn-quick")
+
+        self.assertEqual([it["title"] for it in items], ["华尔街见闻毫秒条", "华尔街见闻秒级条"])
+        self.assertEqual(items[0]["timestamp"], 1796818956000)
+        self.assertEqual(items[1]["timestamp"], 1796818799000)
+        self.assertTrue(items[0]["pub_date"].startswith("2026-12-09"))
+
+    def test_get_news_filters_full_pool_by_range_and_date_before_truncation(self):
+        """P0-2：服务端按 range/date 过滤全池后再截断，昨日/历史日不被今日 500 条挤空。"""
+        today_str = news_api.datetime.now(news_api._CN_TZ).date().isoformat()
+        yest_str = (news_api.datetime.now(news_api._CN_TZ).date() - news_api.timedelta(days=1)).isoformat()
+        old_str = (news_api.datetime.now(news_api._CN_TZ).date() - news_api.timedelta(days=4)).isoformat()
+
+        pool = [
+            {"source": "财联社电报", "title": f"今日条{i}", "detail": "", "url": "",
+             "pub_date": f"{today_str} 10:{i // 60:02d}:{i % 60:02d}", "timestamp": 2000 + i,
+             "matched_entities": ["谷歌"], "matched_signals": ["发布"], "category": "前沿AI"}
+            for i in range(520)
+        ] + [
+            {"source": "金十数据", "title": "昨日重要快讯", "detail": "", "url": "",
+             "pub_date": f"{yest_str} 09:30:00", "timestamp": 1000,
+             "matched_entities": ["Alphabet"], "matched_signals": ["合作"], "category": "前沿AI"},
+            {"source": "东方财富", "title": "四天前快讯", "detail": "", "url": "",
+             "pub_date": f"{old_str} 14:00:00", "timestamp": 500,
+             "matched_entities": ["纳斯达克"], "matched_signals": ["上涨"], "category": "指数利率汇率"},
+        ]
+        snap = {"items": pool, "sources": ["财联社电报"], "errors": [], "updated_at": f"{today_str} 15:00:00"}
+
+        with unittest.mock.patch.object(news_api, "_get_full_pool_snapshot", return_value=snap), \
+             unittest.mock.patch.object(news_api, "_board_names", return_value={}):
+            yest_res = news_api.get_news(range_key="yesterday")
+            old_res = news_api.get_news(date=old_str)
+            today_res = news_api.get_news(range_key="today")
+
+        self.assertEqual(yest_res["range_total"], 1)
+        self.assertEqual(yest_res["pool_total"], 522)
+        self.assertEqual(yest_res["items"][0]["title"], "昨日重要快讯")
+        self.assertEqual(yest_res["items"][0]["canonical_entities"], ["谷歌"])
+        self.assertEqual(old_res["range_total"], 1)
+        self.assertEqual(old_res["items"][0]["canonical_entities"], ["纳指"])
+        self.assertEqual(len(today_res["items"]), 520)
+
+    def test_board_name_pending_releases_on_failure_with_cooldown(self):
+        """P0-4：板块名异步查名失败时必须释放 _BOARD_NAME_PENDING 并记录冷却时间。"""
+        saved = (
+            dict(news_api._BOARD_NAME_CACHE),
+            set(news_api._BOARD_NAME_PENDING),
+            dict(news_api._BOARD_NAME_FAILED_AT),
+        )
+        try:
+            news_api._BOARD_NAME_CACHE.clear()
+            news_api._BOARD_NAME_PENDING.clear()
+            news_api._BOARD_NAME_FAILED_AT.clear()
+            news_api._BOARD_NAME_PENDING.add("BK9999")
+            with unittest.mock.patch("concept_overlay.batch_quotes", side_effect=RuntimeError("circuit_open")):
+                threads = []
+                orig_thread = news_api.threading.Thread
+                def capture_thread(*args, **kwargs):
+                    t = orig_thread(*args, **kwargs)
+                    threads.append(t)
+                    return t
+                with unittest.mock.patch.object(news_api.threading, "Thread", side_effect=capture_thread):
+                    news_api._resolve_board_names_async(["BK9999"])
+                for t in threads:
+                    t.join(timeout=2)
+            self.assertNotIn("BK9999", news_api._BOARD_NAME_PENDING)
+            self.assertIn("BK9999", news_api._BOARD_NAME_FAILED_AT)
+        finally:
+            news_api._BOARD_NAME_CACHE.clear()
+            news_api._BOARD_NAME_CACHE.update(saved[0])
+            news_api._BOARD_NAME_PENDING.clear()
+            news_api._BOARD_NAME_PENDING.update(saved[1])
+            news_api._BOARD_NAME_FAILED_AT.clear()
+            news_api._BOARD_NAME_FAILED_AT.update(saved[2])
+
+    def test_generic_stock_names_block_solar_driver_digital_human(self):
+        """P0-4：通用词股票简称（太阳能/驱动力/数字人/数字认证）不进入词典。"""
+        for generic in ("机器人", "太阳能", "驱动力", "数字人", "数字认证"):
+            self.assertIn(generic, news_api._GENERIC_STOCK_NAMES)
+
+    def test_p1_lexicon_canonical_and_noise_filters(self):
+        """P1-5/P1-6：谷歌系/算力补词命中、canonical 归一、4 类负向降噪拦截、核心央行放行。"""
+        # 补词命中
+        tpu = match_focus_news("谷歌TPU算力集群订单供不应求", "")
+        self.assertIsNotNone(tpu)
+        self.assertEqual(news_api.canonical_entities_of(tpu["matched_entities"]), ["谷歌"])
+
+        ssd = match_focus_news("群联：11月营收创同期新高 企业级SSD仍将供不应求", "")
+        self.assertIsNotNone(ssd)
+        self.assertEqual(ssd["category"], "AI算力")
+
+        # 马斯克不得强归特斯拉
+        self.assertEqual(news_api.canonical_entities_of(["马斯克", "SpaceX"]), ["马斯克", "SpaceX"])
+
+        # 4 类负向降噪拦截
+        self.assertIsNone(match_focus_news("纳指ETF易方达(159696)将于开市起至10:30停牌", ""))
+        self.assertIsNone(match_focus_news("荣盛石化：拟使用不超45亿元自有资金进行投资理财", ""))
+        self.assertIsNone(match_focus_news("【盘中宝】谷歌、Meta密集发布新品，产业链提速", ""))
+        self.assertIsNone(match_focus_news("马来西亚央行表示预计通胀将保持温和", ""))
+        self.assertIsNone(match_focus_news("墨西哥通胀低于预期 央行下周暂停降息", ""))
+        # 边缘央行掩码不应误杀复合快讯中的美联储
+        combo = match_focus_news("墨西哥央行暂停降息，美联储维持利率不变", "")
+        self.assertIsNotNone(combo)
+        self.assertIn("美联储", combo["matched_entities"])
+        # 核心央行正常放行
+        self.assertIsNotNone(match_focus_news("欧洲央行管委表示可能需再次加息", ""))
+        self.assertIsNotNone(match_focus_news("中国人民银行开展逆回购操作，利率持平", ""))
+
+    def test_cross_round_clustering_merges_google_mit_into_corroborated_event(self):
+        """P1-7：4 条谷歌 MIT 量子计算跨源跨轮电报聚簇合并为 1 条，并保留多源印证与标的。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_path, orig_bak, orig_hist = (
+                news_api._HISTORY_PATH, news_api._HISTORY_BACKUP_PATH, news_api._history,
+            )
+            try:
+                news_api._HISTORY_PATH = Path(tmp) / "history.json"
+                news_api._HISTORY_BACKUP_PATH = Path(tmp) / "history.json.bak"
+                news_api._history = {}
+                t0 = time.time() * 1000.0
+                round1 = filter_focus_items([
+                    {"source": "财联社电报", "title": "谷歌与MIT达成量子计算机部署协议 将在麻省理工校园部署专用系统",
+                     "detail": "", "timestamp": t0, "pub_date": "2026-12-09 19:34:01"},
+                    {"source": "东方财富", "title": "谷歌与麻省理工学院签署本地部署量子计算协议",
+                     "detail": "详情内容", "timestamp": t0 + 1000, "pub_date": "2026-12-09 19:34:02",
+                     "stockList": ["90.BK1100"]},
+                ])
+                merge_history(round1)
+                round2 = filter_focus_items([
+                    {"source": "金十数据", "title": "谷歌量子计算系统首次走出公司园区 MIT成为首个合作机构",
+                     "detail": "", "timestamp": t0 + 10 * 60 * 1000, "pub_date": "2026-12-09 19:44:01"},
+                ])
+                merged = merge_history(round2)
+                self.assertEqual(len(merged), 1)
+                self.assertEqual(
+                    set(merged[0].get("corroborating_sources") or []),
+                    {"财联社电报", "东方财富", "金十数据"},
+                )
+                self.assertIn("90.BK1100", merged[0].get("stockList") or [])
+                self.assertEqual(merged[0]["detail"], "详情内容")
+            finally:
+                news_api._HISTORY_PATH = orig_path
+                news_api._HISTORY_BACKUP_PATH = orig_bak
+                news_api._history = orig_hist

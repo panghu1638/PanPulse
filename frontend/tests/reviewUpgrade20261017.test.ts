@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // 2026-10-17 个股复盘升级联审（Pi 独立分析 × claude-partner 交叉比对 PASS）：
@@ -20,8 +20,22 @@ const THEME_CONSUMERS = [
   "../components/intraday/IntradaySentimentPanel.tsx",
   "../components/intraday/IntradayTierCurve.tsx",
   "../components/market-heat/QuadrantChart.tsx",
-  "../components/market-heat/TechnologyFlowPanel.tsx",
+  // 2026-12-10 进化审：TechnologyFlowPanel 已卸载 20日风格强度曲线，不再挂载 ECharts，移出清单；
+  // 同日补入 03 折叠抽屉内两张图（ETF 份额复盘 / 全市场主力资金），保持 ECharts 单源主题全覆盖
+  "../components/market-heat/today/EtfShareReviewPanel.tsx",
+  "../components/market-heat/today/MainFundFlowPanel.tsx",
 ];
+
+/** 递归收集仍挂载 ECharts（import echarts-for-react）的组件，用于校验 THEME_CONSUMERS 无遗漏 */
+function listEchartsConsumers(relativeDir: string): string[] {
+  return readdirSync(new URL(relativeDir, import.meta.url), { withFileTypes: true }).flatMap((entry) => {
+    const rel = `${relativeDir}/${entry.name}`;
+    if (entry.isDirectory()) return listEchartsConsumers(rel);
+    return entry.name.endsWith(".tsx") && readFileSync(new URL(rel, import.meta.url), "utf8").includes("echarts-for-react")
+      ? [rel]
+      : [];
+  });
+}
 
 describe("chart theme single source (B1)", () => {
   it("echartsCore registers the gpgzt theme with mono-first font stack and size floors", () => {
@@ -41,6 +55,12 @@ describe("chart theme single source (B1)", () => {
     const src = read(path);
     expect(src).toContain("theme={CHART_THEME}");
     expect(src).toContain("CHART_THEME } from \"@/lib/echartsCore\"");
+  });
+
+  it("THEME_CONSUMERS 覆盖全部仍挂载 ECharts 的组件（无遗漏，TechnologyFlowPanel 已不在其中）", () => {
+    expect(listEchartsConsumers("../components").sort()).toEqual([...THEME_CONSUMERS].sort());
+    expect(THEME_CONSUMERS).not.toContain("../components/market-heat/TechnologyFlowPanel.tsx");
+    expect(read("../components/market-heat/TechnologyFlowPanel.tsx")).not.toContain("echarts-for-react");
   });
 });
 

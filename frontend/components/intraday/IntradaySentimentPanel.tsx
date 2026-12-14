@@ -1,33 +1,27 @@
 "use client";
 /** 盘中节奏 · 情绪周期自足面板（2026-08-29 开盘仪表盘盘中版；08-30 整合）。
  *
- * 两块（2026-11-12 移除 D 收盘指数条：盘中指数以页首 IndexTrendsStrip
- * 实时条为准，收盘点位/涨幅重复出现在 LIVE 面板内会误读成今日数据）：
- * - A 情绪周期盘中位置：近12日柱线图 + 今日 live 点叠加 + 池量40情绪门虚线；
- * - C 题材聚集接力：今日 live 聚集 vs 上一归档日，↑加速/→持平/↓散伙。
+ * 单块（2026-12-09 瘦身主包下线右栏「题材聚集 · 接力对照」）：
+ * - A 情绪周期盘中位置：4 张较昨卡 + 近12日柱线图 + 今日 live 点叠加 + 池量40情绪门虚线；
+ * - C 题材聚集接力退场：SectorContinuityBar 已提供概念线口径的新旧对照，本面板原
+ *   东财概念口径的 rotation 与之打架且多一次 getMarketLimitPool 请求——单栏铺满。
+ *   （2026-11-12 另移除 D 收盘指数条：盘中指数以页首 IndexTrendsStrip 实时条为准。）
  *
  * 池数据由页面级 useLiveLimitPools 单源供给（与梯队/炸板预警共用，本面板
- * 不再自拉 up/broken 池）；历史背景（opening-dashboard 本地库）按日期
- * 一次自取。B 断板高危移入「炸板预警」面板（BreakWarningPanel）。
+ * 不自拉任何池）；历史背景（opening-dashboard 本地库）按日期一次自取。
+ * B 断板高危移入「炸板预警」面板（BreakWarningPanel）。
  */
 import { useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 
 import { signed } from "@/lib/format";
-import { getMarketLimitPool, getOpeningDashboard } from "@/lib/api";
+import { getOpeningDashboard } from "@/lib/api";
 import {
   buildLiveCycleChartOption,
-  compareRotation,
-  liveIndustryCounts,
   liveSentimentNumbers,
   mergeLiveDay,
-  rotationPrevCounts,
-  rotationPrevDate,
 } from "@/lib/openingDashboard";
-import type {
-  MarketLimitStock,
-  OpeningDashboard,
-} from "@/types";
+import type { OpeningDashboard } from "@/types";
 import type { LiveLimitPools } from "./LiveCoreLadder";
 
 const ReactECharts = dynamic(
@@ -36,23 +30,14 @@ const ReactECharts = dynamic(
 );
 import echartsCore, { CHART_THEME } from "@/lib/echartsCore";
 
-const ARROW_TEXT: Record<string, string> = { up: "↑", flat: "→", down: "↓" };
-
 export default function IntradaySentimentPanel({
   date,
   pools,
-  sharedPrevPool,
 }: {
   date: string;
   pools: LiveLimitPools;
-  /** 页面级昨日涨停池单源（2026-09-23 审查 P3#5）：基准日命中时直接复用，
-   * 免掉同参数的重复请求；未命中（rotation 基准日不同/页面未就绪）退回自拉 */
-  sharedPrevPool?: { date: string; stocks: MarketLimitStock[] } | null;
 }) {
   const [opening, setOpening] = useState<OpeningDashboard | null>(null);
-  // C 对照基准：优先昨日东财池（与今日同函数同口径——board_display 概念修正），
-  // 拉不到再退回 opening-dashboard 的 tushare 行业口径（口径差异由 source 标注）
-  const [prevPoolCounts, setPrevPoolCounts] = useState<Record<string, number> | null>(null);
 
   // 历史背景：每日期一次（本地库/缓存，重）
   useEffect(() => {
@@ -69,27 +54,6 @@ export default function IntradaySentimentPanel({
     () => liveSentimentNumbers(pools.upStocks, pools.brokenStocks),
     [pools.upStocks, pools.brokenStocks],
   );
-  const baseDate = pools.poolTradeDate || date;
-  // 昨日东财池：基准日定了才拉，一次/日期；页面单源已拉同一日档案时直接复用
-  useEffect(() => {
-    const prevDate = rotationPrevDate(opening?.rotation ?? null, baseDate);
-    if (!prevDate) { setPrevPoolCounts(null); return; }
-    if (sharedPrevPool && sharedPrevPool.date === prevDate) {
-      setPrevPoolCounts(liveIndustryCounts(sharedPrevPool.stocks));
-      return;
-    }
-    let cancelled = false;
-    setPrevPoolCounts(null);
-    getMarketLimitPool(prevDate, "up", 1000)
-      .then((pool) => { if (!cancelled) setPrevPoolCounts(liveIndustryCounts(pool.stocks)); })
-      .catch(() => { if (!cancelled) setPrevPoolCounts(null); });
-    return () => { cancelled = true; };
-  }, [opening, baseDate, sharedPrevPool]);
-  const rotationRows = useMemo(() => {
-    const prevCounts = prevPoolCounts
-      ?? rotationPrevCounts(opening?.rotation ?? null, baseDate);
-    return compareRotation(liveIndustryCounts(pools.upStocks), prevCounts);
-  }, [pools.upStocks, opening, prevPoolCounts, baseDate]);
 
   const chartOption = useMemo(() => {
     const days = opening?.sentiment?.days ?? [];
@@ -116,7 +80,7 @@ export default function IntradaySentimentPanel({
       <div className="market-layer-head">
         <span className={isLiveToday ? "" : "is-archive"}>{isLiveToday ? "LIVE" : "ARCHIVE"}</span>
         <h2>情绪周期 · {isLiveToday ? "盘中" : "档案"}</h2>
-        <em>{isLiveToday ? "较昨变化" : "归档对照"} · 周期位置 · 题材接力</em>
+        <em>{isLiveToday ? "较昨变化" : "归档对照"} · 周期位置</em>
       </div>
       {pools.error && <div className="notice" role="alert">{pools.error}</div>}
       <div className="od-opening-grid">
@@ -170,35 +134,6 @@ export default function IntradaySentimentPanel({
           ) : (
             <div className="od-live-chart-note">
               {opening ? "当前池非本日实时档（盘前回退/历史日），仅展示归档序列" : "情绪周期背景读取中…"}
-            </div>
-          )}
-        </section>
-
-        <section className="od-rotation-panel market-heat-panel" aria-label="题材聚集接力">
-          <div className="market-heat-panel-head compact">
-            <div>
-              <h2>题材聚集 · 接力对照</h2>
-              <p>
-                今日 {isLiveToday ? "live" : "归档"}聚集 vs 昨日东财池（同概念口径{prevPoolCounts ? "" : "，基准降级为行业口径"}）·
-                ↑加速 →持平 ↓散伙 · ≥2家入列
-              </p>
-            </div>
-          </div>
-          {rotationRows.length === 0 ? (
-            <div className="od-risk-empty">{pools.loading ? "正在读取…" : "暂无聚集对照数据"}</div>
-          ) : (
-            <div className="od-relay-row">
-              {rotationRows.map((row) => (
-                <span
-                  key={row.industry}
-                  className={`od-relay-chip od-relay-chip--${row.arrow}`}
-                  title={`${row.industry} 上一档 ${row.prev} 家 → 今日 ${row.today} 家`}
-                >
-                  <b>{ARROW_TEXT[row.arrow]}</b>
-                  {row.industry}
-                  <i>{row.today}<em>/{row.prev}</em></i>
-                </span>
-              ))}
             </div>
           )}
         </section>

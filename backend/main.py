@@ -8,6 +8,7 @@ import asyncio
 import logging
 import os
 import subprocess
+import threading
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager, suppress
@@ -48,7 +49,7 @@ from scheduler_health import router as scheduler_health_router
 
 
 from ai_briefing import router as ai_briefing_router
-from news_api import router as news_router
+from news_api import router as news_router, run_news_poll_scheduler
 from watchlist_api import router as watchlist_router
 
 # 后台调度器（选股扫描/快照/龙虎榜等）的应用日志默认不可见，因为 main 没配 logging，
@@ -100,6 +101,7 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(run_watch_feishu_alert_scheduler(stop_event)),
         asyncio.create_task(run_market_heat_warmup(stop_event)),
         asyncio.create_task(run_sector_fund_lifecycle_scheduler(stop_event)),
+        asyncio.create_task(run_news_poll_scheduler(stop_event)),
     ]
     if tc.has_tushare_token():
         background_tasks.extend([
@@ -223,6 +225,7 @@ _BEACON_RATE_LIMIT = 30   # 每客户端每分钟最多记录条数
 _BEACON_RATE_WINDOW = 60.0
 _BEACON_MAX_CLIENTS = 512
 _beacon_hits: dict[str, deque[float]] = defaultdict(deque)
+_beacon_lock = threading.Lock()
 
 
 def _sanitize_beacon_field(field: str) -> str:
@@ -232,20 +235,21 @@ def _sanitize_beacon_field(field: str) -> str:
 
 def _beacon_rate_limited(client_ip: str) -> bool:
     now = time.monotonic()
-    if len(_beacon_hits) > _BEACON_MAX_CLIENTS:
-        stale_ips = [
-            ip for ip, dq in _beacon_hits.items()
-            if not dq or now - dq[-1] > _BEACON_RATE_WINDOW
-        ]
-        for ip in stale_ips:
-            _beacon_hits.pop(ip, None)
-    hits = _beacon_hits[client_ip]
-    while hits and now - hits[0] > _BEACON_RATE_WINDOW:
-        hits.popleft()
-    if len(hits) >= _BEACON_RATE_LIMIT:
-        return True
-    hits.append(now)
-    return False
+    with _beacon_lock:
+        if len(_beacon_hits) > _BEACON_MAX_CLIENTS:
+            stale_ips = [
+                ip for ip, dq in _beacon_hits.items()
+                if not dq or now - dq[-1] > _BEACON_RATE_WINDOW
+            ]
+            for ip in stale_ips:
+                _beacon_hits.pop(ip, None)
+        hits = _beacon_hits[client_ip]
+        while hits and now - hits[0] > _BEACON_RATE_WINDOW:
+            hits.popleft()
+        if len(hits) >= _BEACON_RATE_LIMIT:
+            return True
+        hits.append(now)
+        return False
 
 
 @app.get("/api/client-errors")

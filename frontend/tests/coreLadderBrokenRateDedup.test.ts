@@ -44,8 +44,13 @@ describe("core ladder broken-rate trend dedup (plan A, 2026-10-17)", () => {
     expect(live).toContain('summaryMode="lean"');
   });
 
-  it("总览热度页不传开关，默认保留炸板率带（无情绪心跳陪伴）", () => {
-    expect(heat).toContain("<MarketCoreLadder");
+  it("总览热度页（Wave 2 终端工作区）不传开关，默认保留炸板率带（无情绪心跳陪伴）", () => {
+    const cockpit = readFileSync(
+      new URL("../components/market-heat/cockpit/OverviewCockpitWorkspace.tsx", import.meta.url),
+      "utf8",
+    );
+    expect(cockpit).toContain("<MarketCoreLadder");
+    expect(cockpit).not.toContain("showBrokenRateTrend");
     expect(heat).not.toContain("showBrokenRateTrend");
   });
 });

@@ -13,10 +13,13 @@
 from __future__ import annotations
 
 import logging
+from contextlib import closing
 from datetime import datetime
 import re
 
 from fastapi import APIRouter, Query
+
+from db import get_conn
 
 logger = logging.getLogger("opening_signals")
 
@@ -239,6 +242,123 @@ def _build_leaders(
     return {"status": "ok", "seats": seats}
 
 
+def _build_prev_limit_premium(
+    prev_pool: dict,
+    *,
+    trade_date_iso: str = "",
+    is_today: bool = True,
+    intraday_started: bool = True,
+) -> dict:
+    """昨日涨停 / 昨连板盘中实时溢价率（2026-12-08：接力赚钱效应体温计）。
+
+    盘中实盘复用 prev_pool + _quotes_for（东财→腾讯 qt.gtimg.cn 兜底，60只/批）；
+    历史日直读 market_pulse_history 已归档口径，绝不拿今日实时价冒充历史日。
+    """
+    import statistics
+
+    if not is_today:
+        try:
+            with closing(get_conn()) as conn:
+                row = conn.execute(
+                    "SELECT previous_limit_up_count, next_day_premium_pct, lianban_premium_pct "
+                    "FROM market_pulse_history WHERE trade_date=?",
+                    (trade_date_iso,),
+                ).fetchone()
+        except Exception:
+            row = None
+        if not row or row["next_day_premium_pct"] is None:
+            return {"status": "unavailable", "reason": "history_missing"}
+        avg_pct = round(float(row["next_day_premium_pct"]), 2)
+        lb_pct = round(float(row["lianban_premium_pct"]), 2) if row["lianban_premium_pct"] is not None else None
+        tone, label = (
+            ("strong", "接力吃肉") if avg_pct >= 2.0
+            else ("warm", "温和溢价") if avg_pct >= 0.0
+            else ("weak", "接力偏弱") if avg_pct >= -1.5
+            else ("cold", "核按钮承压")
+        )
+        return {
+            "status": "ok",
+            "source": "pulse_archive",
+            "prev_count": int(row["previous_limit_up_count"] or 0),
+            "sampled": int(row["previous_limit_up_count"] or 0),
+            "avg_pct": avg_pct,
+            "median_pct": None,
+            "red_ratio_pct": None,
+            "lianban_count": None,
+            "lianban_avg_pct": lb_pct,
+            "big_loss_count": None,
+            "tone": tone,
+            "label": label,
+        }
+
+    if not intraday_started:
+        return {"status": "unavailable", "reason": "pre_open"}
+
+    stocks_by_symbol: dict[str, dict] = {}
+    for stock in prev_pool.get("stocks", []):
+        sym = str(stock.get("symbol") or "")
+        if sym:
+            stocks_by_symbol.setdefault(sym, stock)
+    stocks = list(stocks_by_symbol.values())
+    if not stocks:
+        return {"status": "unavailable", "reason": "prev_pool_empty"}
+
+    # 批量拉现价（每批 60 只走 _quotes_for 三级兜底链）
+    quotes: dict[str, dict] = {}
+    batch_size = 60
+    for i in range(0, len(stocks), batch_size):
+        chunk = stocks[i:i + batch_size]
+        syms = [s["symbol"] for s in chunk]
+        secids = [
+            f"{0 if str(s.get('ts_code') or '').endswith(('.SZ', '.BJ')) else 1}.{s['symbol']}"
+            for s in chunk
+        ]
+        try:
+            quotes.update(_quotes_for(syms, secids))
+        except Exception:
+            logger.warning("昨涨停实时溢价：批次行情拉取失败", exc_info=True)
+
+    pcts: list[float] = []
+    lb_pcts: list[float] = []
+    for s in stocks:
+        q = quotes.get(s["symbol"]) or {}
+        now_pct = _now_pct_of(q)
+        if now_pct is None:
+            continue
+        pcts.append(now_pct)
+        if int(s.get("streak") or 1) >= 2:
+            lb_pcts.append(now_pct)
+
+    if not pcts:
+        return {"status": "degraded", "reason": "quotes_empty", "prev_count": len(stocks), "sampled": 0}
+
+    avg_pct = round(sum(pcts) / len(pcts), 2)
+    median_pct = round(statistics.median(pcts), 2)
+    red_ratio = round(sum(1 for v in pcts if v > 0) / len(pcts) * 100.0, 1)
+    big_loss = sum(1 for v in pcts if v <= -5.0)
+    lb_avg = round(sum(lb_pcts) / len(lb_pcts), 2) if lb_pcts else None
+    tone, label = (
+        ("strong", "接力吃肉") if avg_pct >= 2.0
+        else ("warm", "温和溢价") if avg_pct >= 0.0
+        else ("weak", "接力偏弱") if avg_pct >= -1.5
+        else ("cold", "核按钮承压")
+    )
+    return {
+        "status": "ok",
+        "source": "live_quotes",
+        "prev_count": len(stocks),
+        "sampled": len(pcts),
+        "avg_pct": avg_pct,
+        "median_pct": median_pct,
+        "red_ratio_pct": red_ratio,
+        "lianban_count": len(lb_pcts),
+        "lianban_avg_pct": lb_avg,
+        "big_loss_count": big_loss,
+        "tone": tone,
+        "label": label,
+    }
+
+
 def _build_selloff_wave(prev_pool: dict, today_down_pool: dict) -> dict:
     prev_by_symbol = {
         s["symbol"]: s for s in prev_pool.get("stocks", []) if s.get("symbol")
@@ -301,7 +421,8 @@ def _build_strong_trend_open(trade_date_compact: str, prev_compact: str) -> dict
     sums: dict[str, dict] = {}
     for td in window:
         frame = tc._cache_get(f"stock-daily-frame:{td}")
-        if frame is None:
+        cols = getattr(frame, "columns", ()) if frame is not None else ()
+        if frame is None or "close" not in cols or "pct_chg" not in cols:
             frame = tc.pro.daily(
                 trade_date=td, fields="ts_code,trade_date,close,pct_chg,amount",
             )
@@ -367,17 +488,157 @@ def _verdict(leaders: dict, wave: dict, trend: dict) -> str:
     return "neutral"
 
 
-def get_opening_signals(date_iso: str | None = None) -> dict:
+def _fetch_prev_limit_pool_resilient(prev_iso: str) -> dict:
+    """读取昨日涨停池：常规源优先，瞬时异常自动兜底本地 market_limit_snapshots。"""
     import tushare_client as tc
 
+    try:
+        pool = tc.get_market_limit_pool(prev_iso, direction="up", limit=1000)
+        if isinstance(pool, dict) and pool.get("stocks"):
+            return pool
+    except Exception:
+        logger.warning(
+            "开盘预警带：常规源取昨日涨停池失败，尝试本地快照兜底 date=%s",
+            prev_iso,
+            exc_info=True,
+        )
+    try:
+        import limit_pool_snapshots
+
+        fallback = limit_pool_snapshots.get_latest_bucket_pool(prev_iso, "up", 1000)
+        if isinstance(fallback, dict) and fallback.get("stocks"):
+            return fallback
+    except Exception:
+        logger.warning(
+            "开盘预警带：本地快照兜底昨日涨停池失败 date=%s",
+            prev_iso,
+            exc_info=True,
+        )
+    raise RuntimeError(f"prev_pool_unavailable:{prev_iso}")
+
+
+def get_prev_limit_premium_fast(date: str | None = None) -> dict:
+    """轻量读取昨日涨停/昨连板实时溢价率（优先复用缓存，否则直算不跑慢链路 strong_trend_open）。"""
+    from zoneinfo import ZoneInfo
+
+    import tushare_client as tc
+
+    try:
+        now_dt = datetime.now(ZoneInfo("Asia/Shanghai"))
+    except TypeError:
+        now_dt = datetime.now()
+    now_minutes = now_dt.hour * 60 + now_dt.minute
+    today_compact = now_dt.strftime("%Y%m%d")
+    today_iso = now_dt.strftime("%Y-%m-%d")
+
+    try:
+        td = tc.resolve_live_trade_date(date)
+    except Exception:
+        td = tc.resolve_trade_date(date)
+    trade_date_compact = str(td)
+    if (
+        (not date or date == today_iso)
+        and (9 * 60 + 15) <= now_minutes < (9 * 60 + 25)
+        and trade_date_compact != today_compact
+    ):
+        try:
+            if tc.resolve_calendar_trade_date(today_iso) == today_compact:
+                trade_date_compact = today_compact
+        except Exception:
+            pass
+    is_today = trade_date_compact == today_compact
+    intraday_started = now_minutes >= (9 * 60 + 15)
+    post_close_frozen = is_today and now_minutes >= (15 * 60 + 5)
+
+    # 1. 优先复用 opening-signals 现成缓存（零额外成本）
+    full_cached = tc._cache_get(f"opening-signals:{trade_date_compact}")
+    if isinstance(full_cached, dict):
+        prem_cached = full_cached.get("prev_limit_premium")
+        if isinstance(prem_cached, dict) and prem_cached.get("status") == "ok":
+            return dict(prem_cached)
+
+    # 2. 独立轻量缓存
+    fast_key = f"prev-limit-premium:{trade_date_compact}"
+    fast_cached = tc._cache_get(fast_key)
+    if isinstance(fast_cached, dict):
+        return dict(fast_cached)
+
+    def iso(c: str) -> str:
+        return f"{c[:4]}-{c[4:6]}-{c[6:]}"
+
+    trade_iso = iso(trade_date_compact)
+    if not is_today:
+        res = _build_prev_limit_premium(
+            {"stocks": []},
+            trade_date_iso=trade_iso,
+            is_today=False,
+            intraday_started=True,
+        )
+        tc._cache_set(fast_key, res, ttl=300.0 if res.get("status") == "ok" else 30.0)
+        return res
+
+    if not intraday_started:
+        return {"status": "unavailable", "reason": "pre_open"}
+
+    prev_compact = None
+    try:
+        dates = tc._get_recent_trade_dates(trade_date_compact, 2)
+        prev_compact = dates[0] if len(dates) >= 2 and dates[0] < trade_date_compact else None
+    except Exception:
+        logger.warning("昨涨停溢价快链：日历取昨日失败", exc_info=True)
+    if not prev_compact:
+        return {"status": "unavailable", "reason": "calendar"}
+
+    try:
+        prev_pool = _fetch_prev_limit_pool_resilient(iso(prev_compact))
+    except Exception:
+        return {"status": "degraded", "reason": "prev_pool"}
+
+    res = _build_prev_limit_premium(
+        prev_pool,
+        trade_date_iso=trade_iso,
+        is_today=True,
+        intraday_started=intraday_started,
+    )
+    ttl = 300.0 if (post_close_frozen and res.get("status") == "ok") else (
+        CACHE_TTL_INTRADAY if res.get("status") == "ok" else 30.0
+    )
+    tc._cache_set(fast_key, res, ttl=ttl)
+    return res
+
+
+def get_opening_signals(date_iso: str | None = None) -> dict:
+    from zoneinfo import ZoneInfo
+
+    import tushare_client as tc
+
+    try:
+        now_dt = datetime.now(ZoneInfo("Asia/Shanghai"))
+    except TypeError:
+        now_dt = datetime.now()
+    now_minutes = now_dt.hour * 60 + now_dt.minute
+    today_compact = now_dt.strftime("%Y%m%d")
+    today_iso = now_dt.strftime("%Y-%m-%d")
     try:
         td = tc.resolve_live_trade_date(date_iso)
     except Exception:
         td = tc.resolve_trade_date(date_iso)
     trade_date_compact = str(td)
-    now_dt = datetime.now()
-    is_today = trade_date_compact == now_dt.strftime("%Y%m%d")
-    intraday_started = (now_dt.hour * 60 + now_dt.minute) >= (9 * 60 + 15)
+    # 2026-12-08 Wave A：09:15-09:24 竞价窗内 resolve_live_trade_date 尚未切日，
+    # 若今天本身是交易日且未显式请求历史日，切换到今日以便实时看竞价盟主与开盘信号
+    if (
+        (not date_iso or date_iso == today_iso)
+        and (9 * 60 + 15) <= now_minutes < (9 * 60 + 25)
+        and trade_date_compact != today_compact
+    ):
+        try:
+            if tc.resolve_calendar_trade_date(today_iso) == today_compact:
+                trade_date_compact = today_compact
+        except Exception:
+            pass
+    is_today = trade_date_compact == today_compact
+    intraday_started = now_minutes >= (9 * 60 + 15)
+    post_close_frozen = is_today and now_minutes >= (15 * 60 + 5)
 
     cache_key = f"opening-signals:{trade_date_compact}"
     cached = tc._cache_get(cache_key)
@@ -398,24 +659,48 @@ def get_opening_signals(date_iso: str | None = None) -> dict:
     wave = {"status": "unavailable", "reason": "calendar", "wave_count": 0,
             "wave_lianban": 0, "severe": False, "mild": False, "hits": []}
     trend = {"status": "unavailable", "reason": "history_day", "red_ratio": None}
+    prev_limit_premium = {"status": "unavailable", "reason": "calendar"}
 
     if prev_compact:
         try:
-            prev_pool = tc.get_market_limit_pool(iso(prev_compact), direction="up", limit=1000)
+            prev_pool = _fetch_prev_limit_pool_resilient(iso(prev_compact))
             leaders = _build_leaders(
                 prev_pool,
                 trade_date_iso=iso(trade_date_compact),
                 is_today=is_today,
                 intraday_started=intraday_started,
             )
+            try:
+                prev_limit_premium = _build_prev_limit_premium(
+                    prev_pool,
+                    trade_date_iso=iso(trade_date_compact),
+                    is_today=is_today,
+                    intraday_started=intraday_started,
+                )
+            except Exception:
+                logger.warning("开盘预警带：昨涨停实时溢价构建失败（单独降级）", exc_info=True)
+                prev_limit_premium = {"status": "degraded", "reason": "premium_failed"}
             if is_today and intraday_started:
                 try:
                     down_pool = tc.get_market_limit_pool(iso(trade_date_compact), direction="down", limit=1000)
                     wave = _build_selloff_wave(prev_pool, down_pool)
                 except Exception:
-                    logger.warning("开盘预警带：补跌潮原料失败", exc_info=True)
-                    wave = {"status": "degraded", "reason": "down_pool", "wave_count": 0,
-                            "wave_lianban": 0, "severe": False, "mild": False, "hits": []}
+                    fallback_down = None
+                    try:
+                        import limit_pool_snapshots
+
+                        fallback_down = limit_pool_snapshots.get_latest_bucket_pool(
+                            iso(trade_date_compact), "down", 1000,
+                        )
+                    except Exception:
+                        fallback_down = None
+                    if fallback_down is not None:
+                        wave = _build_selloff_wave(prev_pool, fallback_down)
+                        wave["source_fallback"] = "intraday_bucket_fallback"
+                    else:
+                        logger.warning("开盘预警带：补跌潮原料失败", exc_info=True)
+                        wave = {"status": "degraded", "reason": "down_pool", "wave_count": 0,
+                                "wave_lianban": 0, "severe": False, "mild": False, "hits": []}
             if is_today and intraday_started:
                 try:
                     trend = _build_strong_trend_open(trade_date_compact, prev_compact)
@@ -428,7 +713,18 @@ def get_opening_signals(date_iso: str | None = None) -> dict:
         except Exception:
             logger.warning("开盘预警带：昨日涨停池失败", exc_info=True)
             leaders = {"status": "degraded", "reason": "prev_pool", "seats": []}
+            prev_limit_premium = {"status": "degraded", "reason": "prev_pool"}
 
+    degraded_signals = [
+        name
+        for name, block in (
+            ("leaders", leaders),
+            ("selloff_wave", wave),
+            ("strong_trend_open", trend),
+        )
+        if block.get("status") == "degraded"
+    ]
+    verdict_val = _verdict(leaders, wave, trend)
     result = {
         "trade_date": iso(trade_date_compact),
         "rule_version": RULE_VERSION,
@@ -436,9 +732,11 @@ def get_opening_signals(date_iso: str | None = None) -> dict:
         "leaders": leaders,
         "selloff_wave": wave,
         "strong_trend_open": trend,
-        "verdict": _verdict(leaders, wave, trend),
-        "verdict_label": {"defend": "防守", "attack": "进攻", "neutral": "中性"}[_verdict(leaders, wave, trend)],
-        "status": "ok",
+        "prev_limit_premium": prev_limit_premium,
+        "verdict": verdict_val,
+        "verdict_label": {"defend": "防守", "attack": "进攻", "neutral": "中性"}[verdict_val],
+        "degraded_signals": degraded_signals,
+        "status": "degraded" if len(degraded_signals) == 3 else "ok",
     }
     # 接力失败/冲高回落是独立附加块：构建失败只降级本块，保留三信号。
     try:
@@ -582,7 +880,48 @@ def get_opening_signals(date_iso: str | None = None) -> dict:
             "gaps": ["板块资金生命周期构建失败"],
             "disclaimer": "观察提醒，不是交易指令",
         }
-    tc._cache_set(cache_key, result, ttl=CACHE_TTL_INTRADAY if is_today else 300.0)
+    # 退潮日盘中真反转 5 闸试错解禁（2026-12-08 拍板）：独立附加块，失败只降级本块。
+    try:
+        import intraday_reversal_unlock
+
+        severe_wave = bool((result.get("selloff_wave") or {}).get("severe"))
+        result["intraday_reversal_unlock"] = (
+            intraday_reversal_unlock.build_intraday_reversal_unlock(
+                iso(trade_date_compact),
+                selloff_wave_severe=severe_wave,
+                persist_ledger=is_today,
+            )
+        )
+    except Exception:
+        logger.warning("开盘预警带：盘中反转5闸评估构建失败（单独降级）", exc_info=True)
+        result["intraday_reversal_unlock"] = {
+            "status": "degraded",
+            "rule_version": 1,
+            "trade_date": iso(trade_date_compact),
+            "is_today_live": is_today,
+            "in_retreat_context": False,
+            "stage": "unavailable",
+            "stage_label": "盘中反转评估缺档",
+            "unlocked": False,
+            "trial_cap_pct": 0.0,
+            "passed_count": 0,
+            "total_gates": 5,
+            "headline": "盘中反转评估缺档，按 fail-closed 维持禁止开仓",
+            "gates": [],
+            "metrics": {},
+            "curve_markers": {},
+            "empirical_note": {
+                "status": "validating",
+                "sample_days": 20,
+                "strong_sample_days": 6,
+                "target_days": 50,
+                "label": "实证积累中 (20/50日) · 限 16.7% 轻仓试错",
+            },
+        }
+    ttl = 3600.0 if post_close_frozen else (CACHE_TTL_INTRADAY if is_today else 300.0)
+    if degraded_signals or prev_limit_premium.get("status") == "degraded":
+        ttl = min(ttl, 30.0)
+    tc._cache_set(cache_key, result, ttl=ttl)
     return result
 
 

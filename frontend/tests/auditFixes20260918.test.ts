@@ -19,7 +19,10 @@ describe("9/18 审查修复接线锁", () => {
   });
 
   it("P2-4：本轮重点变化传入桶快照真实归属日（盘前/非交易日不再冒充实时）", () => {
-    expect(rhythm).toContain("snapshotsDate={pools.snapshots?.trade_date ?? null}");
+    // 2026-12-09 瘦身主包：RoundChangeDigest 挂载下线（文件保留供单测与回退）——页面上不再有
+    // 「本轮重点变化」渲染体，自然不会冒充实时；组件自身的归属日守卫原样保留，回退挂载即生效
+    expect(rhythm).not.toContain("<RoundChangeDigest");
+    expect(rhythm).not.toContain('from "./intraday/RoundChangeDigest"');
     expect(roundDigest).toContain("dataDate: snapshots && snapshots.length > 0 ? snapshotsDate ?? undefined : null");
   });
 

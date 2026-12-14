@@ -10,6 +10,8 @@
  * - market-heat/ 根收窄为市场热度编排域（Dashboard 消费 + 通用原子）
  * - IntradayRhythmEntry 删除（R4 契约从"文件保留"升级为"已删除"）
  * - SectorTable 留档（DecisionWorkbench 已弃用，反断言锁定，勿新增引用）
+ * - 2026-12-11 方案 A：IntradayStateBand 从 /intraday 挂载下线（文件留在 intraday/ 供纯函数
+ *   单测与回退，页面零引用）；新增 AuctionArchiveStrip（09:25 竞价留档条）落 intraday/
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -19,7 +21,7 @@ const dir = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 const read = (p: string) => readFileSync(dir(p), "utf8");
 
 const INTRADAY_MOVED = [
-  "AlertRail", "AuctionPreviewPanel", "BreakWarningPanel", "ConsoleHeaderStrip",
+  "AlertRail", "AuctionArchiveStrip", "AuctionPreviewPanel", "BreakWarningPanel", "ConsoleHeaderStrip",
   "IndexTrendsStrip", "IntradayDisciplineCard", "IntradaySectorHeatmap",
   "IntradaySentimentPanel", "IntradayStateBand", "IntradayTierCurve",
   "LiveCoreLadder", "MoodTimeline", "OpeningAlertBand", "RoundChangeDigest",
@@ -28,7 +30,7 @@ const INTRADAY_MOVED = [
 const SEATS_MOVED = ["HotMoneyPanel", "SeatScopeDrawer", "TrackedSeatsStrip"];
 
 describe("market-heat 目录化（消费域修正案）", () => {
-  it("盘中节奏域组件全部迁至 components/intraday/（17 组件+3 工具+3 内层）", () => {
+  it("盘中节奏域组件全部迁至 components/intraday/（18 组件+3 工具+3 内层；12-11 新增 AuctionArchiveStrip）", () => {
     for (const name of INTRADAY_MOVED) {
       expect(existsSync(dir(`../components/intraday/${name}.tsx`)), `${name}.tsx 应在 intraday/`).toBe(true);
       expect(existsSync(dir(`../components/market-heat/${name}.tsx`)), `${name} 不得残留 market-heat 根`).toBe(false);
@@ -48,9 +50,21 @@ describe("market-heat 目录化（消费域修正案）", () => {
 
   it("盘中节奏页 import 全量指向 intraday/，不再引用 market-heat 平铺路径", () => {
     const page = read("../components/IntradayRhythmPage.tsx");
-    expect(page).toContain('"./intraday/IntradayStateBand"');
+    expect(page).toContain('"./intraday/AuctionArchiveStrip"');
     expect(page).toContain('"./intraday/stageMode"');
     expect(page).not.toMatch(/"\.\/market-heat\/(AlertRail|IntradayStateBand|MoodTimeline|stageMode|rhythmAlerts)"/);
+    // 2026-12-11 方案 A：节奏带已从 /intraday 挂载下线——页面零引用（文件留档，同 SectorTable 先例）
+    expect(page).not.toContain('"./intraday/IntradayStateBand"');
+    expect(page).not.toContain("IntradayStateBand");
+  });
+
+  it("IntradayStateBand 留档带弃用注记（2026-12-11 方案 A，参照 SectorTable / RoundChangeDigest 先例）", () => {
+    const band = read("../components/intraday/IntradayStateBand.tsx");
+    expect(band).toContain("状态注记（2026-12-11 方案 A 拍板）：本组件已从 /intraday 挂载下线");
+    expect(band).toContain("AuctionArchiveStrip");
+    expect(band).toContain("IntradaySectorHeatmap");
+    expect(band).toContain("include_band_timeline=true");
+    expect(band).toContain("请勿新增引用");
   });
 
   it("跨域/跨页引用走显式路径并带消费者注记（判官点名）", () => {

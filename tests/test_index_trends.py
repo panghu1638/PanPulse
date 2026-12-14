@@ -33,12 +33,14 @@ _CN_TZ = ZoneInfo("Asia/Shanghai")
 DAY = "2026-10-02"
 PREV_DAY = "2026-09-30"
 
-# 三指数合成档：末日收 3250/10100/2079 → 涨跌幅 +1.56% / +1.00% / -1.00%
-# （深成红涨、创业板绿跌，覆盖双色分支）
+# 五指数合成档：末日收 3250/10100/2079/2835/6180 → 涨跌幅 +1.56% / +1.00% / -1.00% / +0.53% / +3.00%
+# （含 2026-12-08 新增上证50 000016.SH + 中证1000 000852.SH，大小盘剪刀差 +2.47%）
 _DEFAULT_TRENDS = {
     "000001.SH": (DAY, [("09:30", 3205.0), ("10:30", 3218.0), ("15:00", 3250.0)], 3200.0),
     "399001.SZ": (DAY, [("09:30", 10020.0), ("10:30", 10060.0), ("15:00", 10100.0)], 10000.0),
     "399006.SZ": (DAY, [("09:30", 2115.0), ("10:30", 2098.0), ("15:00", 2079.0)], 2100.0),
+    "000016.SH": (DAY, [("09:30", 2810.0), ("10:30", 2824.0), ("15:00", 2835.0)], 2820.0),
+    "000852.SH": (DAY, [("09:30", 6020.0), ("10:30", 6110.0), ("15:00", 6180.0)], 6000.0),
 }
 _SECIDS = {code: secid for code, secid, _ in index_trends._INDEXES}
 _TX_SYMBOLS = {index_trends._tx_symbol(code) for code in _DEFAULT_TRENDS}
@@ -120,7 +122,7 @@ def test_full_payload_structure_live_session():
     # 顶层字段锁定（完整与降级共用的同构锚点）
     assert set(body) == {
         "source", "source_note", "session", "trade_date",
-        "indexes", "degraded", "generated_at",
+        "indexes", "style_spread", "degraded", "generated_at",
     }
     assert body["source"] == "eastmoney"
     assert body["source_note"]
@@ -128,22 +130,28 @@ def test_full_payload_structure_live_session():
     assert body["session"] == "live"
     assert body["trade_date"] == DAY
     assert [item["code"] for item in body["indexes"]] == [
-        "000001.SH", "399001.SZ", "399006.SZ",
+        "000001.SH", "399001.SZ", "399006.SZ", "000016.SH", "000852.SH",
     ]
-    assert [item["name"] for item in body["indexes"]] == ["上证指数", "深证成指", "创业板指"]
+    assert [item["name"] for item in body["indexes"]] == ["上证指数", "深证成指", "创业板指", "上证50", "中证1000"]
     by_code = {item["code"]: item for item in body["indexes"]}
     for item in body["indexes"]:
-        assert set(item) == {"code", "name", "points", "last", "prev_close", "pct_chg", "session"}
+        assert set(item) == {"code", "name", "points", "last", "avg", "prev_close", "pct_chg", "session"}
         assert item["session"] == "live"
         assert item["points"] == [
-            {"t": hhmm, "price": price}
+            {"t": hhmm, "price": price, "avg": round(price, 2)}
             for hhmm, price in _DEFAULT_TRENDS[item["code"]][1]
         ]
         assert item["last"] == item["points"][-1]["price"]
+        assert item["avg"] == item["points"][-1]["avg"]
     # 涨跌幅按 last/prev_close 自算（红涨绿跌双色分支都覆盖）
     assert by_code["000001.SH"]["pct_chg"] == 1.56
     assert by_code["399001.SZ"]["pct_chg"] == 1.00
     assert by_code["399006.SZ"]["pct_chg"] == -1.00
+    assert by_code["000016.SH"]["pct_chg"] == 0.53
+    assert by_code["000852.SH"]["pct_chg"] == 3.00
+    # 大小盘风格剪刀差：中证1000(+3.00) − 上证50(+0.53) = +2.47 → small_lead
+    assert body["style_spread"]["spread_pct"] == 2.47
+    assert body["style_spread"]["regime"] == "small_lead"
 
 
 def test_closed_session_after_hours_same_day():
@@ -180,9 +188,9 @@ def test_cache_hit_second_call_skips_network():
     calls: list = []
     with _stub_emhttp(_DEFAULT_TRENDS, calls):
         first = index_trends.get_index_trends(now=_at(DAY, "10:30"))
-        assert len(calls) == 3  # 三指数各一次
+        assert len(calls) == 5  # 五指数各一次
         second = index_trends.get_index_trends(now=_at(DAY, "10:31"))
-        assert len(calls) == 3  # TTL 内命中缓存，零新外呼
+        assert len(calls) == 5  # TTL 内命中缓存，零新外呼
     assert second == first
     assert second["generated_at"] == first["generated_at"]  # 命中即回放，不重写时刻
 
@@ -199,7 +207,7 @@ def test_cache_expiry_refetches():
             index_trends._cache[1],
         )
         index_trends.get_index_trends(now=_at(DAY, "10:32"))
-        assert len(calls) == 6  # 过期后重拉三指数
+        assert len(calls) == 10  # 过期后重拉五指数
 
 
 # ---------------- 失败/失配降级（degraded parity + 零补零） ----------------
@@ -216,8 +224,9 @@ def test_degraded_on_single_index_failure_keeps_parity():
     # degraded parity：与完整负载同字段；indexes 空=不半指数混真、不补零
     assert set(body) == {
         "source", "source_note", "session", "trade_date",
-        "indexes", "degraded", "generated_at",
+        "indexes", "style_spread", "degraded", "generated_at",
     }
+    assert body["style_spread"] is None
     assert body["indexes"] == []
     assert body["trade_date"] == ""
     assert body["source"] == "eastmoney"  # 降级不丢 source（spec 实锤家族）
@@ -245,6 +254,7 @@ def test_no_zero_fill_on_missing_prev_close_or_empty_trends():
     assert "000001.SH:fetch_failed" in body["degraded"]["reasons"]
     assert body["indexes"] == []
 
+    index_trends._cache = None
     empty = dict(_DEFAULT_TRENDS)
     empty["399001.SZ"] = (DAY, [], 10000.0)  # 无可解析行
     with _stub_emhttp(empty):
@@ -254,8 +264,8 @@ def test_no_zero_fill_on_missing_prev_close_or_empty_trends():
     assert body["indexes"] == []
 
 
-def test_degraded_not_cached_recovers_next_call():
-    """降级不落缓存：下一请求立即重试（上游恢复即自愈，不钉死 60s）。"""
+def test_degraded_short_negative_cache_blocks_storm_and_recovers_after_ttl():
+    """降级走短负缓存（15s）：窗内防雪崩不重复触网，15s 过期后立即自愈（不钉死 60s）。"""
     calls: list = []
     with _stub_emhttp(_DEFAULT_TRENDS, calls):
         index_trends._cache = None
@@ -267,10 +277,19 @@ def test_degraded_not_cached_recovers_next_call():
             degraded_body = index_trends.get_index_trends(now=_at(DAY, "10:30"))
         assert degraded_body["degraded"] is not None
         assert calls == []  # 全挂桩下零成功外呼记录
+        # 短负缓存窗内：后续调用直接复用降级快照，不再次轰炸上游
+        suppressed = index_trends.get_index_trends(now=_at(DAY, "10:30"))
+        assert suppressed["degraded"] is not None
+        assert calls == []
+        # 仅推进 15s 负缓存过期（远早于 60s 正常缓存）→ 立即重探并恢复
+        index_trends._cache = (
+            time.monotonic() - index_trends._DEGRADED_CACHE_TTL_SECONDS - 1,
+            index_trends._cache[1],
+        )
         recovered = index_trends.get_index_trends(now=_at(DAY, "10:30"))
     assert recovered["degraded"] is None
-    assert len(recovered["indexes"]) == 3
-    assert len(calls) == 3  # 恢复轮重新触网三指数（失败轮走全挂桩无记录）
+    assert len(recovered["indexes"]) == 5
+    assert len(calls) == 5  # 恢复轮重新触网五指数
 
 
 # ---------------- 腾讯 minute 备源（2026-10-02 阶段 2 遗留拍板）----------------
@@ -293,11 +312,11 @@ def test_tencent_backup_when_eastmoney_fully_down():
     assert body["source_note"].startswith("腾讯 minute")
     assert body["trade_date"] == DAY
     assert [item["code"] for item in body["indexes"]] == [
-        "000001.SH", "399001.SZ", "399006.SZ",
+        "000001.SH", "399001.SZ", "399006.SZ", "000016.SH", "000852.SH",
     ]
     # 备源线点与涨跌幅（3205→3250 / 昨收 3200 → +1.56%，与东财档同结论）
     sh = body["indexes"][0]
-    assert sh["points"][0] == {"t": "09:30", "price": 3205.0}
+    assert sh["points"][0] == {"t": "09:30", "price": 3205.0, "avg": 3205.0}
     assert sh["last"] == 3250.0
     assert sh["pct_chg"] == 1.56
 
@@ -310,7 +329,7 @@ def test_mixed_sources_labelled_when_partial_fallback():
     assert body["degraded"] is None
     assert body["source"] == "eastmoney+tencent"
     assert body["trade_date"] == DAY
-    assert len(body["indexes"]) == 3
+    assert len(body["indexes"]) == 5
 
 
 def test_double_failure_degrades_with_source_field_kept():
@@ -322,7 +341,7 @@ def test_double_failure_degrades_with_source_field_kept():
     assert body["source"] == "eastmoney"  # 降级恒用主源口径（无命中可言）
     assert body["source_note"]
     assert sorted(body["degraded"]["reasons"]) == [
-        "000001.SH:fetch_failed", "399001.SZ:fetch_failed", "399006.SZ:fetch_failed",
+        "000001.SH:fetch_failed", "000016.SH:fetch_failed", "000852.SH:fetch_failed", "399001.SZ:fetch_failed", "399006.SZ:fetch_failed",
     ]
 
 
@@ -370,7 +389,7 @@ def test_api_contract(client):
     body = response.json()
     assert body["degraded"] is None
     assert body["session"] in {"live", "closed"}
-    assert len(body["indexes"]) == 3
+    assert len(body["indexes"]) == 5
     assert body["trade_date"] == today
 
 

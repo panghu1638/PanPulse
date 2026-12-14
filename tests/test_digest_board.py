@@ -65,11 +65,12 @@ class DigestCoreConceptTests(unittest.TestCase):
             self.assertEqual(s["digest_line_count"], 3)
 
     def test_media_subthemes_merge_with_media_l1_group(self):
-        # 2026-11-10 用户拍板：文娱消费/短剧/谷子经济… 并成「传媒」一条线，
-        # 线名与同花顺一级「传媒」同名 → 未入线的传媒散票落进同一组
+        # 2026-11-10 用户拍板：影视/短剧/谷子经济… 并成「传媒」一条线，
+        # 线名与同花顺一级「传媒」同名 → 未入线的传媒散票落进同一组。
+        # 2026-12-10 L2 审查：「文娱消费」已移出线族（宽拼盘），改用 影视概念
         stocks = [_stock(s, "游戏") for s in ("600121", "600122", "600123", "600124")]
         concepts = {
-            "600121": ["文娱消费"], "600122": ["短剧互动游戏"], "600123": ["谷子经济"],
+            "600121": ["影视概念"], "600122": ["短剧互动游戏"], "600123": ["谷子经济"],
             "600124": ["小红书概念"],
         }
         l1 = {f"{s}.SH": "传媒" for s in concepts}
@@ -242,6 +243,124 @@ class DigestFoldTests(unittest.TestCase):
     def test_concept_fund_aliases(self):
         self.assertEqual(concept_overlay.digest_fund_boards("消费电子概念"), ["消费电子概念", "消费电子"])
         self.assertEqual(concept_overlay.digest_fund_boards("PCB概念"), ["PCB概念", "PCB"])
+
+
+class DigestL2ReviewTests(unittest.TestCase):
+    """2026-12-10 L2 深度审查拍板：旅游误归传媒的四项单源修复回归网。"""
+
+    def test_tourism_never_joins_media_line_real_scene(self):
+        # 今日实景：4 旅游 + 1 造纸 + 2 传媒 + 1 酒店餐饮。文娱消费是宽拼盘
+        # （DIGEST_BROAD_CONCEPTS，剔于前 3 核心之前）→ 旅游票各回社会服务，
+        # 2 家传媒票不够 3 家成线 → 也落「传媒」一级大类；旅游不入传媒
+        syms = ("600301", "600302", "600303", "600304", "600305", "600306", "600307", "600308")
+        industries = ("旅游及景区", "旅游及景区", "旅游及景区", "旅游及景区", "造纸",
+                      "影视", "游戏", "酒店餐饮")
+        l1 = dict(zip((f"{s}.SH" for s in syms),
+                      ("社会服务", "社会服务", "社会服务", "社会服务", "轻工制造",
+                       "传媒", "传媒", "社会服务")))
+        concepts = {
+            "600301": ["文娱消费", "旅游概念"],
+            "600302": ["文娱消费", "旅游概念"],
+            "600303": ["文娱消费", "旅游概念"],
+            "600304": ["文娱消费", "旅游概念"],
+            "600305": ["文娱消费"],
+            "600306": ["文娱消费", "影视概念"],
+            "600307": ["文娱消费", "手机游戏"],
+            "600308": ["文娱消费", "酒店餐饮"],
+        }
+        stocks = [_stock(s, ind) for s, ind in zip(syms, industries)]
+        with mock.patch.object(
+            concept_overlay, "peek_stock_concepts",
+            side_effect=lambda sym, td, **_: concepts.get(sym.split(".")[0], []),
+        ):
+            concept_overlay.assign_digest_boards(stocks, TD, "up", l1)
+        by = {s["symbol"]: s["digest_board"] for s in stocks}
+        self.assertEqual(by["600301"], "社会服务")
+        self.assertEqual(by["600304"], "社会服务")
+        self.assertEqual(by["600305"], "轻工制造")
+        self.assertEqual(by["600306"], "传媒")
+        self.assertEqual(by["600307"], "传媒")
+        self.assertEqual(by["600308"], "社会服务")
+
+    def test_guilin_tourism_bomb_test_prefer_f10_cuts_ths_tail(self):
+        # 桂林旅游真实 Bomb Test：东财 F10 剔除 文娱消费/央国企改革/西部大开发 后只剩
+        # 1 个「旅游概念」，若不切 f10_count=4，THS 尾巴「文化传媒概念」会滑入 pos=1
+        # 绕过第 3 位守卫把桂林旅游吸进传媒；启用 prefer_f10=True 后稳落社会服务
+        l1 = {
+            "000978.SZ": "社会服务", "000001.SZ": "传媒", "000002.SZ": "传媒", "000003.SZ": "传媒",
+        }
+        concepts = {
+            "000978": ["文娱消费", "旅游概念", "央国企改革", "西部大开发", "文化传媒概念", "短剧互动游戏"],
+            "000001": ["影视概念", "文化传媒概念"],
+            "000002": ["影视概念", "手机游戏"],
+            "000003": ["影视概念", "谷子经济"],
+        }
+        stocks = [_stock("000978", "旅游及景区"), _stock("000001", "影视"),
+                  _stock("000002", "游戏"), _stock("000003", "游戏")]
+        orig_cache = concept_overlay._concept_cache
+        orig_loaded = concept_overlay._cache_loaded
+        concept_overlay._cache_loaded = True
+        concept_overlay._concept_cache = {
+            "000978": {"date": TD, "concepts": concepts["000978"], "f10_count": 4, "ths": True},
+            "000001": {"date": TD, "concepts": concepts["000001"], "f10_count": 2},
+            "000002": {"date": TD, "concepts": concepts["000002"], "f10_count": 2},
+            "000003": {"date": TD, "concepts": concepts["000003"], "f10_count": 2},
+        }
+        try:
+            concept_overlay.assign_digest_boards(stocks, TD, "up", l1)
+        finally:
+            concept_overlay._concept_cache = orig_cache
+            concept_overlay._cache_loaded = orig_loaded
+        by = {s["symbol"]: s["digest_board"] for s in stocks}
+        self.assertEqual(by["000978"], "社会服务")
+        for sym in ("000001", "000002", "000003"):
+            self.assertEqual(by[sym], "传媒")
+            self.assertEqual(next(s for s in stocks if s["symbol"] == sym)["digest_line_count"], 3)
+
+    def test_third_position_same_l1_exempt_from_cross_l1_guard(self):
+        # 第 3 位本大类豁免：2 只异大类票（轻工制造）在 pos=0 挂谷子经济(→传媒)
+        # 导致 strong_l1["传媒"] 算成 main_l1="轻工制造"；2 只真传媒股在 pos=2
+        # 挂谷子经济(→传媒) 因自身 L1==线名("传媒") 获豁免不被反杀，留在 4 家线内
+        concepts = {
+            "600401": ["谷子经济"],
+            "600402": ["谷子经济"],
+            "600403": ["物理AI", "AI视频", "谷子经济"],
+            "600404": ["物理AI", "AI视频", "影视概念"],
+        }
+        l1 = {
+            "600401.SH": "轻工制造", "600402.SH": "轻工制造",
+            "600403.SH": "传媒", "600404.SH": "传媒",
+        }
+        stocks = [_stock("600401", "文娱用品"), _stock("600402", "造纸"),
+                  _stock("600403", "广告营销"), _stock("600404", "出版")]
+        by = _assign(stocks, concepts, l1_map=l1)
+        for sym in ("600401", "600402", "600403", "600404"):
+            self.assertEqual(by[sym]["digest_board"], "传媒")
+            self.assertEqual(by[sym]["digest_line_count"], 4)
+
+    def test_same_l1_line_minority_force_dissolves_even_if_big(self):
+        # 同名 L1 线反客为主强制解散：「传媒」线 6 家中本大类仅 2 家（<50%），
+        # 即使 ≥5 家（超 DIGEST_FOLD_MAX_MEMBERS）仍强制解散，各回各自一级大类
+        concepts = {
+            "600501": ["影视概念"], "600502": ["影视概念"],
+            "600503": ["影视概念"], "600504": ["影视概念"],
+            "600505": ["影视概念"], "600506": ["影视概念"],
+        }
+        l1 = {
+            "600501.SH": "传媒", "600502.SH": "传媒",
+            "600503.SH": "社会服务", "600504.SH": "社会服务",
+            "600505.SH": "轻工制造", "600506.SH": "轻工制造",
+        }
+        stocks = [_stock(s, "x") for s in concepts]
+        by = _assign(stocks, concepts, l1_map=l1)
+        self.assertEqual(by["600501"]["digest_board"], "传媒")
+        self.assertEqual(by["600502"]["digest_board"], "传媒")
+        self.assertEqual(by["600503"]["digest_board"], "社会服务")
+        self.assertEqual(by["600504"]["digest_board"], "社会服务")
+        self.assertEqual(by["600505"]["digest_board"], "轻工制造")
+        self.assertEqual(by["600506"]["digest_board"], "轻工制造")
+        for stock in stocks:
+            self.assertNotIn("digest_line_count", stock)
 
 
 if __name__ == "__main__":

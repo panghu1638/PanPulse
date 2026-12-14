@@ -24,7 +24,8 @@ describe("intraday minute polling wiring", () => {
     expect(page).toContain("useLiveLimitPools(date, todayIsTradingDay)");
     expect(live).toContain("useIntradayMinutePolling");
     // 池单源化：页面把同一份池传给情绪面板/梯队，情绪面板不再自拉当日池
-    expect(page).toContain("<IntradaySentimentPanel date={date} pools={pools} sharedPrevPool={sharedPrevPool} />");
+    // 2026-12-09 瘦身主包：情绪面板右栏「题材聚集·接力对照」下线，页面不再传 sharedPrevPool
+    expect(page).toContain("<IntradaySentimentPanel date={date} pools={pools} />");
   });
 
   it("seal decay polls every minute inside the break-warning panel", () => {

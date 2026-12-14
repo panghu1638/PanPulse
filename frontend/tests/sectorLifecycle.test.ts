@@ -135,15 +135,20 @@ describe("SectorLifecycleBlock", () => {
 });
 
 describe("页面接线", () => {
-  it("开盘预警带挂块并上抛；预警轨与标题用合并后的提醒，RoundChangeDigest 不动", () => {
+  it("开盘预警带挂块并上抛；预警轨与标题用合并后的提醒（RoundChangeDigest 2026-12-09 挂载下线）", () => {
     const band = read("../components/intraday/OpeningAlertBand.tsx");
     expect(band).toContain("<SectorLifecycleBlock data={data.sector_fund_lifecycle} />");
     expect(band).toContain("onSectorLifecycle?.(data?.sector_fund_lifecycle ?? null)");
     const page = read("../components/IntradayRhythmPage.tsx");
-    expect(page).toContain("<OpeningAlertBand date={date} todayIsTradingDay={todayIsTradingDay} onSectorLifecycle={onSectorLifecycle} />");
+    expect(page).toContain("<OpeningAlertBand date={date} todayIsTradingDay={todayIsTradingDay} onSectorLifecycle={onSectorLifecycle}");
     expect(page).toContain("useTabTitleAlerter(railAlerts)");
     expect(page).toContain("alerts={railAlerts}");
-    expect(page).toContain("alerts={rhythmAlerts}");
+    // 2026-12-09 瘦身主包：RoundChangeDigest 挂载下线（文件保留供单测与回退）——原传给它的
+    // alerts={rhythmAlerts} 随之退场；rhythmAlerts 仍并入 railAlerts，驱动预警轨与标题闪烁
+    expect(page).not.toContain("<RoundChangeDigest");
+    expect(page).not.toContain("alerts={rhythmAlerts}");
+    expect(page).toContain("const railAlerts = useMemo(() => [...sectorAlerts, ...rhythmAlerts]");
+    expect(page).toContain("setRhythmAlerts(events)");
   });
 
   it("生命周期块独占末行：预警带可换行，否则 flex-basis:100% 会把同行块压成 0 宽竖排（11-23 实况）", () => {

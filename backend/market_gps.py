@@ -103,6 +103,16 @@ _gps_cache: dict[str, tuple[float, dict]] = {}
 _gps_cache_lock = threading.Lock()
 
 
+def invalidate_gps_cache(trade_date: str | None = None) -> None:
+    """清理 GPS 缓存（2026-12-08 Wave 4：17:25 主力资金落库后失效，防滞留旧判词缓存）。"""
+    with _gps_cache_lock:
+        if trade_date is None:
+            _gps_cache.clear()
+        else:
+            for key in [k for k in _gps_cache if k == trade_date or k == ""]:
+                _gps_cache.pop(key, None)
+
+
 # ---------------- 本地表读取（缺表/缺列显性降级，不抛错） ----------------
 
 _PULSE_BASE_COLUMNS = (
@@ -565,7 +575,9 @@ def get_market_gps(date_iso: str | None = None) -> dict:
     # 盘中半日特征冒充完整日（2026-10-08 审查 P3#4）：查询日=今天且未收盘，
     # pulse 的 live 行是半日演化值，与历史全日特征等权比较会系统性偏向弱日
     # 样本——degraded 显性标注，收盘后（15:05）自动恢复正常推演。
-    if is_intraday_partial(resolved, requested, datetime.now()):
+    from zoneinfo import ZoneInfo
+
+    if is_intraday_partial(resolved, requested, datetime.now(ZoneInfo("Asia/Shanghai"))):
         reasons.append("intraday_partial")
     if not reasons and not result["analogs"]:
         reasons.append("no_comparable_days")

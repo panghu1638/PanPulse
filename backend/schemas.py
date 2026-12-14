@@ -8,6 +8,12 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 
+# 2026-12-08 进化审 Wave 2：纪律闸核心枚举用 Literal 硬约束，堵住大小写/任意字符串穿透整条服务端闸链
+PositionStatus = Literal["watch", "holding", "exited"]
+NextAction = Literal["observe", "buy", "add", "hold", "reduce", "sell"]
+LogicStatus = Literal["valid", "weakened", "invalid"]
+
+
 class ReviewBase(BaseModel):
     symbol: str
     name: Optional[str] = ""
@@ -19,7 +25,7 @@ class ReviewBase(BaseModel):
     risks: Optional[str] = ""              # 风险点
     next_day_plan: Optional[str] = ""      # 明日观察条件
     tags: Optional[str] = ""               # 标签，逗号分隔
-    position_status: Optional[str] = "watch"  # watch / holding / exited
+    position_status: Optional[PositionStatus] = "watch"  # watch / holding / exited
     setup_type: Optional[str] = ""
     thesis: Optional[str] = ""
     evidence: Optional[str] = ""             # JSON string or newline-separated evidence
@@ -52,7 +58,7 @@ class ReviewBase(BaseModel):
     weak_limit_down_min: Optional[int] = 10
     weak_extra_condition: Optional[str] = ""
     quick_summary: Optional[str] = ""
-    next_action: Optional[str] = "observe"
+    next_action: Optional[NextAction] = "observe"
     trigger_condition: Optional[str] = ""
     execution_plan: Optional[str] = ""
     holding_cost: Optional[float] = None
@@ -63,7 +69,7 @@ class ReviewBase(BaseModel):
     initial_stop_price: Optional[float] = None
     max_holding_days: Optional[int] = 2
     risk_budget_pct: Optional[float] = 0.5
-    logic_status: Optional[str] = "valid"
+    logic_status: Optional[LogicStatus] = "valid"
     smart_summary: Optional[str] = ""
     smart_risk_score: Optional[int] = 0
     exit_date: Optional[str] = ""
@@ -94,7 +100,7 @@ class ReviewUpdate(BaseModel):
     risks: Optional[str] = None
     next_day_plan: Optional[str] = None
     tags: Optional[str] = None
-    position_status: Optional[str] = None
+    position_status: Optional[PositionStatus] = None
     setup_type: Optional[str] = None
     thesis: Optional[str] = None
     evidence: Optional[str] = None
@@ -127,7 +133,7 @@ class ReviewUpdate(BaseModel):
     weak_limit_down_min: Optional[int] = None
     weak_extra_condition: Optional[str] = None
     quick_summary: Optional[str] = None
-    next_action: Optional[str] = None
+    next_action: Optional[NextAction] = None
     trigger_condition: Optional[str] = None
     execution_plan: Optional[str] = None
     holding_cost: Optional[float] = None
@@ -138,7 +144,7 @@ class ReviewUpdate(BaseModel):
     initial_stop_price: Optional[float] = None
     max_holding_days: Optional[int] = None
     risk_budget_pct: Optional[float] = None
-    logic_status: Optional[str] = None
+    logic_status: Optional[LogicStatus] = None
     smart_summary: Optional[str] = None
     smart_risk_score: Optional[int] = None
     exit_date: Optional[str] = None

@@ -238,3 +238,66 @@ export function matchRadarBoard(item: DirectSectorFundItem, boards: MarketBoard[
     return candidates.some((candidate) => candidate === name || (candidate.length >= 3 && (candidate.includes(name) || name.includes(candidate))));
   }) || null;
 }
+
+// ---------------- 02 未覆盖异动发现（2026-12-10 进化审） ----------------
+// 03「02 参与向核验」面板下线后，其唯一仍有独立信息量的「异动发现」并入板块资金核验。
+// 口径严格对齐 backend/verification_matrix.py 的 SCOPE_STATES / pick_anomalies（预注册规则，
+// 阈值写死为常量，改动须另立任务）；结论是描述性提示，不进评分、不入信号账本、不作买点。
+// 由 03 雷达快照 + 02 判词纯前端派生，不新增任何请求。
+
+/** 02 参与向：作战计划自身档 ≥1（可攻/试错），这些方向已被 02 覆盖，不算「未覆盖异动」 */
+const ANOMALY_SCOPE_STATES: ReadonlySet<string> = new Set(["mainline", "reflow", "repair"]);
+const ANOMALY_MIN_PCTILE = 85;
+const ANOMALY_MIN_DAYS = 2;
+export const ANOMALY_DEFAULT_LIMIT = 8;
+
+/** 统计/风格类板块（非可交易主线）：sector_family._STATISTICAL_SECTOR_PATTERN
+ *  ∪ linkage_fund_radar._EXTRA_STATISTICAL_PATTERN 同口径，两处后端正则改词须同步此处 */
+const STATISTICAL_SECTOR_PATTERN = new RegExp(
+  // sector_family._STATISTICAL_SECTOR_PATTERN
+  "昨日|连板|多板|历史新高|热股|题材股|趋势股|权重股|行业龙头|AH股|风格|涨停|跌停"
+  + "|破净|市净率|低价股|高价股|微盘|大盘|中盘|小盘|次新|ST板|绩优|亏损股|扭亏"
+  + "|周期股|红利|价值股|股权集中|券商金股|宁组合|创业成份|央视"
+  // linkage_fund_radar._EXTRA_STATISTICAL_PATTERN
+  + "|增仓|重仓|市盈率|高股息|人气|百元|茅指数|MSCI|标普|富时|融资融券|沪股通"
+  + "|深股通|AB股|注册制|高送转|分红|指数|基金减仓|外资背景|连续亏损|百日新高|保险新进",
+);
+
+export function isStatisticalSectorName(name: string): boolean {
+  return STATISTICAL_SECTOR_PATTERN.test(name);
+}
+
+/** 资金理由（tooltip）：与后端 pick_anomalies 的 reason 同形——分位 · 当日净额 · 连续N日/5日净额 */
+export function anomalyReason(item: Pick<DirectSectorFundItem, "score_pctile" | "today_net_yi" | "five_day_net_yi" | "consecutive_days">): string {
+  const days = item.consecutive_days ?? 0;
+  const continuity = days >= ANOMALY_MIN_DAYS ? `连续 ${days} 日` : `5日 ${flow(item.five_day_net_yi)}`;
+  return `分位 ${item.score_pctile} · 当日 ${flow(item.today_net_yi)} · ${continuity}`;
+}
+
+/**
+ * 02 未覆盖异动：board_code 非空、分位 ≥85、当日净流入 >0，且（连续 ≥2 日 或 5日净额 >0）；
+ * 排除 02 参与向（mainline/reflow/repair）与统计类板块；按 board_code 去重后按分位降序取前 limit 条。
+ * workbench 未加载时无法排除参与向，结果只可能偏多（宁多报不漏报），绝不凭空造异动。
+ */
+export function pickUncoveredAnomalies(
+  items: DirectSectorFundItem[],
+  workbench: Record<string, Pick<DecisionWorkbenchItem, "decision_state">> = {},
+  limit: number = ANOMALY_DEFAULT_LIMIT,
+): DirectSectorFundItem[] {
+  const isCountable = (value: number | null | undefined): value is number => typeof value === "number" && Number.isFinite(value);
+  return uniqueRadarItems(items)
+    .filter((item) => {
+      if (!item.board_code) return false;
+      if (ANOMALY_SCOPE_STATES.has(workbench[item.sector]?.decision_state || "")) return false;
+      if (isStatisticalSectorName(item.sector)) return false;
+      const pctile = item.score_pctile;
+      const today = item.today_net_yi;
+      if (!isCountable(pctile) || pctile < ANOMALY_MIN_PCTILE || !isCountable(today) || today <= 0) return false;
+      const days = item.consecutive_days ?? 0;
+      const five = item.five_day_net_yi;
+      return days >= ANOMALY_MIN_DAYS || (isCountable(five) && five > 0);
+    })
+    // 与后端一致：只按分位降序（稳定排序，同分位保持快照原序），不混入绝对分次序
+    .sort((left, right) => (right.score_pctile ?? -1) - (left.score_pctile ?? -1))
+    .slice(0, limit);
+}

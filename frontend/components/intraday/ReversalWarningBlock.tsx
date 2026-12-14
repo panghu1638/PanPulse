@@ -171,7 +171,9 @@ export default function ReversalWarningBlock({ warning }: { warning?: ReversalWa
           {warning.reasons.slice(0, 3).join(" · ")}
         </small>
       )}
-      {reason && <small className="oab-reversal-reasons">{reason}</small>}
+      {reason && !(warning.reasons && warning.reasons.includes(reason)) && (
+        <small className="oab-reversal-reasons">{reason}</small>
+      )}
       {warning.actions && warning.actions.length > 0 && (
         <small className="oab-reversal-action">{warning.actions.join(" · ")}</small>
       )}

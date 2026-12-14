@@ -37,9 +37,25 @@ def _bars(closes, amp=None, vol=100.0):
     return out
 
 
+def _legacy_shares_bars(bars):
+    """把「手」口径 bars 改写为 2026-12-10 修复前腾讯科创板入库的「股」口径（量 ×100，额不变）。"""
+    return [[b[0], b[1], b[2], b[3], b[4] * 100.0, b[5]] for b in bars]
+
+
 # ---------------- 解析 ----------------
 
 class TestParse:
+    def test_tx_vol_is_shares_judges_by_dimension_not_prefix(self):
+        # 2026-12-10：股口径 ratio≈1、手口径≈100，按中位比率判定；无有效行默认手；单行异常不翻转
+        shares = [(15.18, 62700, 950129), (15.06, 48009, 724492), (15.11, 69900, 1053811)]   # 688811 真实行
+        hands = [(1452.90, 1346, 195712740.10), (1450.00, 436, 63283303.63)]                # 600519 真实行
+        assert ma.tx_vol_is_shares(shares) is True
+        assert ma.tx_vol_is_shares(hands) is False
+        assert ma.tx_vol_is_shares([]) is False                                   # 停牌零量 → 默认手
+        assert ma.tx_vol_is_shares([(15.18, 0, 0), (0, 100, 100), (15.18, 100, 0)]) is False
+        assert ma.tx_vol_is_shares(shares + [(10.0, 100, 100000)]) is True      # 一行手口径异常不翻转
+        assert ma.tx_vol_is_shares(hands + [(10.0, 1000, 10000)]) is False      # 一行股口径异常不翻转
+
     def test_em_trends_merges_auction_into_0931(self):
         lines = [
             "2026-11-20 09:30,0.00,10.00,10.00,10.00,200,200000.00,10.000",
@@ -66,6 +82,24 @@ class TestParse:
         assert bars[0][4] == pytest.approx(1346)            # 竞价 235 + 0931 的 1111
         assert bars[1][4] == pytest.approx(1782 - 1346)
         assert bars[0][2] is None and bars[0][3] is None    # 腾讯无高低价
+
+    def test_tx_star_market_cumulative_shares_normalized_to_hands(self):
+        # 2026-12-10 修复：腾讯 minute 对科创板累计量按「股」返回（生产库 644/644 行实证；688811
+        # 2026-12-09 归档首根 0931 = 收 15.18 / 62700 / 950129 即股口径），主板才是「手」。旧逻辑
+        # 原样差分入库，bar[4] 名为手实为股 → _vwap 缩水 100 倍。现整组判定后 /100 归一，契约恒为手。
+        rows = [
+            "0930 15.10 3600 54360",             # 竞价 3600 股 / 54360 元 → 36 手
+            "0931 15.18 66300 1004489",          # 当分钟 62700 股 / 950129 元 → 627 手
+            "0932 15.06 114309 1728981",         # 当分钟 48009 股 / 724492 元 → 480.09 手
+            "1500 15.07 151463 2288892",
+            "1530 15.07 151463 2288892",
+        ]
+        bars = ma.parse_tx_minute(rows)
+        assert [b[0] for b in bars] == ["09:31", "09:32", "15:00"]
+        assert [b[4] for b in bars] == pytest.approx([663.0, 480.09, 371.54])   # 竞价 36 + 0931 的 627
+        assert bars[0][5] == pytest.approx(1004489.0)                          # 额不受单位影响（54360 + 950129）
+        for b in bars:                                                          # 额/(手×100) ≈ 收盘
+            assert b[5] / (b[4] * 100) == pytest.approx(b[1], rel=0.01)
 
 
 # ---------------- 研究样本 ----------------
@@ -110,6 +144,26 @@ class TestSignals:
         sig = vf.signals_for_day(_bars(closes), prev_close=10.0, amp3=None)
         assert not sig  # 拐下发生在倒数第 1 根
 
+    def test_star_market_bars_hands_or_legacy_shares_no_false_deviation(self):
+        # 2026-12-10 修复：科创板腾讯 bars 两种口径都得算对——新归一（手）与修复前存量 blob（股，
+        # 量 ×100）。旧 _vwap 写死 ×100：对「股」口径均价缩水 100 倍 → 全天 dev ≈ +104%，
+        # 平淡日拐下即触发假 sell_fixed3（生产账本 688 共 1285 条假信号）。
+        quiet = [15.0] * 30 + [15.3, 15.4] + [15.2] * 12          # 最高偏离仅 +2.5%，不到 3% 阈值
+        spike = [15.0] * 30 + [15.5, 15.6, 15.55, 15.5] + [15.2] * 5   # 冲高 >3% 后拐下
+        for closes, hit in ((quiet, False), (spike, True)):
+            hands = _bars(closes, vol=600.0)
+            legacy = _legacy_shares_bars(hands)
+            assert legacy[0][5] / (legacy[0][4] * legacy[0][1]) == pytest.approx(1.0)   # 确为股口径
+            ref = vf.signals_for_day(hands, prev_close=15.0, amp3=None)
+            assert vf.signals_for_day(legacy, prev_close=15.0, amp3=None) == ref
+            assert vf._vwap(legacy) == pytest.approx(vf._vwap(hands))
+            assert all(14.9 < v < 15.6 for v in vf._vwap(legacy))                        # 绝非 0.15
+            if hit:
+                assert [(s["arm"], s["idx"]) for s in ref] == [("sell_fixed3", 32)]
+                assert ref[0]["dev_pct"] == pytest.approx(100 * 0.5 / 15)              # +3.33%，非 +104%
+            else:
+                assert ref == []   # 旧代码对「股」口径会在 09:32 拐下处出假 sell_fixed3
+
 
 # ---------------- 账本 ----------------
 
@@ -153,6 +207,26 @@ class TestLedger:
         with closing(db.get_conn()) as conn:
             cnt = conn.execute("SELECT COUNT(*) FROM vwap_fade_signals").fetchone()[0]
         assert n1 == n2 == cnt > 0
+
+    def test_rebuild_recomputes_legacy_star_market_shares_blob(self, tmp_db, monkeypatch):
+        # 2026-12-10：修复前入库的科创板腾讯 bars 量列为「股」（存量 644 行），_vwap 按量纲自适应后
+        # 无需改写 blob 即可精准重算——同一根走势以「股」/「手」两种口径入库，账本结果必须一致且偏离合理
+        closes = [15.0] * 30 + [15.5, 15.6, 15.55, 15.5] + [15.2] * 5
+        legacy = _legacy_shares_bars(_bars(closes, vol=600.0))
+        hands = _bars(closes, vol=600.0)
+        monkeypatch.setattr(ma, "in_research_sample", lambda code: True)
+        loader = lambda d: {"688811": {"prev_close": 15.0, "up_limit": 16.5, "down_limit": 13.5, "amp3": None}}  # noqa: E731
+        got = []
+        for bars in (legacy, hands):
+            with closing(db.get_conn()) as conn:
+                ma.store_bars(conn, "2026-12-09", "688811", "tx", bars)
+                conn.commit()
+            assert vf.rebuild_ledger("2026-12-09", inputs_loader=loader) == 1
+            with closing(db.get_conn()) as conn:
+                got.append([tuple(r) for r in conn.execute(
+                    "SELECT arm, bar_time, dev_pct, ret_pct, tradable FROM vwap_fade_signals")])
+        assert got[0] == got[1]
+        assert got[0][0][0] == "sell_fixed3" and got[0][0][2] == pytest.approx(3.3333, abs=1e-3)
 
 
 # ---------------- 归档 ----------------

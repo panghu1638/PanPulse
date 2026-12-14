@@ -247,9 +247,11 @@ describe("市场GPS · 接线与渲染纪律", () => {
     expect(panel).not.toContain("new Date");
   });
 
-  it("总览 01 区挂载面板（SentimentCyclePanel 上方），随总览刷新机制加载", () => {
-    expect(dashboard).toContain("<MarketGpsPanel data={gps.data}");
-    expect(dashboard.indexOf("<MarketGpsPanel")).toBeLessThan(dashboard.indexOf("<SentimentCyclePanel"));
+  it("总览 02 终端驾驶舱挂载市场GPS Tab（取代旧 SentimentCyclePanel 重影），随总览刷新机制加载", () => {
+    const cockpit = readFileSync(new URL("../components/market-heat/cockpit/OverviewCockpitWorkspace.tsx", import.meta.url), "utf8");
+    expect(cockpit).toContain("<MarketGpsPanel");
+    expect(cockpit).toContain("data={gpsData}");
+    expect(dashboard).toContain("gpsData={gps.data}");
     expect(dashboard).toContain("gps.load(result.trade_date, parentGuard)");
   });
 

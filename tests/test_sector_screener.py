@@ -198,13 +198,17 @@ class FetchThsSectorDataTests(unittest.TestCase):
                     "data": [{"涨幅": 3.2, "主力净流入": 2e8}],
                 })
 
+        import ths_session
+
         original = sys.modules.get("thsdk")
         fake_module = type(sys)("thsdk")
         fake_module.THS = FakeTHS
+        ths_session.ths_reset()
         sys.modules["thsdk"] = fake_module
         try:
             rows = _fetch_ths_sector_data()
         finally:
+            ths_session.ths_reset()
             if original is None:
                 sys.modules.pop("thsdk", None)
             else:

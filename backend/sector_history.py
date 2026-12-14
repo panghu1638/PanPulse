@@ -421,7 +421,7 @@ async def run_close_snapshot_scheduler(stop_event: asyncio.Event) -> None:
                             trade_date, pool_review.get("ran"),
                             pool_review.get("reviewed"), pool_review.get("skipped"),
                         )
-            scheduler_health.record_success("close_snapshot")
+            await asyncio.to_thread(scheduler_health.record_success, "close_snapshot")
         except asyncio.CancelledError:
             raise
         except Exception as exc:

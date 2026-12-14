@@ -1,51 +1,45 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// 下拉式全览（2026-10-12 拍板回改 9/4 双核分栏，复刻 2895488 前的下拉式）：
-// 市场/决策/候选/个股四段全宽纵向平铺整页滚动，review-anchor-nav 锚点导航
-// 吸顶直达。视图切换（全景/简报/候选池/门禁）与布局模式（双核/个股/决策）
-// 随双核分栏退场。本文件锁锚点导航几何与四段常驻契约。
-describe("review workbench scroll-through anchors", () => {
-  it("anchor nav stacks below the sticky app header, never covering the primary nav", () => {
+// 2026-12-09 拍板（Wave 1 三段流水线终端重构）：
+// 顶部升级为单行紧凑 ReviewDisciplineHud（复用盘面总览同源 entryGate + Fail-Closed 红线 + 备忘/自检轻抽屉），
+// 撤除旧版重复挂载的 MarketCommandPanel / DailyDecisionBriefing；
+// 主体改左常驻待审队列（ReviewPool sidebar）+ 右流式 StockWorkspace（中图表证据 + 右纪律外骨骼与分层极速表单，整页自然滚动无内滚壳）。
+describe("review workbench three-stage terminal geometry (2026-12-09)", () => {
+  it("discipline HUD stacks below sticky app header (z-40 < z-50), never covering primary nav", () => {
     const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-    // 锚点导航贴 header(65px) 之下，z-40 低于 header 的 z-50（9/6 三级堆叠教训）
-    expect(css).toContain("md:top-[65px] z-40");
     expect(css).toContain("@apply sticky top-0 z-50 border-b border-black/20");
     expect(css).toContain(".app-header { position: static; }");
-    // 四区块锚点滚动留白=header(65)+导航(48)之和
-    expect(css).toContain("#market-gate, #decision-brief, #review-pool, #stock-workspace { scroll-margin-top: 128px; }");
-    // 深色模式锚点导航背景适配
-    expect(css).toContain(".dark .review-anchor-nav");
+    expect(css).toContain(".rv-hud {");
+    expect(css).toContain("z-index: 40;");
+    expect(css).toContain(".rv-hud { top: 65px; }");
+    expect(css).toContain(".rv-terminal-shell {");
   });
 
-  it("four sections render unconditionally stacked full-width, nav anchors match", () => {
+  it("mounts ReviewDisciplineHud + ReviewPool sidebar + StockWorkspace, without duplicate overview panels", () => {
     const workbench = readFileSync(
       new URL("../components/DualReviewWorkbench.tsx", import.meta.url),
       "utf8",
     );
-    // 锚点导航四链与区块 id 一一对应
-    for (const anchor of ['href="#market-gate"', 'href="#decision-brief"', 'href="#review-pool"', 'href="#stock-workspace"']) {
-      expect(workbench).toContain(anchor);
-    }
-    // 四区块按 市场→决策→候选→个股 纵向顺序平铺（顺序锁）
-    const order = ["market-gate", "decision-brief", "review-pool", "stock-workspace"];
-    const at = order.map((id) => workbench.indexOf(`id="${id}"`));
-    expect(at.every((pos) => pos > -1)).toBe(true);
-    expect([...at].sort((a, b) => a - b)).toEqual(at);
-    // 双核分栏与视图切换不得回归：无互斥条件渲染、无分栏栅格
+    expect(workbench).toContain("<ReviewDisciplineHud");
+    expect(workbench).toContain("<ReviewPool");
+    expect(workbench).toContain('variant="sidebar"');
+    expect(workbench).toContain("<StockWorkspace");
+    expect(workbench).toContain("rv-terminal-shell");
+    // 不再重复挂载旧版大盘总览面板与冲突自造闸门
+    expect(workbench).not.toContain("<MarketCommandPanel");
+    expect(workbench).not.toContain("<DailyDecisionBriefing");
+    // 仍不使用旧双核 12 列互斥布局
     for (const gone of ["layoutMode", "leftView", "marketGateExpanded", "xl:grid-cols-12", "col-span-4", "col-span-8"]) {
       expect(workbench).not.toContain(gone);
     }
-    // 风险速览常驻锚点导航（持仓/未设防守）
-    expect(workbench).toContain("只未设防守价");
   });
 
-  it("stock workspace scrolls with the page — no inner scroll shell (下拉式核心)", () => {
+  it("stock workspace right column scrolls with the page — no inner scroll shell", () => {
     const workspace = readFileSync(
       new URL("../components/StockWorkspace.tsx", import.meta.url),
       "utf8",
     );
-    // 双核时代右栏 sticky+max-h 内滚壳退场：滚轮滚整页
     expect(workspace).not.toContain("xl:sticky xl:top-[125px]");
     expect(workspace).not.toContain("max-h-[calc(100vh-9rem)]");
   });

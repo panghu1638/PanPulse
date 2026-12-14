@@ -34,3 +34,21 @@ def _vwap_fade_live_off(monkeypatch):
     import vwap_fade
 
     monkeypatch.setattr(vwap_fade, "LIVE_ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
+def _t0_engine_off(monkeypatch):
+    """做T v3.1 观察灯（2026-12-09）会在快照里逐股拉分时：测试环境默认关，
+    引擎相关测试显式 monkeypatch 打开。"""
+    import t0_v31_engine
+
+    monkeypatch.setattr(t0_v31_engine, "T0_ENGINE_ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
+def _takeprofit_off(monkeypatch):
+    """全天分类止盈观察灯（2026-12-10）会在快照里读取分时与本地库：测试环境默认关，
+    引擎相关测试显式 monkeypatch 打开。"""
+    import watch_takeprofit
+
+    monkeypatch.setattr(watch_takeprofit, "TAKEPROFIT_ENABLED", False)

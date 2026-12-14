@@ -4,8 +4,14 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import dayjs from "dayjs";
 import type { MarketLimitSnapshotsResponse, MarketLimitStock, MarketOverview } from "@/types";
 import LimitStockColumn, { type LimitStockBadge } from "./LimitStockColumn";
+import PickableStockName from "./PickableStockName";
 import { isBucketWithinRetention } from "@/lib/intradaySession";
+import { buildLiveHighRisk, highRiskReasonText } from "@/lib/openingDashboard";
+import LadderBattleMap from "./ladder/LadderBattleMap";
+import { stockSectorKey, type LadderPoolKind } from "./ladder/ladderMapModel";
 import { buildSectorSealSegments, diffLimitPools } from "./shared";
+
+export type LadderViewMode = "columns" | "map" | "both";
 
 type BadgeKind = "newBroken" | "newDown" | "newFirstBoard" | "promoted";
 type BadgeMemory = Map<string, { bucket: string; kind: BadgeKind; label: string }>;
@@ -37,6 +43,13 @@ function MarketCoreLadder({
   multiMaxRows,
   summaryMode = "full",
   showBrokenRateTrend = true,
+  showHighRiskStrip = false,
+  defaultView = "columns",
+  compactInCockpit = false,
+  sectionId = "market-leaders",
+  selectedStockCode,
+  onSelectStock,
+  onSelectSector,
   onPickStock,
 }: {
   upStocks: MarketLimitStock[];
@@ -67,16 +80,33 @@ function MarketCoreLadder({
    *  每桶炸板率与三池读数（同源 market_limit_snapshots，双重编码冗余）；总览热
    *  度页无情绪心跳陪伴，保持默认 true。新封板带是增量视角，不受此开关影响 */
   showBrokenRateTrend?: boolean;
+  /** 2026-12-09 方案 B：总览撤掉独立 HighRiskPanel/SentimentCyclePanel 后，
+   *  在梯队内以紧凑一行展示同源断板高危（盘中页已有 BreakWarningPanel 故默认 false） */
+  showHighRiskStrip?: boolean;
+  /** 2026-12-09 Wave 1：默认视图模式，默认 "columns" 保护盘中页 LiveCoreLadder 零扰动；总览传 "map" */
+  defaultView?: LadderViewMode;
+  /** 2026-12-09 L2 审查方案 A：嵌入总览终端工作区 Tab 时压缩顶部冗余标题与重复溢价块，释放纵高给名片矩阵 */
+  compactInCockpit?: boolean;
+  /** 容器锚点 id（默认 "market-leaders"；外层已挂锚点时可传 undefined 防双 ID） */
+  sectionId?: string;
+  /** 当前高亮选中的个股 ts_code（联动右侧检查器） */
+  selectedStockCode?: string;
+  /** 点击图谱节点或高危票时联动右侧个股快查卡 */
+  onSelectStock?: (stock: MarketLimitStock, pool: LadderPoolKind) => void;
+  /** 点击板块攻防药丸时联动右侧板块检查器 */
+  onSelectSector?: (sector: string) => void;
   /** ↗ 直达个股复盘（透传给四栏行内；不传零视觉变化） */
   onPickStock?: (symbol: string, name: string) => void;
 }) {
   // 连板栏排序：amount=成交额降序（资金权重默认）；sealTime=同板层首封时间升序
   // （先封=先手核心、后封=补涨跟风，即梯队「时间线」口径）
   const [multiSort, setMultiSort] = useState<"amount" | "sealTime">("amount");
+  const [viewMode, setViewMode] = useState<LadderViewMode>(defaultView);
+  const [sectorFilter, setSectorFilter] = useState("");
   const multiBoards = useMemo(
     () =>
       upStocks
-        .filter((stock) => stock.streak >= 2)
+        .filter((stock) => stock.streak >= 2 && (!sectorFilter || stockSectorKey(stock) === sectorFilter))
         .sort((a, b) => {
           if (a.streak !== b.streak) return b.streak - a.streak;
           if (multiSort === "sealTime") {
@@ -85,7 +115,7 @@ function MarketCoreLadder({
           }
           return (b.amount_yi || 0) - (a.amount_yi || 0);
         }),
-    [upStocks, multiSort],
+    [upStocks, multiSort, sectorFilter],
   );
   // 天梯分层与截断/展开逻辑内聚在 LimitStockColumn（tiered 栏），
   // 这里只负责排序口径（成交额/首封时间）
@@ -100,17 +130,27 @@ function MarketCoreLadder({
     return counts;
   }, [upStocks]);
   const firstBoards = useMemo(
-    () => upStocks.filter((stock) => stock.streak === 1).sort((a, b) => (b.amount_yi || 0) - (a.amount_yi || 0)),
-    [upStocks],
+    () => upStocks
+      .filter((stock) => stock.streak === 1 && (!sectorFilter || stockSectorKey(stock) === sectorFilter))
+      .sort((a, b) => (b.amount_yi || 0) - (a.amount_yi || 0)),
+    [upStocks, sectorFilter],
   );
   const risks = useMemo(
-    () => [...downStocks].sort((a, b) => b.streak - a.streak || (b.amount_yi || 0) - (a.amount_yi || 0)),
-    [downStocks],
+    () => downStocks
+      .filter((stock) => !sectorFilter || stockSectorKey(stock) === sectorFilter)
+      .sort((a, b) => b.streak - a.streak || (b.amount_yi || 0) - (a.amount_yi || 0)),
+    [downStocks, sectorFilter],
   );
   // 炸板池按收盘涨跌升序：亏钱效应最重的排最前
   const broken = useMemo(
-    () => [...brokenStocks].sort((a, b) => (a.pct_chg || 0) - (b.pct_chg || 0)),
-    [brokenStocks],
+    () => brokenStocks
+      .filter((stock) => !sectorFilter || stockSectorKey(stock) === sectorFilter)
+      .sort((a, b) => (a.pct_chg || 0) - (b.pct_chg || 0)),
+    [brokenStocks, sectorFilter],
+  );
+  const highRiskStocks = useMemo(
+    () => (showHighRiskStrip ? buildLiveHighRisk(upStocks) : []),
+    [showHighRiskStrip, upStocks],
   );
   const brokenRate = upTotal + brokenTotal > 0 ? brokenTotal / (upTotal + brokenTotal) : null;
   const highestBoard = multiBoards[0]?.streak || (upStocks.length ? 1 : 0);
@@ -237,12 +277,12 @@ function MarketCoreLadder({
   }, [snapshots, upStocks, brokenStocks, currentBucket]);
 
   return (
-    <section id="market-leaders" className="market-heat-panel market-core-panel">
+    <section id={sectionId} className={`market-heat-panel market-core-panel${compactInCockpit ? " is-compact-in-tab" : ""}`}>
       <div className="market-heat-panel-head compact">
         <div>
-          <span className="market-heat-overline">核心梯队 × 风险传导</span>
+          {!compactInCockpit && <span className="market-heat-overline">核心梯队 × 风险传导</span>}
           <h2>{title}</h2>
-          <p>看真实涨跌停个股：空间高度、首板带动性与连续亏钱效应。</p>
+          {!compactInCockpit && <p>看真实涨跌停个股：空间高度、首封时间先手、成交体量与板块三池攻防。</p>}
         </div>
         <div className="market-core-summary" aria-label="涨跌停梯队概览">
           {summaryMode === "full" && (
@@ -267,17 +307,36 @@ function MarketCoreLadder({
           <div
             className="core-sort-toggle"
             role="group"
-            aria-label="连板核心栏排序方式"
-            title="只影响「连板与空间核心」栏：成交额=资金权重默认；首封=同板层先封先手、后封补涨（时间线口径）"
+            aria-label="梯队视图切换"
+            title="切换板层×首封×成交面积图谱与传统四栏明细，板块过滤同步联动"
           >
-            <i>连板排序</i>
-            <button type="button" className={multiSort === "amount" ? "is-on" : ""} onClick={() => setMultiSort("amount")}>
-              成交额
+            <i>视图</i>
+            <button type="button" className={viewMode === "map" ? "is-on" : ""} onClick={() => setViewMode("map")}>
+              图谱
             </button>
-            <button type="button" className={multiSort === "sealTime" ? "is-on" : ""} onClick={() => setMultiSort("sealTime")}>
-              首封
+            <button type="button" className={viewMode === "columns" ? "is-on" : ""} onClick={() => setViewMode("columns")}>
+              四栏
+            </button>
+            <button type="button" className={viewMode === "both" ? "is-on" : ""} onClick={() => setViewMode("both")}>
+              双视
             </button>
           </div>
+          {viewMode !== "map" && (
+            <div
+              className="core-sort-toggle"
+              role="group"
+              aria-label="连板核心栏排序方式"
+              title="只影响「连板与空间核心」栏：成交额=资金权重默认；首封=同板层先封先手、后封补涨（时间线口径）"
+            >
+              <i>连板排序</i>
+              <button type="button" className={multiSort === "amount" ? "is-on" : ""} onClick={() => setMultiSort("amount")}>
+                成交额
+              </button>
+              <button type="button" className={multiSort === "sealTime" ? "is-on" : ""} onClick={() => setMultiSort("sealTime")}>
+                首封
+              </button>
+            </div>
+          )}
         </div>
       </div>
       {bucketSummary && (
@@ -391,15 +450,17 @@ function MarketCoreLadder({
         </div>
       )}
       {relayReady && (
-        <div className="core-relay-strip" aria-label="接力反馈与晋级结构">
-          <div className={`core-relay-premium ${premium == null ? "" : premium >= 1 ? "up" : premium < 0 ? "down" : ""}`}>
-            <span>昨日涨停今日溢价</span>
-            <strong>{premium == null ? "样本不足" : `${premium >= 0 ? "+" : ""}${premium.toFixed(2)}%`}</strong>
-            <small>
-              {/* 晋级率/分子分母已归 01 判词 KPI（2026-08-30 同页去重），此处只留溢价样本量 */}
-              {relay!.premium_sample_count ? `样本 ${relay!.premium_sample_count} 家` : "样本不足"}
-            </small>
-          </div>
+        <div className={`core-relay-strip${compactInCockpit ? " is-compact" : ""}`} aria-label="接力反馈与晋级结构">
+          {!compactInCockpit && (
+            <div className={`core-relay-premium ${premium == null ? "" : premium >= 1 ? "up" : premium < 0 ? "down" : ""}`}>
+              <span>昨日涨停今日溢价</span>
+              <strong>{premium == null ? "样本不足" : `${premium >= 0 ? "+" : ""}${premium.toFixed(2)}%`}</strong>
+              <small>
+                {/* 晋级率/分子分母已归 01 判词 KPI（2026-08-30 同页去重），此处只留溢价样本量 */}
+                {relay!.premium_sample_count ? `样本 ${relay!.premium_sample_count} 家` : "样本不足"}
+              </small>
+            </div>
+          )}
           <div className="core-relay-matrix" aria-label="分梯队晋级率">
             {promotionMatrix.length ? promotionMatrix.map((row) => (
               <span
@@ -443,12 +504,57 @@ function MarketCoreLadder({
           {loading && (
             <div className="market-core-refreshing" role="status">正在刷新本桶数据，下方仍为上一桶内容…</div>
           )}
-          <div className={`market-core-grid${maxRows > 20 ? " is-live" : ""}`}>
-            <LimitStockColumn title="连板与空间核心" items={multiBoards} direction="up" empty="当前没有2板以上梯队" reviewDate={reviewDate} badges={multiBadges} tiered maxRows={multiCap} boardCounts={boardCounts} onPickStock={onPickStock} />
-            <LimitStockColumn title="首板（成交额排序）" items={firstBoards} direction="up" empty="当前没有首板数据" reviewDate={reviewDate} badges={firstBadges} maxRows={maxRows} boardCounts={boardCounts} onPickStock={onPickStock} />
-            <LimitStockColumn title="炸板与亏钱效应" items={broken} direction="broken" empty="当前没有炸板样本，封板质量高" reviewDate={reviewDate} badges={brokenBadges} maxRows={maxRows} boardCounts={boardCounts} onPickStock={onPickStock} />
-            <LimitStockColumn title="跌停与风险传导" items={risks} direction="down" empty="当前没有跌停风险样本" reviewDate={reviewDate} badges={riskBadges} maxRows={maxRows} boardCounts={boardCounts} onPickStock={onPickStock} />
-          </div>
+          {showHighRiskStrip && (
+            <div className={`core-high-risk-strip${highRiskStocks.length > 0 ? " has-risk" : ""}`} aria-label="断板高危竞价预警">
+              <span className="core-high-risk-label" title="连板≥2 且 末板换手超阈值（<60亿盘>20%、60亿+盘>15%）或 开板≥5次">
+                断板高危{highRiskStocks.length > 0 ? ` · ${highRiskStocks.length}` : ""}
+              </span>
+              {highRiskStocks.length === 0 ? (
+                <small className="core-high-risk-empty">当前连板梯队换手与开板均在阈值内</small>
+              ) : (
+                <div className="core-high-risk-chips">
+                  {highRiskStocks.map((stock) => (
+                    <span
+                      key={stock.ts_code}
+                      className="core-high-risk-chip"
+                      title={`${stock.industry || "板块未知"} · 换手${stock.turnover_rate == null ? "—" : `${stock.turnover_rate.toFixed(1)}%`} · 流通${stock.circ_mv_yi == null ? "—" : `${stock.circ_mv_yi.toFixed(0)}亿`} · ${highRiskReasonText(stock.reasons)}`}
+                    >
+                      <b>{stock.streak}板</b>
+                      <PickableStockName name={stock.name || stock.ts_code} tsCode={stock.ts_code} onPickStock={onPickStock} />
+                      <em>{highRiskReasonText(stock.reasons)}</em>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {(viewMode === "map" || viewMode === "both") && (
+            <LadderBattleMap
+              upStocks={upStocks}
+              brokenStocks={brokenStocks}
+              downStocks={downStocks}
+              relay={relay}
+              sectorFilter={sectorFilter}
+              selectedStockCode={selectedStockCode}
+              onSectorFilterChange={setSectorFilter}
+              onSelectStock={onSelectStock}
+              onSelectSector={onSelectSector}
+            />
+          )}
+          {viewMode === "columns" && sectorFilter && (
+            <div className="ladder-active-filter-bar">
+              <span>当前板块过滤：<b>{sectorFilter}</b></span>
+              <button type="button" onClick={() => setSectorFilter("")}>清除过滤</button>
+            </div>
+          )}
+          {(viewMode === "columns" || viewMode === "both") && (
+            <div className={`market-core-grid${maxRows > 20 ? " is-live" : ""}`}>
+              <LimitStockColumn title="连板与空间核心" items={multiBoards} direction="up" empty="当前没有2板以上梯队" reviewDate={reviewDate} badges={multiBadges} tiered maxRows={multiCap} boardCounts={boardCounts} onPickStock={onPickStock} />
+              <LimitStockColumn title="首板（成交额排序）" items={firstBoards} direction="up" empty="当前没有首板数据" reviewDate={reviewDate} badges={firstBadges} maxRows={maxRows} boardCounts={boardCounts} onPickStock={onPickStock} />
+              <LimitStockColumn title="炸板与亏钱效应" items={broken} direction="broken" empty="当前没有炸板样本，封板质量高" reviewDate={reviewDate} badges={brokenBadges} maxRows={maxRows} boardCounts={boardCounts} onPickStock={onPickStock} />
+              <LimitStockColumn title="跌停与风险传导" items={risks} direction="down" empty="当前没有跌停风险样本" reviewDate={reviewDate} badges={riskBadges} maxRows={maxRows} boardCounts={boardCounts} onPickStock={onPickStock} />
+            </div>
+          )}
         </>
       )}
     </section>

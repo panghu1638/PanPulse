@@ -345,7 +345,7 @@ async def run_zt_tushare_scheduler(stop_event: asyncio.Event) -> None:
                             logger.info("weak_accum_ledger_settle=%s", weak_settled)
                     except Exception:
                         logger.exception("weak_accum_ledger_settle_failed")
-                scheduler_health.record_success("zt_tushare")
+                await asyncio.to_thread(scheduler_health.record_success, "zt_tushare")
         except asyncio.CancelledError:
             raise
         except Exception as exc:

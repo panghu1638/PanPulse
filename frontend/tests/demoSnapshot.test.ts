@@ -21,6 +21,8 @@ const mockBundle = {
   ],
   routes: {
     "/api/stocks/market/overview": { trade_date: "2026-11-30", up_count: 3120 },
+    "/api/stocks/market/sector-balance-timeline": { mode: "full", slots: 26 },
+    "/api/stocks/market/sector-balance-timeline?mode=intraday_delta": { mode: "intraday_delta", slots: 4 },
     "/api/reviews": [
       { id: 1, symbol: "600519", name: "贵州茅台", review_date: "2026-11-30" },
       { id: 2, symbol: "300750", name: "宁德时代", review_date: "2026-11-30" },
@@ -119,6 +121,23 @@ describe("demoSnapshot", () => {
       "/PanPulse/demo-snapshot.json",
     );
     expect(getSnapshotUrl("")).toBe("/demo-snapshot.json");
+  });
+
+  it("resolves sector-balance-timeline by mode and falls back court snapshots to empty list", async () => {
+    const full = await resolveDemoGet<{ mode: string }>(
+      "/api/stocks/market/sector-balance-timeline?date=2026-12-14&mode=full",
+    );
+    expect(full.mode).toBe("full");
+
+    const delta = await resolveDemoGet<{ mode: string }>(
+      "/api/stocks/market/sector-balance-timeline?date=2026-12-14&mode=intraday_delta",
+    );
+    expect(delta.mode).toBe("intraday_delta");
+
+    const snaps = await resolveDemoGet<{ items: unknown[] }>(
+      "/api/screeners/court/snapshots?limit=10",
+    );
+    expect(snaps).toEqual({ items: [] });
   });
 
   it("blocks writes with 403 in demo mode", () => {

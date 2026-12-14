@@ -1,6 +1,6 @@
 """分时均价偏离回归·前向验证（2026-11-20 任务 vwap-fade-forward-validation）。
 
-来源：良大侠 E2 分时指标实证——复盘图靠 CONST/DYNAINFO 重绘造假胜率，盘中真实信号里只有
+来源：分时指标实证——复盘图靠 CONST/DYNAINFO 重绘造假胜率，盘中真实信号里只有
 「远离均价后拐头」有边际；升级研究（400 股 × 5 日，训练 3/样本外 2）未证实，只能前向攒样本。
 
 2026-11-20 预注册（上线后不改参；改参 = 新臂 + 新前向起点）：
@@ -61,11 +61,16 @@ def _arm_hit(arm: str, dev: float, prev_close: float, amp3: float | None,
 
 
 def _vwap(bars: list[list]) -> list[float]:
+    # 2026-12-10 修复：腾讯 minute 对科创板累计量按「股」返回（主板为「手」），修复前已入库的
+    # 688 行 bar[4] 实为股，写死 ×100 使均价缩水 100 倍 → dev_pct 假偏离 +104%。这里按量纲
+    # 对整组 bars 判定一次 shares_per_unit（股=1 / 手=100），存量 blob 不改写即可精准重算；
+    # 新入库数据已由 parse_tx_minute 归一为手（零量行如停牌判为手，cv=0 时取 close 不受影响）。
+    shares_per_unit = 1.0 if ma.tx_vol_is_shares((b[1], b[4], b[5]) for b in bars) else 100.0
     out, cv, ca = [], 0.0, 0.0
     for b in bars:
         cv += b[4]
         ca += b[5]
-        out.append(ca / (cv * 100) if cv > 0 else b[1])
+        out.append(ca / (cv * shares_per_unit) if cv > 0 else b[1])
     return out
 
 

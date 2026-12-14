@@ -26,6 +26,44 @@ _WARMUP_BARS = 150
 VOL_MULTIPLE_THRESHOLD = 2.0
 
 
+def _overheat_threshold_pct(symbol: str) -> float:
+    """2026-12-09 实证拍板（掐尖吸收精准波段风控主图-v3 过热轨，全市场 T+5 超额 -0.99%, t=-2.72）：
+    按品种涨跌幅分档：北交 22%、双创(30/68) 18%、主板及其他 12%。"""
+    code = str(symbol).strip().split(".")[0]
+    if code.startswith(("4", "8", "92")):
+        return 22.0
+    if code.startswith(("30", "68")):
+        return 18.0
+    return 12.0
+
+
+def _limit_up_threshold_pct(symbol: str) -> float:
+    code = str(symbol).strip().split(".")[0]
+    if code.startswith(("4", "8", "92")):
+        return 29.85
+    if code.startswith(("30", "68")):
+        return 19.85
+    return 9.85
+
+
+def _classify_vol_kind(
+    vol_multiple: float | None,
+    open_p: float | None,
+    high_p: float | None,
+    low_p: float | None,
+    close_p: float | None,
+) -> str:
+    """区分倍量真阳 vs 放量阴/长上影分歧（吸收倍量柱副图-v2）：
+    真阳 = 收盘≥开盘 且 (一字板 或 上影线 ≤ 实体+下影全幅的45%)。"""
+    if vol_multiple is None or vol_multiple < VOL_MULTIPLE_THRESHOLD:
+        return "normal"
+    if open_p is None or high_p is None or low_p is None or close_p is None:
+        return "yang_surge"
+    span = high_p - low_p
+    is_true_yang = close_p >= open_p and (span <= 0 or (high_p - close_p) <= span * 0.45)
+    return "yang_surge" if is_true_yang else "diverge_surge"
+
+
 # ---------------- X_44 主图指标 ----------------
 
 # 2026-09-02 自 signal_screener 迁入（X_44 选股系统移除，本函数为复盘主图唯一定义处；算法逐字未动）
@@ -66,53 +104,96 @@ def compute_indicator(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def get_stock_indicators(symbol: str, days: int = 160, date_iso: str | None = None) -> dict:
-    """返回与日K窗口（tail(days)）逐日对齐的 X_44 指标数组。
+    """返回与日K窗口（tail(days)）逐日对齐的波段风控主图指标数组。
 
     K线内部多取 _WARMUP_BARS 根做预热，保证可见窗口内 phigh/X3 从第一根就有效。
+    2026-12-09 进化审升级：
+    - 掐尖吸收《精准波段风控主图-v3》过热防追高轨（overheat / dev_pct / is_overheat）；
+    - 吸收《倍量柱副图-v2》区分倍量真阳（yang_surge）与放量阴/长上影分歧（diverge_surge）；
+    - 修复 vol_ma5==0 时产生 inf 导致 JSON 序列化 500 的隐患（math.isfinite 守卫）。
     """
     symbol = str(symbol).strip()
+    overheat_pct = _overheat_threshold_pct(symbol)
+    limit_pct = _limit_up_threshold_pct(symbol)
     fetch_days = min(500, days + _WARMUP_BARS)
     records = tc.get_kline(symbol, fetch_days, date_iso)
     if not records:
-        return {"symbol": symbol, "trade_date": "", "count": 0, "items": []}
+        return {
+            "symbol": symbol,
+            "trade_date": "",
+            "count": 0,
+            "overheat_threshold_pct": overheat_pct,
+            "latest_dev_pct": None,
+            "latest_is_overheat": False,
+            "limit_up_20d": 0,
+            "limit_up_60d": 0,
+            "items": [],
+        }
 
     df = pd.DataFrame(records)
     out = compute_indicator(df)
     vol = pd.to_numeric(out.get("vol"), errors="coerce")
-    out["vol_ma5"] = vol.rolling(5).mean().shift(1)
-    safe_ma5 = out["vol_ma5"].replace(0.0, np.nan)
-    out["vol_multiple"] = vol / safe_ma5
+    vol_ma5 = vol.rolling(5).mean().shift(1)
+    out["vol_ma5"] = vol_ma5
+    # 防 vol_ma5==0 产生 inf（停牌/零量复牌日 JSON 序列化 500 隐患）
+    out["vol_multiple"] = np.where(vol_ma5 > 0, vol / vol_ma5, np.nan)
+    close_s = out["close"].astype(float)
+    x3_s = out["X3"].astype(float)
+    out["overheat"] = np.where(x3_s > 0, x3_s * (1.0 + overheat_pct / 100.0), np.nan)
+    out["dev_pct"] = np.where(x3_s > 0, (close_s / x3_s - 1.0) * 100.0, np.nan)
+    prev_close_s = close_s.shift(1)
+    pct_s = np.where(prev_close_s > 0, (close_s / prev_close_s - 1.0) * 100.0, np.nan)
+    is_limit_up_s = pd.Series(pct_s >= limit_pct, index=out.index).fillna(False)
+    limit_up_20d = int(is_limit_up_s.tail(20).sum())
+    limit_up_60d = int(is_limit_up_s.tail(60).sum())
     out = out.tail(days)
 
-    def _num(value) -> float | None:
+    def _num(value, digits: int = 3) -> float | None:
         try:
             if value is None or pd.isna(value):
                 return None
-            num = float(value)
-            if not math.isfinite(num):
+            fval = float(value)
+            if not math.isfinite(fval):
                 return None
-            return round(num, 3)
+            return round(fval, digits)
         except (TypeError, ValueError):
             return None
 
-    items = [
-        {
+    items = []
+    for _, row in out.iterrows():
+        vm = _num(row.get("vol_multiple"))
+        dev = _num(row.get("dev_pct"), 2)
+        items.append({
             "date": str(row["date"]),
             "x3": _num(row.get("X3")),
+            "overheat": _num(row.get("overheat")),
+            "dev_pct": dev,
+            "is_overheat": bool(dev is not None and dev > overheat_pct),
             "supp": _num(row.get("supp")),
             "pres": _num(row.get("pres")),
             "phigh": _num(row.get("phigh")),
             "buy": bool(row.get("buy")) if row.get("buy") is not None else False,
             "sell": bool(row.get("sell")) if row.get("sell") is not None else False,
             "vol_ma5": _num(row.get("vol_ma5")),
-            "vol_multiple": _num(row.get("vol_multiple")),
-        }
-        for _, row in out.iterrows()
-    ]
+            "vol_multiple": vm,
+            "vol_kind": _classify_vol_kind(
+                vm,
+                _num(row.get("open")),
+                _num(row.get("high")),
+                _num(row.get("low")),
+                _num(row.get("close")),
+            ),
+        })
+    latest_item = items[-1] if items else None
     return {
         "symbol": symbol,
-        "trade_date": items[-1]["date"] if items else "",
+        "trade_date": latest_item["date"] if latest_item else "",
         "count": len(items),
+        "overheat_threshold_pct": overheat_pct,
+        "latest_dev_pct": latest_item["dev_pct"] if latest_item else None,
+        "latest_is_overheat": bool(latest_item["is_overheat"]) if latest_item else False,
+        "limit_up_20d": limit_up_20d,
+        "limit_up_60d": limit_up_60d,
         "items": items,
     }
 
@@ -127,11 +208,9 @@ _TRENDS_HOSTS = (
 _TRENDS_CACHE_TTL_SECONDS = 60.0
 _trends_cache: dict[str, tuple[float, dict]] = {}
 _trends_lock = threading.Lock()
-# 2026-09-30 实测：东财 push2 三主机对该进程 TLS 指纹全天掐连（curl 可通、
-# urllib/requests/httpx 全被 RemoteDisconnected），分时九路请求全降级。腾讯
-# minute 接口与东财互为跨厂冗余（对齐 tushare_client 备源先例）：仅当日分时，
-# 历史日仍只能靠东财 5 日窗口。
-_TX_MINUTE_URL = "https://web.ifzq.gtimg.cn/appstock/app/minute/query"
+# 2026-09-30 实测：东财 push2 三主机对该进程 TLS 指纹全天掐连；2026-12-14 L2 审查收口：
+# 腾讯分时统一走 emhttp.get_tx_minute_json（ifzq → proxy.finance.qq → web.ifzq 多域+WAF熔断），
+# 不再在业务模块硬编码单域 web.ifzq。
 # tushare stk_mins 历史分时备源缓存：正结果永久（数据不可变），空结果负缓存
 # 2 小时——接口限频 1次/小时，重复请求不能反复烧额度
 _stk_mins_cache: dict[tuple[str, str], tuple[float | None, list]] = {}
@@ -194,10 +273,15 @@ def _parse_tx_minute_rows(rows: list) -> list[dict]:
     235 + 东财 0931 的 1111 手），旧逻辑当逐分钟再累加，东财断供走本备源时
     分时量柱放大、均价线被早盘权重带偏。现差分还原逐分钟量额；均价线 =
     累计成交额 / 累计成交量（手×100 股），与东财 trends2 的 f58 均价口径一致。
+    2026-12-10 修复：腾讯 minute 累计量主板/创业板为「手」、科创板 688 为「股」（688811 实测
+    0931 收 15.18、累计 62700 股 / 950129 元；生产库 644/644 行实证），写死 ×100 把股当手使
+    科创板均价缩水 100 倍。现先收集全部 09:30~15:00 行，按物理量纲整体判定一次单位
+    （minute_archive.tx_vol_is_shares，不按代码前缀硬编码）：「股」口径 vol /100 归一为手、
+    cum_shares = 累计量（不再 ×100），avg 与真实价格一致。
     """
-    minutes: list[dict] = []
-    cum_amount = 0.0
-    cum_vol_hands = 0.0
+    from minute_archive import tx_vol_is_shares  # 延迟导入：模块级引入会拉起 db/config
+
+    ticks: list[tuple[str, float, float, float]] = []
     for line in rows:
         parts = str(line).split()
         if len(parts) < 4:
@@ -205,22 +289,29 @@ def _parse_tx_minute_rows(rows: list) -> list[dict]:
         hhmm = f"{int(parts[0]):04d}"
         try:
             price = float(parts[1])
-            vol_hands = float(parts[2])
+            vol = float(parts[2])
             amount = float(parts[3])
         except ValueError:
             continue
         if not ("09:30" <= f"{hhmm[:2]}:{hhmm[2:]}" <= "15:00"):
             continue
-        minute_vol = max(vol_hands - cum_vol_hands, 0.0)
+        ticks.append((hhmm, price, vol, amount))
+    unit_shares = 1.0 if tx_vol_is_shares((p, v, a) for _, p, v, a in ticks) else 100.0
+    minutes: list[dict] = []
+    cum_amount = 0.0
+    cum_vol = 0.0
+    for hhmm, price, vol, amount in ticks:
+        # 原始量 × 每单位股数 ÷ 100 = 手（主板原生即手原值不变，科创板原生股 /100 归一）
+        minute_vol = max(vol - cum_vol, 0.0) * unit_shares / 100.0
         minute_amount = max(amount - cum_amount, 0.0)
         cum_amount = max(amount, cum_amount)
-        cum_vol_hands = max(vol_hands, cum_vol_hands)
-        cum_shares = cum_vol_hands * 100.0
+        cum_vol = max(vol, cum_vol)
+        cum_shares = cum_vol * unit_shares
         minutes.append({
             "time": f"{hhmm[:2]}:{hhmm[2:]}",
             "price": price,
             "avg": round(cum_amount / cum_shares, 3) if cum_shares > 0 else price,
-            "vol": minute_vol,  # 腾讯原生单位即手，对齐东财 f56（差分后为当分钟量）
+            "vol": minute_vol,  # 统一手对齐东财 f56：主板原生即手，科创板原生股 /100（差分后为当分钟量）
             "amount": minute_amount,
         })
     return minutes
@@ -234,7 +325,7 @@ def _fetch_tx_minute(symbol: str) -> tuple[str, list, float | None]:
     import emhttp
 
     tx_symbol = _stock_to_tx_symbol(symbol)
-    payload = emhttp.get_json(_TX_MINUTE_URL, params={"code": tx_symbol}, timeout=8)
+    payload = emhttp.get_tx_minute_json(tx_symbol, timeout=8)
     node = ((payload or {}).get("data") or {}).get(tx_symbol) or {}
     raw = ((node.get("data") or {}).get("data")) or []
     minutes = _parse_tx_minute_rows(raw)

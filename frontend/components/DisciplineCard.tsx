@@ -1,7 +1,16 @@
 "use client";
 
 import type { DisciplineAssessment } from "@/lib/discipline";
+import { signed } from "@/lib/format";
 import type { NextAction } from "@/types";
+
+export interface DisciplineHealthStripData {
+  holdingCost: number;
+  unrealizedPct: number | null;
+  stopDistancePct: number | null;
+  drawdownFromPeakPct: number | null;
+  riskScore: number;
+}
 
 function Metric({ label, value, tone }: { label: string; value: string; tone?: "danger" | "safe" }) {
   return (
@@ -21,13 +30,17 @@ export default function DisciplineCard({
   assessment,
   currentAction,
   onApplyRecommendation,
+  positionHealthStrip,
 }: {
   assessment: DisciplineAssessment;
   currentAction?: NextAction;
   onApplyRecommendation?: (action: NextAction) => void;
+  positionHealthStrip?: DisciplineHealthStripData | null;
 }) {
   const hasIssues = assessment.issues.length > 0;
+  // 2026-12-09 Wave 0：采用建议不得切到已被风控锁定的动作
   const canApply = ["buy", "add", "hold", "reduce", "sell"].includes(assessment.recommendation.action)
+    && !assessment.blockedActions.includes(assessment.recommendation.action)
     && currentAction !== assessment.recommendation.action;
 
   return (
@@ -47,6 +60,39 @@ export default function DisciplineCard({
           </strong>
         </div>
       </header>
+
+      {positionHealthStrip && (
+        <div className="discipline-health-strip" aria-label="持仓健康速览">
+          <span>
+            <small>成本</small>
+            <b>{positionHealthStrip.holdingCost.toFixed(2)}</b>
+          </span>
+          <span>
+            <small>浮盈亏</small>
+            <b className={(positionHealthStrip.unrealizedPct ?? 0) >= 0 ? "text-up" : "text-down"}>
+              {positionHealthStrip.unrealizedPct == null ? "--" : signed(positionHealthStrip.unrealizedPct)}
+            </b>
+          </span>
+          <span>
+            <small>距防守</small>
+            <b className={(positionHealthStrip.stopDistancePct ?? 1) <= 0 ? "risk-danger-text" : ""}>
+              {positionHealthStrip.stopDistancePct == null ? "--" : signed(positionHealthStrip.stopDistancePct)}
+            </b>
+          </span>
+          <span>
+            <small>回撤</small>
+            <b className="text-down">
+              {positionHealthStrip.drawdownFromPeakPct == null ? "--" : signed(positionHealthStrip.drawdownFromPeakPct)}
+            </b>
+          </span>
+          <span>
+            <small>风险分</small>
+            <b className={positionHealthStrip.riskScore >= 60 ? "risk-danger-text" : positionHealthStrip.riskScore >= 30 ? "risk-warning-text" : "risk-safe-text"}>
+              {positionHealthStrip.riskScore}/100
+            </b>
+          </span>
+        </div>
+      )}
 
       <div className={`discipline-recommendation ${assessment.recommendation.tone}`}>
         <div>

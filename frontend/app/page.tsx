@@ -19,8 +19,8 @@ import {
   addReviewPoolItem, autoReviewPool, deleteReviewPoolItem, listReviewPool, listReviews,
   saveReview, searchStocks, updateReviewPoolItem, getRiskSettings,
   getDailyMemo, saveDailyMemo, getMarketVerdict, getRealtimeNews,
+  getEntryGate, type EntryGateResponse,
 } from "@/lib/api";
-import { IS_DEMO_MODE } from "@/lib/demoSnapshot";
 import type {
   Stock, Quote, KlineItem, MoneyflowItem, NextAction, Review, MarketOverview, ReviewPoolItem, DailyMemo,
   RiskSettings, StockStrength, MarketVerdictResponse, MacroEventSummary, HoldingSectorAlert,
@@ -79,6 +79,18 @@ const defaultRiskSettings: RiskSettings = {
 };
 
 const emptyDailyMemo = (date = ""): DailyMemo => ({ review_date: date, content: "" });
+
+// 2026-12-09 Wave 0（fail-closed）：服务端开仓闸接口失败时不得置 null（会导致 DisciplineCard fail-open），
+// 必须显式落为 unavailable/cap=0，使顶部 HUD 与单票纪律卡双端同源拦截
+function unavailableEntryGate(reason = "服务端开仓闸暂不可用（按不可开仓处理）"): EntryGateResponse {
+  return {
+    permission: "unavailable",
+    base_cap_pct: null,
+    cap_pct: 0,
+    reasons: [reason],
+    sentiment: { available: false, reason },
+  };
+}
 
 function carryLatestHolding(items: Review[], symbol: string, name: string, date: string): Review | null {
   const latest = items
@@ -179,6 +191,11 @@ export default function Home() {
   const [sectorRank, setSectorRank] = useState<SectorRankResponse | null>(null);
   const [market, setMarket] = useState<MarketOverview | null>(null);
   const [marketVerdict, setMarketVerdict] = useState<MarketVerdictResponse | null>(null);
+  const [entryGate, setEntryGate] = useState<EntryGateResponse | null>(null);
+  const [entryGateLoading, setEntryGateLoading] = useState(true);
+  const [entryGateError, setEntryGateError] = useState("");
+  const intradayLoadedKeyRef = useRef("");
+  const autoPickedDateRef = useRef("");
   const [macroEvents, setMacroEvents] = useState<MacroEventSummary | null>(null);
   const [dailyMemo, setDailyMemo] = useState<DailyMemo>(emptyDailyMemo());
   const [review, setReview] = useState<Review>(emptyReview());
@@ -247,8 +264,8 @@ export default function Home() {
     return alerts;
   }, [market, portfolioRisk.holdings]);
   const disciplineAssessment = useMemo(
-    () => buildDisciplineAssessment({ review, quote, kline, market, totalCapitalYuan: portfolioRisk.investedCapitalYuan, portfolioRisk, sessionStopPrice }),
-    [review, quote, kline, market, portfolioRisk, sessionStopPrice],
+    () => buildDisciplineAssessment({ review, quote, kline, market, totalCapitalYuan: portfolioRisk.investedCapitalYuan, portfolioRisk, sessionStopPrice, entryGate }),
+    [review, quote, kline, market, portfolioRisk, sessionStopPrice, entryGate],
   );
   const appendErr = useCallback((message: string) => {
     setErr((current) => !current
@@ -296,6 +313,24 @@ export default function Home() {
       getMarketVerdict(result.trade_date)
         .then((verdict) => { if (isRequestLatest(token)) setMarketVerdict(verdict); })
         .catch(() => { if (isRequestLatest(token)) setMarketVerdict(null); });
+      // 2026-12-08 进化审 Wave 2 + 2026-12-09 Wave 0 fail-closed：同步拉取服务端开仓闸，
+      // 失败显式置 unavailableEntryGate（cap=0），确保 HUD 与 DisciplineCard 双端同源拦截
+      setEntryGateLoading(true);
+      setEntryGateError("");
+      getEntryGate(result.trade_date)
+        .then((gate) => {
+          if (!isRequestLatest(token)) return;
+          setEntryGate(gate);
+          setEntryGateError("");
+          setEntryGateLoading(false);
+        })
+        .catch(() => {
+          if (!isRequestLatest(token)) return;
+          const reason = "服务端开仓闸暂不可用（按不可开仓处理）";
+          setEntryGate(unavailableEntryGate(reason));
+          setEntryGateError(reason);
+          setEntryGateLoading(false);
+        });
       return result;
     } catch (error) {
       if (isRequestLatest(token)) setMarketErr((error as Error).message || "市场概览暂不可用");
@@ -355,7 +390,7 @@ export default function Home() {
   );
   useEffect(() => {
     let cancelled = false;
-    getRealtimeNews()
+    getRealtimeNews({ date })
       .then((result) => {
         if (cancelled) return;
         // 按页面复盘日（已解析交易日）过滤：复盘历史日时展示的是那一日的宏观
@@ -390,7 +425,9 @@ export default function Home() {
     setStockStrengthLoading(true);
     setStockIndicators(null);
     setStockIntraday(null);
-    setStockIntradayLoading(true);
+    setStockIntradayLoading(false);
+    intradayLoadedKeyRef.current = "";
+    invalidateRequest("stock-intraday");
     setSectorRank(null);
     try {
       const q = await getQuote(nextSymbol, requestedDate);
@@ -398,6 +435,7 @@ export default function Home() {
       const actualDate = q.trade_date;
       setQuote(q);
       applyDate(actualDate);
+      // 2026-12-09 Wave 1 懒加载优化：移出 getStockIntraday（默认单图日K不拉分时，切分时/对照按需加载）
       const results = await Promise.allSettled([
         getKline(nextSymbol, 160, actualDate),
         getMoneyflow(nextSymbol, 20, actualDate),
@@ -406,17 +444,14 @@ export default function Home() {
         listReviews(nextSymbol),
         getStockStrength(nextSymbol, actualDate),
         getStockIndicators(nextSymbol, 160, actualDate),
-        getStockIntraday(nextSymbol, actualDate),
         getSectorRank(nextSymbol, actualDate),
       ]);
       if (!isRequestLatest(token)) return;
-      const [k, mf, rv, mv, previousReviews, stgh, ind, intra, srank] = results;
+      const [k, mf, rv, mv, previousReviews, stgh, ind, srank] = results;
       setStockStrength(stgh.status === "fulfilled" ? stgh.value : null);
       if (stgh.status === "rejected") appendErr("个股强度暂不可用，其余仍可使用");
       setStockIndicators(ind.status === "fulfilled" ? ind.value : null);
       if (ind.status === "rejected") appendErr("X_44 指标暂不可用，K线仍可使用");
-      setStockIntraday(intra.status === "fulfilled" ? intra.value : null);
-      if (intra.status === "rejected") appendErr("分时图暂不可用，其余仍可使用");
       setSectorRank(srank.status === "fulfilled" ? srank.value : null);
       if (srank.status === "rejected") appendErr("板块排名暂不可用，其余仍可使用");
       setKline(k.status === "fulfilled" ? k.value : []);
@@ -466,10 +501,28 @@ export default function Home() {
         // 防其慢响应回头盖掉本工作区日期的总览
         invalidateRequest("market");
         setMarket(marketValue);
-        // 工作区换日时判词也要跟日，否则 MarketCommandPanel 显示旧日期的相位
+        // 工作区换日时判词与开仓闸同步跟日（2026-12-09 Wave 0 修复：此前换日不重拉 entryGate）
         getMarketVerdict(actualDate)
           .then((result) => { if (isRequestLatest(token)) setMarketVerdict(result); })
           .catch(() => {});
+        if (!market || market.trade_date !== actualDate || !entryGate) {
+          setEntryGateLoading(true);
+          setEntryGateError("");
+          getEntryGate(actualDate)
+            .then((gate) => {
+              if (!isRequestLatest(token)) return;
+              setEntryGate(gate);
+              setEntryGateError("");
+              setEntryGateLoading(false);
+            })
+            .catch(() => {
+              if (!isRequestLatest(token)) return;
+              const reason = "服务端开仓闸暂不可用（按不可开仓处理）";
+              setEntryGate(unavailableEntryGate(reason));
+              setEntryGateError(reason);
+              setEntryGateLoading(false);
+            });
+        }
       }
       // 已保存复盘读取失败：同股刷新保住正在编辑的内容；换股时绝不保留
       // 上一只的草稿（那正是要在保存时防住的串写），给空白草稿+报错提示
@@ -517,10 +570,35 @@ export default function Home() {
         setLoading(false);
         setMarketLoading(false);
         setStockStrengthLoading(false);
-        setStockIntradayLoading(false);
       }
     }
-  }, [symbol, name, date, market, appendErr, beginRequest, isRequestLatest, applyDate, invalidateRequest]);
+  }, [symbol, name, date, market, entryGate, appendErr, beginRequest, isRequestLatest, applyDate, invalidateRequest]);
+
+  // 2026-12-09 Wave 1：分时图按需懒加载（独立版本守卫 + 同票同日去重）
+  const requestStockIntraday = useCallback(() => {
+    const targetSymbol = symbol;
+    const targetDate = quote?.trade_date || date;
+    if (!targetSymbol || !targetDate) return;
+    const key = `${targetSymbol}|${targetDate}`;
+    if (intradayLoadedKeyRef.current === key) return;
+    intradayLoadedKeyRef.current = key;
+    const token = beginRequest("stock-intraday");
+    setStockIntradayLoading(true);
+    getStockIntraday(targetSymbol, targetDate)
+      .then((result) => {
+        if (!isRequestLatest(token)) return;
+        setStockIntraday(result);
+      })
+      .catch(() => {
+        if (!isRequestLatest(token)) return;
+        intradayLoadedKeyRef.current = "";
+        setStockIntraday(null);
+        appendErr("分时图暂不可用，其余仍可使用");
+      })
+      .finally(() => {
+        if (isRequestLatest(token)) setStockIntradayLoading(false);
+      });
+  }, [symbol, quote?.trade_date, date, beginRequest, isRequestLatest, appendErr]);
 
   // 换标的/换日的第一步：同步清掉旧工作区的行情与草稿。若等异步加载完成
   // 才清，中间窗口内 A 的草稿仍挂在表单里，点保存会把 A 的判断盖进 B 的
@@ -532,6 +610,10 @@ export default function Home() {
     setQuote(null);
     setKline([]);
     setMoneyflow([]);
+    setStockIntraday(null);
+    setStockIntradayLoading(false);
+    intradayLoadedKeyRef.current = "";
+    invalidateRequest("stock-intraday");
     setSessionStopPrice(null);
     // 新标的的草稿在读取确认前一律视为未验证（P1-D）
     setDraftUnverified(true);
@@ -545,7 +627,7 @@ export default function Home() {
       tomorrow_max_position: market?.tomorrow_plan.max_position_pct ?? null,
       tomorrow_plan_reasons: market?.tomorrow_plan.reasons.join("\n") || "",
     });
-  }, [market]);
+  }, [market, invalidateRequest]);
 
   const onSelectStock = (stock: Stock) => {
     beginStockSwitch(stock.symbol, stock.name, date);
@@ -756,6 +838,7 @@ export default function Home() {
         review: reviewToSave, quote, kline, market,
         totalCapitalYuan: riskNow.investedCapitalYuan, portfolioRisk: riskNow,
         sessionStopPrice,
+        entryGate,
       });
       const selectedAction = reviewToSave.next_action || "observe";
       if (disciplineNow.blockedActions.includes(selectedAction)) {
@@ -868,14 +951,23 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [date]);
 
+  // 2026-12-09 Wave 1：进入个股复盘工作区且尚无选中标的时，只读自动载入队列优先级首只
+  // （不调 onPickPool，避免无故发起写请求把 pending 改为 in_progress；让位深链 pendingEntryRef）
   useEffect(() => {
-    if (!IS_DEMO_MODE || appView !== "today" || symbol || !date || pool.length === 0) return;
-    const first = pool[0];
-    if (first?.symbol) {
-      onPickAuditStock(first.symbol, first.name || first.symbol);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appView, symbol, date, pool]);
+    if (appView !== "today" || reviewMode !== "workspace") return;
+    if (!date || symbol || pendingEntryRef.current || pool.length === 0) return;
+    if (autoPickedDateRef.current === date) return;
+    const first = sortActionItems(pool)[0];
+    if (!first) return;
+    autoPickedDateRef.current = date;
+    beginStockSwitch(first.symbol, first.name, first.review_date || date);
+    void loadStock(
+      first.symbol,
+      first.name,
+      first.review_date || date,
+      first.priority === "holding" ? "holding" : "watch",
+    );
+  }, [appView, reviewMode, date, symbol, pool, beginStockSwitch, loadStock]);
 
   const onDateChange = (nextDate: string) => {
     applyDate(nextDate);
@@ -957,8 +1049,12 @@ export default function Home() {
             date={date}
             market={market}
             marketVerdict={marketVerdict}
+            entryGate={entryGate}
+            entryGateLoading={entryGateLoading}
+            entryGateError={entryGateError}
             holdingSectorAlerts={holdingSectorAlerts}
             macroEvents={macroEvents}
+            riskSettings={riskSettings}
             dailyMemo={dailyMemo}
             onDailyMemoChange={onDailyMemoChange}
             onDailyMemoSave={onSaveDailyMemo}
@@ -968,6 +1064,7 @@ export default function Home() {
             pool={pool}
             poolAdding={poolAdding}
             latestTradeDate={latestTradeDate}
+            history={history}
             onAddPoolCodes={onAddPoolCodes}
             onAutoReviewAll={onAutoReviewAll}
             onApplyAutoDraft={onApplyAutoDraft}
@@ -988,6 +1085,7 @@ export default function Home() {
             stockIndicators={stockIndicators}
             stockIntraday={stockIntraday}
             stockIntradayLoading={stockIntradayLoading}
+            onRequestIntraday={requestStockIntraday}
             review={review}
             setReview={setReview}
             onSave={onSave}

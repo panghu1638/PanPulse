@@ -96,16 +96,18 @@ function MarketGpsPanel({
   data,
   loading,
   error,
+  sectionId = "market-gps",
 }: {
   data: MarketGpsResponse | null;
   loading: boolean;
   error: string;
+  sectionId?: string;
 }) {
   if (loading && !data) {
-    return <div className="market-core-loading">正在读取市场GPS...</div>;
+    return <div id={sectionId} className="market-core-loading">正在读取市场GPS...</div>;
   }
   if (!data) {
-    return <div className="notice" role="alert">{error || "市场GPS数据暂不可用"}</div>;
+    return <div id={sectionId} className="notice" role="alert">{error || "市场GPS数据暂不可用"}</div>;
   }
 
   const degraded = data.degraded;
@@ -118,7 +120,7 @@ function MarketGpsPanel({
     .join("、");
 
   return (
-    <section className="gps-panel market-heat-panel" aria-label="市场GPS 情绪罗盘与相似日推演">
+    <section id={sectionId} className="gps-panel market-heat-panel" aria-label="市场GPS 情绪罗盘与相似日推演">
       <div className="market-heat-panel-head compact">
         <div>
           <h2>市场 GPS · 情绪罗盘与相似日推演<span className="gps-source-badge">相位权威源</span></h2>

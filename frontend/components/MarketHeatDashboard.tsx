@@ -2,43 +2,27 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import dayjs from "dayjs";
-import type { BattlePlanItem, BattlePlanResponse, DecisionWorkbenchResponse, DirectSectorFundItem, HotMoneyOverview, HoldingSectorAlert, LowPositionEtfOverview, MacroEventSummary, MarketBoard, MarketBoardStock, MarketLimitStock, MarketOverview, MarketGpsResponse, MarketPulseResponse, MarketVerdictResponse, OpeningDashboard, TechnologyFlowOverview, TurningPointPoolResponse, VerificationMatrixResponse } from "@/types";
-import { getBattlePlan, getDecisionWorkbench, getEntryGate, getHotMoneyOverview, getLowPositionEtfs, getMarketBoards, getMarketBoardStocks, getMarketGps, getMarketLimitPool, getMarketOverview, getMarketPulse, getMarketVerdict, getOpeningDashboard, invalidateMarketHeatCache, refreshHotMoneyOverview, getSectorMainlineRadar, getTechnologyFlow7d, getTurningPointPool, getVerificationMatrix } from "@/lib/api";
+import { copyPngToClipboard, downloadPngBlob, renderNodeToPngBlob } from "@/lib/exportPng";
+import type { BattlePlanItem, BattlePlanResponse, DecisionWorkbenchResponse, DirectSectorFundItem, HotMoneyOverview, HoldingSectorAlert, MacroEventSummary, MarketBoard, MarketBoardStock, MarketLimitStock, MarketOverview, MarketGpsResponse, MarketPulseResponse, MarketVerdictResponse, TechnologyFlowOverview, TurningPointPoolResponse } from "@/types";
+import { getBattlePlan, getDecisionWorkbench, getEntryGate, getHotMoneyOverview, getMarketBoards, getMarketBoardStocks, getMarketGps, getMarketLimitPoolsBundle, getMarketOverview, getMarketPulse, getMarketVerdict, invalidateMarketHeatCache, refreshHotMoneyOverview, getTechnologyFlow7d, getTurningPointPool } from "@/lib/api";
 import type { EntryGateResponse } from "@/lib/api";
 import { SectorMainlineRadarDetails } from "./SectorMainlineRadar";
 import LinkageEvidenceBar, { useLinkageFundRadar, type LinkageBoardContext } from "./linkage/LinkageDrillPanel";
-import TurningPointPoolPanel from "./market-heat/TurningPointPoolPanel";
 import { navigateToPageAnchor, useDeferredHashScroll, useNearViewport } from "./useDeferredHashScroll";
 import { useRequestVersionGuard, type RequestToken } from "./useRequestVersionGuard";
 import { useResource } from "./useResource";
-import BattlePlanStrip from "./market-heat/BattlePlanStrip";
-import EntryGatePreviewCard from "./market-heat/trust/EntryGatePreviewCard";
 import SchedulerTrustChip from "./market-heat/trust/SchedulerTrustChip";
 import DataTrustBar from "./market-heat/DataTrustBar";
-import DecisionWorkbench from "./market-heat/DecisionWorkbench";
 import HotMoneyPanel from "./market-heat/seats/HotMoneyPanel";
-import Kpi from "./market-heat/Kpi";
-import MarketCoreLadder from "./market-heat/MarketCoreLadder";
-import MarketGpsPanel from "./market-heat/MarketGpsPanel";
 import MarketHeatHeader from "./market-heat/MarketHeatHeader";
-import MarketPulseStrip from "./market-heat/MarketPulseStrip";
-import MainlineBattleMap from "./market-heat/MainlineBattleMap";
-import MarketReadout from "./market-heat/MarketReadout";
-import VerdictAuditCard from "./market-heat/VerdictAuditCard";
 import MarketSectionNav from "./market-heat/MarketSectionNav";
 import TechnologyFlowPanel from "./market-heat/TechnologyFlowPanel";
 import EtfShareReviewPanel from "./market-heat/today/EtfShareReviewPanel";
 import MainFundFlowPanel from "./market-heat/today/MainFundFlowPanel";
-import VerdictHeroStrip from "./market-heat/VerdictHeroStrip";
+import MarketTacticalHud from "./market-heat/today/MarketTacticalHud";
+import OverviewCockpitWorkspace from "./market-heat/cockpit/OverviewCockpitWorkspace";
+import { resolveCockpitTabFromHash, type CockpitTabId } from "./market-heat/cockpit/cockpitTabs";
 import { PoolAdderProvider } from "./market-heat/usePoolAdder";
-import VerificationMatrixPanel from "./market-heat/evidence/VerificationMatrixPanel";
-import StyleIndexesStrip from "./market-heat/StyleIndexesStrip";
-import HoldingExposureCard from "./market-heat/today/HoldingExposureCard";
-import DayDeltaStrip from "./market-heat/today/DayDeltaStrip";
-import { buildMarginLeverageKpi } from "./market-heat/today/marginLeverageKpi";
-import { buildBroadEtfKpi } from "./market-heat/today/broadEtfKpi";
-import { MacroEventBadge } from "./MarketOverviewPanel";
-import { HighRiskPanel, SentimentCyclePanel } from "./OpeningDashboardPanels";
 
 import {
   buildMainlineBattleCards,
@@ -47,7 +31,6 @@ import {
   buildDecisionItems,
   buildMarketReadout,
   isDecisionRepair,
-  signed,
   sortByMode,
   type Group,
 } from "./market-heat/shared";
@@ -70,9 +53,10 @@ const MARKET_PAGE_ANCHORS = [
   "evidence",
   "rotation-monitor",
   "market-leaders",
+  "market-gps",
   "hot-money",
 ] as const;
-const EVIDENCE_ANCHORS = new Set(["evidence", "rotation-monitor", "sector-radar-evidence", "market-leaders", "hot-money", "decision-workbench", "sector-mainline-radar"]);
+const EVIDENCE_ANCHORS = new Set(["evidence", "rotation-monitor", "sector-radar-evidence", "hot-money"]);
 const fetchHotMoneyOverview = (tradeDate: string) => getHotMoneyOverview(tradeDate, 6);
 
 export default function MarketHeatDashboard({
@@ -123,6 +107,7 @@ export default function MarketHeatDashboard({
   const [error, setError] = useState("");
   const [group, setGroup] = useState<Group>("all");
   const [selectedSector, setSelectedSector] = useState(initialSelectedSector || "");
+  const [cockpitTab, setCockpitTab] = useState<CockpitTabId>("balance");
   const [boards, setBoards] = useState<MarketBoard[]>([]);
   const [selectedBoardCode, setSelectedBoardCode] = useState("");
   const [boardStocks, setBoardStocks] = useState<MarketBoardStock[]>([]);
@@ -141,10 +126,8 @@ export default function MarketHeatDashboard({
     "market-pulse", (d) => getMarketPulse(d, 20),
     { initialLoading: true, errorFallback: "市场脉搏暂时不可用" },
   );
-  const opening = useResource<OpeningDashboard>(
-    "opening-dashboard", getOpeningDashboard,
-    { initialLoading: true, errorFallback: "开盘仪表盘暂时不可用" },
-  );
+  // 2026-12-09 方案 B：总览 01 撤掉 SentimentCyclePanel / HighRiskPanel（与 GPS + 判词 KPI
+  // 东财/Tushare 同屏双口径打架），断板高危由 MarketCoreLadder 从已有 upStocks 同源派生，停拉 opening-dashboard
   // 市场GPS（相位权威源+相似日推演）：日级数据，跟总览换日/刷新走，无轮询
   const gps = useResource<MarketGpsResponse>(
     "market-gps", getMarketGps,
@@ -172,11 +155,8 @@ export default function MarketHeatDashboard({
     "turning-point-pool", getTurningPointPool,
     { initialLoading: true },
   );
-  // 03 核验矩阵（2026-11-04 子任务 5）：随证据懒加载，换日清空
-  const verificationMatrix = useResource<VerificationMatrixResponse>(
-    "verification-matrix", getVerificationMatrix,
-    { errorFallback: "核验矩阵暂时不可用" },
-  );
+  // 2026-12-10 进化审：03「02 参与向核验」面板下线（其「异动发现」并入 SectorMainlineRadarDetails），
+  // 总览不再声明/请求核验矩阵；核验矩阵组件、客户端与后端路由原样保留（最小回滚契约：挂载加回来即可）。
   // 2026-11-04 用户拍板：龙虎榜除独立视图外，也恢复总览常驻挂载；随 03 证据区懒加载
   const hotMoney = useResource<HotMoneyOverview>("hot-money", fetchHotMoneyOverview, {
     errorFallback: "游资龙虎榜暂时不可用",
@@ -190,17 +170,25 @@ export default function MarketHeatDashboard({
     setError: setHotMoneyError,
   } = hotMoney;
   const [hotMoneyRefreshing, setHotMoneyRefreshing] = useState(false);
-  const lowEtf = useResource<LowPositionEtfOverview>(
-    "low-etfs", (d) => getLowPositionEtfs(d, 24),
-    { errorFallback: "低位ETF观察池暂时不可用" },
-  );
+  // 2026-12-10 进化审：低位ETF修复雷达（/low-etfs）停拉——判词工作台已自带
+  // etf_code / recent_etf_flow_yi（实测 12-08 工作台 58/58 而 /low-etfs 返回 0 条），
+  // 该请求在总览里既拖慢 03 证据区又贡献不了任何 ETF 映射；对应 API client 保留
   const [technologyFlowData, setTechnologyFlowData] = useState<TechnologyFlowOverview | null>(null);
   const [technologyFlowLoading, setTechnologyFlowLoading] = useState(false);
   const [technologyFlowError, setTechnologyFlowError] = useState("");
-  const [radarLoading, setRadarLoading] = useState(true);
-  const [radarError, setRadarError] = useState("");
-  // 板块表合并（2026-11-03 R2）：联动六态/个股共振并入雷达明细表，同一收盘档
-  const linkage = useLinkageFundRadar(date);
+  // 03 证据区懒加载门控前置，供 useLinkageFundRadar 共享（2026-12-09 方案 B：消除首屏绕过懒加载的并发请求）
+  // 2026-12-09 P1-2：阈值 450px→120px——01 HUD 压缩后首屏下沿距 03 更近，450px 会一进页就穿透激活 03 证据区（伪懒加载）
+  const { ref: evidenceRef, isNear: evidenceActivated, activate: activateEvidence } = useNearViewport<HTMLElement>("120px 0px");
+  // 2026-12-10：02 参与向核验下线后，03 主力资金 / ETF 份额 / 龙虎榜改为默认摊开（可随时折叠），
+  // 但挂载与请求仍受 evidenceActivated 门控，不拖慢首屏、滚到 03 自动懒加载
+  const [mainFundFlowOpen, setMainFundFlowOpen] = useState(true);
+  const [etfShareOpen, setEtfShareOpen] = useState(true);
+  const [hotMoneyOpen, setHotMoneyOpen] = useState(true);
+  // 2026-12-10 盲审 P1：记录子面板是否已完成当日请求，避免未滚到 03 直接「导出 PNG」把加载占位拍进长图
+  const [mainFundSettledDate, setMainFundSettledDate] = useState("");
+  const [etfShareSettledDate, setEtfShareSettledDate] = useState("");
+  // 板块表合并（2026-11-03 R2）：联动六态/个股共振并入雷达明细表，同一收盘档；随 03 证据区真懒加载
+  const linkage = useLinkageFundRadar(date, evidenceActivated);
   const { rowsByCode: linkageRowsByCode, loadStocks: loadLinkageStocks } = linkage;
   const linkageStockDrillAvailable = linkage.data?.source_time.stock_fund != null;
   const linkageBoard = useMemo<LinkageBoardContext>(() => ({
@@ -210,11 +198,15 @@ export default function MarketHeatDashboard({
   }), [linkageRowsByCode, loadLinkageStocks, onPickStock]);
   // 盘中态（intraday-state 覆盖 + 分钟轮询）随 2026-11-03 拍板整体退出总览：
   // 总览是复盘页，全部用收盘后数据（basis=close 收盘档），盘中看盘中两页
-  // 「明日只验证三件事」默认展开（2026-11-04 用户拍板），仍可手动收起
-  const [verdictDetailOpen, setVerdictDetailOpen] = useState(true);
   const [exporting, setExporting] = useState(false);
-  const [exportStatus, setExportStatus] = useState<"idle" | "done" | "error">("idle");
+  const [exportMode, setExportMode] = useState<"download" | "copy">("download");
+  const [exportStatus, setExportStatus] = useState<"idle" | "done" | "copied" | "error">("idle");
+  const [exportHint, setExportHint] = useState("");
   const [exportGeneratedAt, setExportGeneratedAt] = useState("");
+  const exportTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+  }, []);
   const { begin: beginRequest, isLatest: isLatestRequest } = useRequestVersionGuard();
   // 注入模式判定走 ref：load 的 useCallback 依赖不随 prop 变化而抖动
   // （effect 同步而非 render 期写 ref——react-hooks/refs 规则）
@@ -231,7 +223,6 @@ export default function MarketHeatDashboard({
         ? verdictOverride
         : verdictRes.data);
   const verdictLoading = verdictOverride !== undefined ? false : verdictRes.loading;
-  const { ref: evidenceRef, isNear: evidenceActivated, activate: activateEvidence } = useNearViewport<HTMLElement>();
   const boardsRef = useRef<MarketBoard[]>([]);
   const boardsLoadedRef = useRef(false);
   const evidenceLoadedDateRef = useRef("");
@@ -241,34 +232,40 @@ export default function MarketHeatDashboard({
   ), [isLatestRequest]);
   useDeferredHashScroll(Boolean(data), MARKET_PAGE_ANCHORS);
 
+  const handleNavigateAnchor = useCallback((id: string) => {
+    const targetTab = resolveCockpitTabFromHash(id);
+    if (targetTab) setCockpitTab(targetTab);
+    if (EVIDENCE_ANCHORS.has(id)) activateEvidence();
+    if (id === "hot-money") setHotMoneyOpen(true);
+  }, [activateEvidence]);
+
   useEffect(() => {
     const activateFromHash = () => {
       const id = decodeURIComponent(window.location.hash.replace(/^#/, ""));
-      if (EVIDENCE_ANCHORS.has(id)) activateEvidence();
+      if (!id) return;
+      handleNavigateAnchor(id);
     };
     window.addEventListener("hashchange", activateFromHash);
     activateFromHash();
     return () => window.removeEventListener("hashchange", activateFromHash);
-  }, [activateEvidence]);
+  }, [handleNavigateAnchor]);
 
   const loadLimitPools = useCallback(async (tradeDate: string, parentToken?: RequestToken) => {
     const token = beginRequest("limit-pools");
     setLimitPoolLoading(true);
     setLimitPoolError("");
     try {
-      const [upPool, downPool, brokenPool] = await Promise.all([
-        // 400 与盘中页对齐：池徽章 diff 要和全量落库基线可比，200 截断会漏票
-        getMarketLimitPool(tradeDate, "up", 400),
-        getMarketLimitPool(tradeDate, "down", 400),
-        getMarketLimitPool(tradeDate, "broken", 400),
-      ]);
+      // 2026-12-09 P1-2：三池收敛为单次 limit-pools-bundle（首屏少 2 个并发请求）；
+      // 后端 bundle 单池上限 1000 ≥ 原 400（池徽章 diff 与全量落库基线可比，不回退截断），
+      // 且三池共用同一次交易日解析（9:25 切日不错配）
+      const bundle = await getMarketLimitPoolsBundle(tradeDate);
       if (!isRequestActive(token, parentToken)) return;
-      setLimitUpStocks(upPool.stocks);
-      setLimitDownStocks(downPool.stocks);
-      setLimitBrokenStocks(brokenPool.stocks);
-      setLimitUpTotal(upPool.total);
-      setLimitDownTotal(downPool.total);
-      setLimitBrokenTotal(brokenPool.total);
+      setLimitUpStocks(bundle.up.stocks);
+      setLimitDownStocks(bundle.down.stocks);
+      setLimitBrokenStocks(bundle.broken.stocks);
+      setLimitUpTotal(bundle.up.total);
+      setLimitDownTotal(bundle.down.total);
+      setLimitBrokenTotal(bundle.broken.total);
     } catch (loadError) {
       if (!isRequestActive(token, parentToken)) return;
       setLimitUpStocks([]);
@@ -284,23 +281,8 @@ export default function MarketHeatDashboard({
   }, [beginRequest, isRequestActive]);
 
 
-  const loadSectorRadar = useCallback(async (tradeDate: string, parentToken?: RequestToken) => {
-    const token = beginRequest("sector-radar");
-    setRadarLoading(true);
-    setRadarError("");
-    try {
-      const result = await getSectorMainlineRadar(tradeDate, "close");
-      if (!isRequestActive(token, parentToken)) return null;
-      return result;
-    } catch (loadError) {
-      if (!isRequestActive(token, parentToken)) return null;
-      setRadarError((loadError as Error).message || "板块主线雷达暂时不可用");
-      return null;
-    } finally {
-      if (isRequestActive(token, parentToken)) setRadarLoading(false);
-    }
-  }, [beginRequest, isRequestActive]);
-
+  // 2026-12-09 方案 B：移除原空转板块雷达请求（返回值从未写入 state，
+  // 03 板块资金核验实际消费 technologyFlowData.direct_sector_funds）
 
   const loadTechnologyFlow = useCallback(async (tradeDate: string, parentToken?: RequestToken) => {
     const token = beginRequest("technology-flow");
@@ -349,8 +331,6 @@ export default function MarketHeatDashboard({
     setLimitPoolError("");
     pulse.setData(null);
     pulse.setError("");
-    opening.setData(null);
-    opening.setError("");
     gps.setData(null);
     gps.setError("");
     workbench.setData(null);
@@ -361,14 +341,8 @@ export default function MarketHeatDashboard({
     setTechnologyFlowData(null);
     setTechnologyFlowError("");
     setTechnologyFlowLoading(false);
-    lowEtf.setData(null);
-    lowEtf.setError("");
-    verificationMatrix.setData(null);
-    verificationMatrix.setError("");
     setHotMoneyData(null);
     setHotMoneyError("");
-    setRadarError("");
-    setRadarLoading(true);
     // 同步重置证据防重入标记：loadEvidence 按日期去重，清了数据不清标记会让
     // 同日刷新（refresh/重选同一天）后的 effect 早退，03 证据区永久空白
     evidenceLoadedDateRef.current = "";
@@ -387,7 +361,6 @@ export default function MarketHeatDashboard({
       await Promise.all([
         loadLimitPools(result.trade_date, token),
         pulse.load(result.trade_date, parentGuard),
-        opening.load(result.trade_date, parentGuard),
         gps.load(result.trade_date, parentGuard),
         workbench.load(result.trade_date, parentGuard),
         // P2-3/C1：明日开仓闸预览（与保存同链的只读快照，跟总览换日）
@@ -401,7 +374,6 @@ export default function MarketHeatDashboard({
           : verdictRes.load(result.trade_date, parentGuard),
         battlePlanRes.load(result.trade_date, parentGuard),
         turningPointPool.load(result.trade_date, parentGuard),
-        loadSectorRadar(result.trade_date, token),
       ]);
     } catch (loadError) {
       if (!isLatestRequest(token)) return;
@@ -409,7 +381,7 @@ export default function MarketHeatDashboard({
     } finally {
       if (isLatestRequest(token)) setLoading(false);
     }
-  }, [beginRequest, battlePlanRes, controlledDate, entryGate, gps, isLatestRequest, loadLimitPools, loadSectorRadar, lowEtf, onDateChange, opening, pulse, setHotMoneyData, setHotMoneyError, turningPointPool, verdictRes, verificationMatrix, workbench]);
+  }, [beginRequest, battlePlanRes, controlledDate, entryGate, gps, isLatestRequest, loadLimitPools, onDateChange, pulse, setHotMoneyData, setHotMoneyError, turningPointPool, verdictRes, workbench]);
 
   const selectBoard = useCallback(async (board: MarketBoard) => {
     const token = beginRequest("board-stocks");
@@ -421,6 +393,9 @@ export default function MarketHeatDashboard({
       if (!isLatestRequest(token)) return;
       setBoardStocks(result.stocks);
       setBoardStockTotal(result.total);
+      if (result.degraded && result.stocks.length === 0 && result.detail) {
+        setBoardError(result.detail);
+      }
     } catch (loadError) {
       if (!isLatestRequest(token)) return;
       setBoardStocks([]);
@@ -461,11 +436,10 @@ export default function MarketHeatDashboard({
     if (!force && evidenceLoadPromiseRef.current?.tradeDate === tradeDate) {
       return evidenceLoadPromiseRef.current.promise;
     }
+    // 2026-12-10 进化审：03 证据懒加载只剩「板块列表 + technology-flow-7d(close)」两项
+    // （核验矩阵随 02 参与向核验面板下线、修复雷达停拉），导出 PNG 等待面更短
     const promise = Promise.all([
       loadBoards(),
-      loadHotMoney(tradeDate),
-      lowEtf.load(tradeDate),
-      verificationMatrix.load(tradeDate),
       loadTechnologyFlow(tradeDate),
     ])
       .then(() => {
@@ -478,10 +452,19 @@ export default function MarketHeatDashboard({
       });
     evidenceLoadPromiseRef.current = { tradeDate, promise };
     return promise;
-  }, [activateEvidence, loadBoards, loadHotMoney, lowEtf, verificationMatrix, loadTechnologyFlow]);
+  }, [activateEvidence, loadBoards, loadTechnologyFlow]);
 
-  const observeRadarSector = useCallback((sector: string) => {
+  // 2026-12-10 进化审：修复 03 选板回跳断层——此前明细表点板块名/「观察」只写 selectedSector，
+  // 不切 Tab 也不滚动，人还停在 03 看不到任何反馈。统一回调：选中 → 切回多空制衡 Tab →
+  // 滚到 02 终端工作区（哈希与 MarketSectionNav/深链同一落点，六拍校正由 useDeferredHashScroll 承接）
+  const handleSelectSectorFromEvidence = useCallback((sector: string) => {
     setSelectedSector(sector);
+    // 分组必须一起复位为「全部」：02 的右侧检查器取 selectedItem = visibleItems.find(...)，而
+    // visibleItems 是分组过滤后的子集——用户若在 02 切了「确认主线」等非全部分组，被点名的板块
+    // （03 异动板多为观望/无判词态，几乎必中）不在其中，检查器会落成「动态概念板块」空壳
+    setGroup("all");
+    setCockpitTab("balance");
+    navigateToPageAnchor("decision-workbench");
   }, []);
 
   const workbenchBySector = useMemo(() => {
@@ -491,13 +474,17 @@ export default function MarketHeatDashboard({
   }, [workbench.data]);
   const decisionItems = useMemo(
     () => buildDecisionItems(
-      data?.sector_flow_validation || [], technologyFlowData, lowEtf.data, null, workbenchBySector,
+      // 第 3 参（修复雷达 /low-etfs）2026-12-10 起恒为 null：ETF 映射改由 workbench 的 etf_code 承接
+      data?.sector_flow_validation || [], technologyFlowData, null, null, workbenchBySector,
     ),
-    [data, lowEtf.data, technologyFlowData, workbenchBySector],
+    [data, technologyFlowData, workbenchBySector],
   );
 
   const openRadarLeaders = useCallback(async (item: DirectSectorFundItem) => {
     setSelectedSector(item.sector);
+    // 同 handleSelectSectorFromEvidence：分组不复位则下钻面板拿不到 selectedItem（同文件内跨区选板同一缺陷类）
+    setGroup("all");
+    setCockpitTab("balance");
     activateEvidence();
     // boards 就绪后由 selectedSector 联动 effect 匹配并拉取成分股
     await loadBoards();
@@ -512,11 +499,10 @@ export default function MarketHeatDashboard({
     navigateToPageAnchor("decision-sector-detail");
   }, [activateEvidence, decisionItems, loadBoards]);
 
+  // 03 表内「ETF」入口与统一回跳回调同路（复用，免得两处各写一套选中/复位/切 Tab 再次分叉）
   const openRadarEtf = useCallback((item: DirectSectorFundItem) => {
-    setSelectedSector(item.sector);
-    activateEvidence();
-    navigateToPageAnchor("decision-workbench");
-  }, [activateEvidence]);
+    handleSelectSectorFromEvidence(item.sector);
+  }, [handleSelectSectorFromEvidence]);
 
   useEffect(() => {
     if (data?.trade_date === date) return;
@@ -527,6 +513,13 @@ export default function MarketHeatDashboard({
     if (!evidenceActivated || !data) return;
     void loadEvidence(data.trade_date);
   }, [data, evidenceActivated, loadEvidence]);
+
+  // 2026-12-10：总览底部龙虎榜默认摊开，但仍受 evidenceActivated 门控（滚到 03 或 #hot-money 跳转才触发请求，不拖慢首屏）
+  useEffect(() => {
+    if (!evidenceActivated || !hotMoneyOpen || !data) return;
+    if (hotMoneyData?.trade_date === data.trade_date) return;
+    void loadHotMoney(data.trade_date);
+  }, [data, evidenceActivated, hotMoneyData?.trade_date, hotMoneyOpen, loadHotMoney]);
 
   const battleBySector = useMemo(() => {
     const map: Record<string, BattlePlanItem> = {};
@@ -555,14 +548,15 @@ export default function MarketHeatDashboard({
   );
   const mainlineBattleLoading = workbench.loading
     || limitPoolLoading
-    || (decisionItems.length === 0 && technologyFlowLoading)
-    || (decisionItems.length === 0 && radarLoading);
+    || (decisionItems.length === 0 && technologyFlowLoading);
   const mainlineBattleError = workbench.error
     || limitPoolError
-    || (decisionItems.length === 0 ? technologyFlowError || radarError : "");
+    || (decisionItems.length === 0 ? technologyFlowError : "");
+  // 2026-12-10 进化审：ETF 入口集合改从 decisionItems 派生（workbench 的 etf_code 非空才算有对应 ETF），
+  // 不再依赖已停拉的 /low-etfs 修复雷达
   const etfSectors = useMemo(
-    () => new Set((lowEtf.data?.items || []).map((item) => item.sector)),
-    [lowEtf.data],
+    () => new Set(decisionItems.filter((item) => item.etfCode).map((item) => item.sector)),
+    [decisionItems],
   );
   const visibleItems = useMemo(() => {
     const filtered = decisionItems
@@ -587,6 +581,9 @@ export default function MarketHeatDashboard({
   useEffect(() => {
     if (!initialSelectedSector) return;
     setSelectedSector(initialSelectedSector);
+    // 快讯板块片等同页直达属跨区点名看板：与 03/HUD 入口同理复位分组，避免检查器被分组过滤成空壳
+    setGroup("all");
+    setCockpitTab("balance");
   }, [initialSelectedSector]);
   // 盘中下钻的板块可能不在判词宇宙（细分行业板/别名折叠）：
   // 精确 → 子串 → 最长公共片段 → 主题家族代表板，逐级回退
@@ -633,7 +630,10 @@ export default function MarketHeatDashboard({
       }
       return;
     }
-    if (boards.length === 0) return;
+    if (boards.length === 0) {
+      if (!boardsLoadedRef.current) void loadBoards();
+      return;
+    }
     const byCode = boards.find((board) => board.code === selectedItem.boardCode);
     const target = selectedItem.sector.trim();
     const board = byCode || boards.find((candidate) => {
@@ -647,23 +647,25 @@ export default function MarketHeatDashboard({
       setBoardStocks([]);
       setBoardStockTotal(0);
     }
-  }, [selectedItem, boards, selectedBoardCode, selectBoard]);
+  }, [selectedItem, boards, selectedBoardCode, selectBoard, loadBoards]);
   const readout = useMemo(
     () => data ? buildMarketReadout(data, decisionItems, limitUpStocks, limitDownStocks) : null,
     [data, decisionItems, limitUpStocks, limitDownStocks],
   );
-  // M3（2026-11-04）：两融杠杆 KPI（KPI 行第 6 格）——只展示，不参与任何判定
-  const marginLeverageKpi = data ? buildMarginLeverageKpi(data.margin_leverage_risk) : null;
-  const broadEtfKpi = data?.market_fund_behavior ? buildBroadEtfKpi(data.market_fund_behavior) : null;
   const selectedBoard = boards.find((item) => item.code === selectedBoardCode) || null;
   const displayedBattlePlan = data?.trade_date === date && battlePlanRes.data?.trade_date === data.trade_date
     ? battlePlanRes.data
     : null;
-  const lowVolumeStrongBreadth = data != null
-    && data.amount_trend === "缩量"
-    && data.amount_percentile != null
-    && data.amount_percentile <= 20
-    && (data.breadth_state === "strong" || data.breadth_state === "positive");
+  const handleSelectSectorToBalance = useCallback((sector: string) => {
+    setSelectedSector(sector);
+    // 01 HUD 点名看板同理：分组过滤会让该板不在 visibleItems，检查器变空
+    setGroup("all");
+    setCockpitTab("balance");
+  }, []);
+  const handleOpenLadderTab = useCallback(() => {
+    setCockpitTab("ladder");
+    navigateToPageAnchor("market-leaders");
+  }, []);
   // 连板溢价近5日趋势（10-17 #1 增量）：取当日之前5个交易日的昨涨停今溢价，
   // 与 KPI 主值（当日 relay 口径）不重复；连续负值=打板生态持续冰点
   const premiumTrend5d = useMemo(() => {
@@ -679,9 +681,6 @@ export default function MarketHeatDashboard({
     || workbench.loading
     || verdictLoading
     || battlePlanRes.loading
-    || radarLoading
-    || lowEtf.loading
-    || verificationMatrix.loading
     || hotMoneyLoading
     || technologyFlowLoading;
 
@@ -703,63 +702,93 @@ export default function MarketHeatDashboard({
     void load(date);
     void loadBoards(true);
     if (evidenceActivated) void loadEvidence(date, true);
-  }, [date, evidenceActivated, load, loadBoards, loadEvidence]);
+    if (evidenceActivated && hotMoneyOpen) void loadHotMoney(date);
+  }, [date, evidenceActivated, hotMoneyOpen, load, loadBoards, loadEvidence, loadHotMoney]);
+  const exportTradeDate = data?.trade_date || date;
+  const hotMoneyTradeDate = hotMoneyData?.trade_date || "";
+
+  const scheduleExportReset = useCallback((delayMs: number) => {
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+    exportTimerRef.current = window.setTimeout(() => {
+      exportTimerRef.current = null;
+      setExportStatus("idle");
+      setExportHint("");
+    }, delayMs);
+  }, []);
+
+  const renderMarketHeatPng = useCallback(async (target: HTMLElement) => {
+    setExportGeneratedAt(dayjs().format("YYYY-MM-DD HH:mm:ss"));
+    return renderNodeToPngBlob(target, {
+      backgroundColor: "#eef1f3",
+      maxArea: 64_000_000,
+      maxDimension: 15_800,
+      onBeforeCapture: async () => {
+        await Promise.all([
+          loadEvidence(date, true),
+          hotMoneyOpen && hotMoneyTradeDate !== exportTradeDate
+            ? loadHotMoney(exportTradeDate)
+            : Promise.resolve(),
+        ]);
+      },
+    });
+  }, [date, exportTradeDate, hotMoneyOpen, hotMoneyTradeDate, loadEvidence, loadHotMoney]);
+
   const exportPng = useCallback(async () => {
     const target = document.getElementById("market-heat-export-area");
     if (!target || exporting || pageLoading) return;
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
     setExporting(true);
+    setExportMode("download");
     setExportStatus("idle");
-    setExportGeneratedAt(dayjs().format("YYYY-MM-DD HH:mm:ss"));
-    target.setAttribute("data-exporting", "true");
+    setExportHint("");
     try {
-      await loadEvidence(date, true);
-      await document.fonts.ready;
-      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-      const { toBlob } = await import("html-to-image");
-      const width = Math.ceil(target.scrollWidth);
-      const height = Math.ceil(target.scrollHeight);
-      const maxCanvasArea = 64_000_000;
-      const maxCanvasDimension = 15_800;
-      const pixelRatio = Math.max(0.75, Math.min(
-        2,
-        maxCanvasDimension / Math.max(1, width),
-        maxCanvasDimension / Math.max(1, height),
-        Math.sqrt(maxCanvasArea / Math.max(1, width * height)),
-      ));
-      const blob = await toBlob(target, {
-        backgroundColor: "#eef1f3",
-        cacheBust: true,
-        pixelRatio,
-        width,
-        height,
-        style: {
-          margin: "0",
-          transform: "none",
-        },
-      });
-      if (!blob) throw new Error("PNG generation returned no data");
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = `养家盘面_${data?.trade_date || date}.png`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.setTimeout(() => URL.revokeObjectURL(href), 1000);
+      const blob = await renderMarketHeatPng(target);
+      downloadPngBlob(blob, `养家盘面_${exportTradeDate}`);
       setExportStatus("done");
-      window.setTimeout(() => setExportStatus("idle"), 2400);
+      setExportHint("PNG 已下载，可直接发微信");
+      scheduleExportReset(2800);
     } catch (exportError) {
       console.error("导出PNG失败", exportError);
       setExportStatus("error");
-      window.setTimeout(() => setExportStatus("idle"), 3200);
+      setExportHint("导出失败，请重试");
+      scheduleExportReset(3400);
     } finally {
-      target.removeAttribute("data-exporting");
       setExporting(false);
     }
-  }, [data, date, exporting, loadEvidence, pageLoading]);
+  }, [exportTradeDate, exporting, pageLoading, renderMarketHeatPng, scheduleExportReset]);
+
+  const copyPng = useCallback(async () => {
+    const target = document.getElementById("market-heat-export-area");
+    if (!target || exporting || pageLoading) return;
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+    setExporting(true);
+    setExportMode("copy");
+    setExportStatus("idle");
+    setExportHint("");
+    try {
+      await copyPngToClipboard(() => renderMarketHeatPng(target));
+      setExportStatus("copied");
+      setExportHint("已复制图片，可直接到微信 ⌘V 粘贴");
+      scheduleExportReset(3000);
+    } catch (copyError) {
+      console.error("复制盘面PNG失败", copyError);
+      setExportStatus("error");
+      const msg = copyError instanceof Error && copyError.message.includes("导出 PNG")
+        ? copyError.message
+        : "复制失败，请改点导出 PNG";
+      setExportHint(msg);
+      scheduleExportReset(3800);
+    } finally {
+      setExporting(false);
+    }
+  }, [exporting, pageLoading, renderMarketHeatPng, scheduleExportReset]);
+
   const handleExport = useCallback(() => {
     void exportPng();
   }, [exportPng]);
+  const handleCopy = useCallback(() => {
+    void copyPng();
+  }, [copyPng]);
   const handleOpenLeaders = useCallback((item: DirectSectorFundItem) => {
     void openRadarLeaders(item);
   }, [openRadarLeaders]);
@@ -773,8 +802,11 @@ export default function MarketHeatDashboard({
         onDateChange={changeDate}
         embedded={embedded}
         onExport={handleExport}
+        onCopy={handleCopy}
         exporting={exporting}
+        exportMode={exportMode}
         exportStatus={exportStatus}
+        exportHint={exportHint}
         onRefresh={refresh}
       />
       <ContentTag id="market-heat-export-area" className="market-heat-shell market-heat-main">
@@ -789,175 +821,60 @@ export default function MarketHeatDashboard({
           <section className="market-heat-empty"><strong>市场概览暂不可用</strong><button type="button" className="btn" onClick={() => void load(date)}>重新加载</button></section>
         ) : (
           <PoolAdderProvider reviewDate={data.trade_date}>
-            <MarketSectionNav />
+            <MarketSectionNav activeTab={cockpitTab} onNavigateAnchor={handleNavigateAnchor} />
 
-            {/* P2-3/C3：调度链心跳紧邻数据信任条——后台链停摆也是数据可信度的一部分 */}
-            <div className="market-trust-strip"><SchedulerTrustChip /></div>
-
+            {/* 2026-12-09 方案 B：调度链心跳与数据信任条合并为同行单条，消除顶部叠床架屋 */}
             <DataTrustBar
               data={data}
               items={decisionItems}
               deferred={!evidenceActivated}
               technologyData={technologyFlowData}
-              lowEtfData={lowEtf.data}
               technologyLoading={technologyFlowLoading}
-              lowEtfLoading={lowEtf.loading}
               technologyError={technologyFlowError}
-              lowEtfError={lowEtf.error}
+              schedulerChip={<SchedulerTrustChip />}
             />
 
-            <section id="market-verdict" className="market-layer">
-              <div className="market-layer-head"><span>01</span><h2>大盘判词</h2><em>今日结论 · 当下打法 · 盘面数据 · 情绪罗盘</em></div>
-              {/* M4（2026-11-04）：今日 vs 昨日变化摘要——只用已加载数据零新增请求；
-                  gps/verdict 均在加载中时整条不渲染，不拿空态谎报无变化 */}
-              <DayDeltaStrip gps={gps.data} verdict={effectiveVerdict} cards={mainlineBattleCards} />
-              {/* 先结论与执行，再看盘面数据与情绪罗盘，最后进入验证/历史 */}
-              <VerdictHeroStrip verdict={effectiveVerdict} readout={readout!} volumePriceState={data.volume_price_state || null} />
-              {battlePlanRes.error && (
-                <div className="notice" role="alert">作战单暂时不可用：{battlePlanRes.error}</div>
-              )}
-              <BattlePlanStrip plan={displayedBattlePlan} onSelectSector={setSelectedSector} onOpenHotMoney={onOpenHotMoney} />
-              {/* P2-3/C1：作战单（明日计划）之后紧跟闸预览——明天能买吗/能买多少 */}
-              <EntryGatePreviewCard
+            {/* 2026-12-09 Wave 1：01 区压缩为紧凑战术 HUD（~175px，高危红线 fail-closed 自动撑开） */}
+            <section id="market-verdict" className="market-layer market-hud-layer" aria-label="大盘战术 HUD">
+              <MarketTacticalHud
                 date={date}
-                data={entryGate.data}
-                loading={entryGate.loading}
-                error={entryGate.error}
-              />
-              {/* M1+M2（2026-11-04）：闸卡之后、KPI 之前——持仓×盘面对照与当日宏观；
-                  alerts 由 page.tsx 算好直传（空态卡内自归零不渲染），零新增请求 */}
-              <HoldingExposureCard alerts={holdingSectorAlerts} cards={mainlineBattleCards} />
-              {macroEvents && macroEvents.count > 0 ? <MacroEventBadge events={macroEvents} /> : null}
-              <div className="market-heat-kpis">
-                <Kpi
-                  label="全市场赚钱效应"
-                  value={data.breadth_state_label}
-                  detail={`上涨${data.up} · 下跌${data.down} · 下跌占比${data.down_ratio.toFixed(1)}%${lowVolumeStrongBreadth ? ` · 缩量${data.amount_percentile == null ? "" : `（近${data.amount_reference_days || 20}日${data.amount_percentile.toFixed(0)}%分位）`}` : ""}`}
-                  tone={lowVolumeStrongBreadth ? "warn" : data.breadth_state === "extremely_weak" || data.breadth_state === "weak" ? "down" : data.breadth_state === "strong" || data.breadth_state === "positive" ? "up" : "neutral"}
-                  source={data.breadth_source_label}
-                />
-                <Kpi
-                  label="涨停与接力（局部）"
-                  value={`涨停池 ${data.limit_up}`}
-                  detail={`${data.short_term_relay.previous_limit_up_count == null ? "昨日池缺失" : `昨${data.short_term_relay.previous_limit_up_count}→今${data.limit_up}（${signed((data.limit_up / Math.max(data.short_term_relay.previous_limit_up_count, 1) - 1) * 100, 1)}）`} · 连板${data.short_term_relay.promoted_count ?? "--"} · 晋级${data.short_term_relay.promotion_rate == null ? "--" : `${data.short_term_relay.promotion_rate.toFixed(1)}%`}`}
-                  tone={data.short_term_relay.previous_limit_up_count != null && data.limit_up < data.short_term_relay.previous_limit_up_count * 0.6 ? "down" : "neutral"}
-                  source={data.limit_source_label}
-                />
-                <Kpi
-                  label="亏钱效应"
-                  value={`跌停 ${data.limit_down}`}
-                  detail={`${data.short_term_relay.previous_limit_down_count == null ? "昨日池缺失" : `昨${data.short_term_relay.previous_limit_down_count}→今${data.limit_down}`} · ${data.short_term_relay.previous_limit_down_count == null ? "趋势待确认" : data.limit_down > data.short_term_relay.previous_limit_down_count ? "持续扩散" : data.limit_down < data.short_term_relay.previous_limit_down_count ? "正在收敛" : "总量持平"}`}
-                  tone={data.limit_down >= 20 || (data.short_term_relay.previous_limit_down_count != null && data.limit_down > data.short_term_relay.previous_limit_down_count) ? "down" : "neutral"}
-                  source={data.limit_source_label}
-                />
-                <Kpi
-                  label="连板溢价"
-                  value={data.short_term_relay.next_day_premium_pct == null ? "--" : `${signed(data.short_term_relay.next_day_premium_pct)}`}
-                  detail={`${data.short_term_relay.lianban_premium_pct == null ? "连板股细分待积累" : `连板股 ${signed(data.short_term_relay.lianban_premium_pct)}（${data.short_term_relay.lianban_sample_count ?? 0}只）`} · 样本${data.short_term_relay.premium_sample_count}只 · 近5日 ${premiumTrend5d.length > 0 ? premiumTrend5d.map((v) => v == null ? "--" : signed(v, 1)).join(" / ") : "待积累"}`}
-                  tone={data.short_term_relay.next_day_premium_pct == null ? "neutral" : data.short_term_relay.next_day_premium_pct < -2 ? "down" : data.short_term_relay.next_day_premium_pct < 0 ? "warn" : "up"}
-                  source={data.short_term_relay.next_day_premium_pct != null && data.short_term_relay.next_day_premium_pct < 0 ? "昨涨停今平均负收益：打板生态冰点" : "昨涨停股今日平均涨幅"}
-                />
-                <Kpi
-                  label="量能环境"
-                  value={`${data.amount_yi.toFixed(0)}亿`}
-                  detail={`${data.amount_percentile == null ? "历史分位待确认" : `近${data.amount_reference_days || 20}日 ${data.amount_percentile.toFixed(0)}%分位`} · ${data.amount_change_pct == null ? "前日对比缺失" : `较前日 ${signed(data.amount_change_pct)}`}`}
-                />
-                {marginLeverageKpi && (
-                  <Kpi
-                    label="杠杆环境"
-                    value={marginLeverageKpi.value}
-                    detail={marginLeverageKpi.detail}
-                    tone={marginLeverageKpi.tone}
-                    source={marginLeverageKpi.source}
-                  />
-                )}
-                {broadEtfKpi && (
-                  <Kpi
-                    label="宽基ETF资金"
-                    value={broadEtfKpi.value}
-                    detail={broadEtfKpi.detail}
-                    tone={broadEtfKpi.tone}
-                    source={broadEtfKpi.source}
-                  />
-                )}
-              </div>
-              <StyleIndexesStrip indexes={data.style_indexes || []} />
-              {/* 市场GPS（2026-10-01 立项）：情绪相位权威源罗盘 + 相似日推演，
-                  置于情绪周期上方——先对账（相位+历史相似日）再读局部情绪 */}
-              <MarketGpsPanel data={gps.data} loading={gps.loading} error={gps.error} />
-              {/* 全市场主力资金 7/20/60 日（2026-11-13）：大盘级资金环境，紧跟 GPS 罗盘；
-                  Tushare 盘后口径，只展示、不入闸，自取 /market/main-fund-flow */}
-              <MainFundFlowPanel date={data?.trade_date || date} />
-              <div className="od-opening-grid">
-                <SentimentCyclePanel data={opening.data} loading={opening.loading} error={opening.error} />
-                <HighRiskPanel data={opening.data} loading={opening.loading} error={opening.error} onPickStock={onPickStock} />
-              </div>
-              {/* 2026-11-04 03 重做（D2）：涨停梯队并入 01 情绪罗盘——空间高度/晋级率/亏钱效应
-                  本是情绪数据，与板块证据无逐行对应；涨停池随总览 load 加载，挪位不改加载时机 */}
-              <MarketCoreLadder
+                data={data}
+                verdict={effectiveVerdict}
+                readout={readout}
+                gps={gps.data}
+                battlePlan={displayedBattlePlan}
+                battlePlanError={battlePlanRes.error}
+                entryGate={entryGate.data}
+                entryGateLoading={entryGate.loading}
+                entryGateError={entryGate.error}
+                holdingSectorAlerts={holdingSectorAlerts}
+                macroEvents={macroEvents}
+                mainlineBattleCards={mainlineBattleCards}
                 upStocks={limitUpStocks}
-                downStocks={limitDownStocks}
-                brokenStocks={limitBrokenStocks}
-                upTotal={limitUpTotal || data.limit_up}
-                downTotal={limitDownTotal || data.limit_down}
-                brokenTotal={limitBrokenTotal}
-                loading={limitPoolLoading}
-                error={limitPoolError}
-                relay={data.short_term_relay}
-                reviewDate={data?.trade_date || date}
-                maxRows={15}
-                multiMaxRows={16}
-                summaryMode="lean"
-                onPickStock={onPickStock}
+                premiumTrend5d={premiumTrend5d}
+                pulseDays={pulse.data?.days ?? []}
+                pulseLoading={pulse.loading}
+                pulseError={pulse.error}
+                exporting={exporting}
+                onSelectDate={changeDate}
+                onSelectSector={handleSelectSectorToBalance}
+                onOpenHotMoney={onOpenHotMoney}
+                onOpenLadder={handleOpenLadderTab}
               />
-              <details className="verdict-detail-drawer" open={verdictDetailOpen} onToggle={(event) => setVerdictDetailOpen(event.currentTarget.open)}>
-                <summary>风险与明日验证</summary>
-                <MarketReadout
-                  data={data}
-                  items={decisionItems}
-                  upStocks={limitUpStocks}
-                  downStocks={limitDownStocks}
-                />
-              </details>
-              <details className="market-heat-history-drawer">
-                <summary>历史检验 · 近20日脉搏与判词验收</summary>
-                <div className="market-heat-history-content">
-                  <MarketPulseStrip
-                    days={pulse.data?.days ?? []}
-                    loading={pulse.loading}
-                    error={pulse.error}
-                    currentDate={data.trade_date}
-                    onSelectDate={changeDate}
-                  />
-                  <VerdictAuditCard days={pulse.data?.days ?? []} loading={pulse.loading} error={pulse.error} />
-                </div>
-              </details>
             </section>
 
-            <section id="decision-workbench" className="market-layer decision-layer" aria-label="主线决策">
-              <div className="market-layer-head"><span>02</span><h2>主线决策</h2><em>执行层 · 看参与、等待、撤退与失效条件</em></div>
-              <MainlineBattleMap
-                cards={mainlineBattleCards}
-                loading={mainlineBattleLoading}
-                error={mainlineBattleError}
-                selectedSector={selectedSector}
-                onSelectSector={setSelectedSector}
-                onPickStock={onPickStock}
-              />
-              <TurningPointPoolPanel
-                data={turningPointPool.data}
-                loading={turningPointPool.loading}
-                error={turningPointPool.error}
-                limitUpStocks={limitUpStocks}
-                onPickStock={onPickStock}
-              />
-              <DecisionWorkbench
-                loading={workbench.loading || (decisionItems.length === 0 && (technologyFlowLoading || lowEtf.loading))}
+            {/* 2026-12-09 Wave 2：02 一屏终端驾驶舱（多空制衡 / 梯队图谱 / 大盘GPS / 主线沙盘 + 右侧常驻检查器） */}
+            <section id="decision-workbench" className="market-layer decision-layer ov-terminal-layer" aria-label="一屏终端驾驶舱">
+              <OverviewCockpitWorkspace
+                activeTab={cockpitTab}
+                onTabChange={setCockpitTab}
+                loading={workbench.loading || (decisionItems.length === 0 && technologyFlowLoading)}
                 workbenchError={workbench.error}
                 workbench={workbenchBySector}
                 decisionItems={decisionItems}
                 visibleItems={visibleItems}
                 selectedItem={selectedItem}
+                selectedSectorName={selectedSector || selectedItem?.sector || ""}
                 stocks={boardStocks}
                 stockTotal={boardStockTotal}
                 stockLoading={boardLoading}
@@ -968,19 +885,39 @@ export default function MarketHeatDashboard({
                   : undefined}
                 group={group}
                 reviewDate={data?.trade_date || date}
+                marketAmountYi={data?.amount_yi ?? null}
+                marketAmountChangePct={data?.amount_change_pct ?? null}
+                styleIndexes={data?.style_indexes}
                 onGroupChange={setGroup}
-                onSelect={setSelectedSector}
+                onSelectSector={setSelectedSector}
+                onPickStock={onPickStock}
+                upStocks={limitUpStocks}
+                downStocks={limitDownStocks}
+                brokenStocks={limitBrokenStocks}
+                upTotal={limitUpTotal || data.limit_up}
+                downTotal={limitDownTotal || data.limit_down}
+                brokenTotal={limitBrokenTotal}
+                limitPoolLoading={limitPoolLoading}
+                limitPoolError={limitPoolError}
+                relay={data.short_term_relay}
+                gpsData={gps.data}
+                gpsLoading={gps.loading}
+                gpsError={gps.error}
+                mainlineBattleCards={mainlineBattleCards}
+                mainlineBattleLoading={mainlineBattleLoading}
+                mainlineBattleError={mainlineBattleError}
+                turningPointData={turningPointPool.data}
+                turningPointLoading={turningPointPool.loading}
+                turningPointError={turningPointPool.error}
+                exporting={exporting}
               />
             </section>
 
             <section id="evidence" ref={evidenceRef} className="market-layer">
-              <div className="market-layer-head"><span>03</span><h2>证据与筛选</h2><em>核验 02 · 核验矩阵 → 异动发现 → 风格轮动 → 板块明细</em></div>
-              <VerificationMatrixPanel
-                data={verificationMatrix.data}
-                loading={verificationMatrix.loading}
-                error={verificationMatrix.error}
-                onSelectSector={setSelectedSector}
-              />
+              <div className="market-layer-head"><span>03</span><h2>证据与筛选</h2><em>九类行业去向 → 板块全量明细与异动 → 主力资金 → ETF 份额 → 游资龙虎榜</em></div>
+              {/* 2026-12-10 进化审：「02 参与向核验」面板在此下线——其「异动发现」并入下方
+                  SectorMainlineRadarDetails（pickUncoveredAnomalies 纯前端派生）；
+                  核验矩阵组件文件与后端接口保留，回滚=把挂载加回来 */}
               {/* 题材聚集轮动面板（opening-dashboard 的 industry_rotation 视图）
                   随 2026-10-11 总览精简 R2 卸载：主线家族视图与板块雷达继续
                   承担主线证据；opening-dashboard 数据链保留（组件文件未删） */}
@@ -988,10 +925,61 @@ export default function MarketHeatDashboard({
                 data={technologyFlowData}
                 loading={technologyFlowLoading}
                 error={technologyFlowError}
-                onSelectDate={changeDate}
               />
-              {/* ETF 份额复盘（2026-11-05 P1）：只展示、不入闸，自取 /market/etf-share-review */}
-              <EtfShareReviewPanel date={data?.trade_date || date} />
+              {/* 2026-12-10：全市场主力资金与 ETF 份额复盘均属「只展示不入闸」盘后参考，
+                  默认摊开但受 evidenceActivated 门控（滚到 03 自动加载、可随时收起，不拖慢首屏）；
+                  抽屉内组件一律 embedded——标题由外层 <summary> 统一承接，消除双标题/双边框套娃 */}
+              <details
+                className="market-heat-panel market-heat-collapsible overview-lazy-drawer"
+                open={evidenceActivated && mainFundFlowOpen && (!exporting || mainFundSettledDate === (data?.trade_date || date))}
+                onToggle={(event) => {
+                  if (exporting) return;
+                  if (event.currentTarget.open && !evidenceActivated) activateEvidence();
+                  setMainFundFlowOpen(event.currentTarget.open);
+                }}
+              >
+                <summary className="market-heat-panel-head compact market-heat-collapsible-summary">
+                  <div>
+                    <h2>全市场主力资金 · 7/20/60日</h2>
+                    <p>Tushare 盘后口径 · 只展示、不入闸 · 滚到本区自动加载（可折叠）</p>
+                  </div>
+                </summary>
+                {evidenceActivated && mainFundFlowOpen && (
+                  <div className="overview-lazy-drawer-body">
+                    <MainFundFlowPanel
+                      date={data?.trade_date || date}
+                      embedded
+                      onSettled={setMainFundSettledDate}
+                    />
+                  </div>
+                )}
+              </details>
+
+              <details
+                className="market-heat-panel market-heat-collapsible overview-lazy-drawer"
+                open={evidenceActivated && etfShareOpen && (!exporting || etfShareSettledDate === (data?.trade_date || date))}
+                onToggle={(event) => {
+                  if (exporting) return;
+                  if (event.currentTarget.open && !evidenceActivated) activateEvidence();
+                  setEtfShareOpen(event.currentTarget.open);
+                }}
+              >
+                <summary className="market-heat-panel-head compact market-heat-collapsible-summary">
+                  <div>
+                    <h2>ETF 份额复盘 · 宽基与主题申赎</h2>
+                    <p>T+1 交易所/Tushare 份额口径 · 只展示、不入闸 · 滚到本区自动加载（可折叠）</p>
+                  </div>
+                </summary>
+                {evidenceActivated && etfShareOpen && (
+                  <div className="overview-lazy-drawer-body">
+                    <EtfShareReviewPanel
+                      date={data?.trade_date || date}
+                      embedded
+                      onSettled={setEtfShareSettledDate}
+                    />
+                  </div>
+                )}
+              </details>
 
               <section id="sector-radar-evidence" className="market-heat-panel radar-evidence-panel" aria-label="板块主线雷达全量证据">
                   <div className="market-heat-panel-head compact">
@@ -1006,7 +994,7 @@ export default function MarketHeatDashboard({
                       在下方全量表逐行重现，速览价值抵不过同屏双显 */}
                   {/* P2-3/A 联动钻探（2026-11-03 联审拍板3）R2 并表：独立钻探抽屉删除，
                       六态列+个股展开进下方明细表。2026-11-04 03 重做：风险条属明细表口径，
-                      随明细抽屉折叠；03 区头的数据健康只由核验矩阵披露一次 */}
+                      随明细抽屉折叠；2026-12-10 核验矩阵下线后，「02 未覆盖异动」也并入本明细抽屉 */}
                   {/* key={date}：换日重挂，展开态与旧日个股档随旧组件销毁（DS 挑刺守卫） */}
                   <SectorMainlineRadarDetails
                     key={date}
@@ -1018,8 +1006,8 @@ export default function MarketHeatDashboard({
                     stockDrillAvailable={linkageStockDrillAvailable}
                     selectedSector={selectedSector}
                     etfSectors={etfSectors}
-                    onSelectSector={setSelectedSector}
-                    onObserveSector={observeRadarSector}
+                    onSelectSector={handleSelectSectorFromEvidence}
+                    onObserveSector={handleSelectSectorFromEvidence}
                     onOpenLeaders={handleOpenLeaders}
                     onOpenEtf={openRadarEtf}
                   />
@@ -1034,17 +1022,41 @@ export default function MarketHeatDashboard({
               {/* 主题雷达入口卡随 2026-10-11 总览精简 R3 卸载：与顶部主导航重复；
                   /linkage 独立页不变，入口收敛到 AppNav */}
 
-              <HotMoneyPanel
-                data={hotMoneyData}
-                loading={hotMoneyLoading}
-                refreshing={hotMoneyRefreshing}
-                error={hotMoneyError}
-                mainlinePicks={mainlinePickBySymbol}
-                onSelectSector={setSelectedSector}
-                onRefresh={refreshHotMoney}
-                reviewDate={data?.trade_date || date}
-                onPickStock={onPickStock}
-              />
+              {/* 2026-12-10：总览底部龙虎榜默认摊开，但受 evidenceActivated 门控（滚到 03 或 #hot-money 跳转自动拉取，可随时折叠）；
+                  完整全屏视图仍由顶部作战单「打什么」一键直达 /?view=hotmoney */}
+              <details
+                id="hot-money"
+                className="market-heat-panel market-heat-collapsible overview-lazy-drawer"
+                open={evidenceActivated && hotMoneyOpen}
+                onToggle={(event) => {
+                  if (event.currentTarget.open && !evidenceActivated) activateEvidence();
+                  setHotMoneyOpen(event.currentTarget.open);
+                }}
+              >
+                <summary className="market-heat-panel-head compact market-heat-collapsible-summary">
+                  <div>
+                    <h2>游资龙虎榜核验 · 席位战绩与明日清单</h2>
+                    <p>滚到本区自动加载原始席位与超额战绩（可折叠）；也可从顶部作战单「打什么」直达独立龙虎榜视图。</p>
+                  </div>
+                </summary>
+                {evidenceActivated && hotMoneyOpen && (
+                  <div className="overview-lazy-drawer-body">
+                    <HotMoneyPanel
+                      sectionId={undefined}
+                      embedded
+                      data={hotMoneyData}
+                      loading={hotMoneyLoading}
+                      refreshing={hotMoneyRefreshing}
+                      error={hotMoneyError}
+                      mainlinePicks={mainlinePickBySymbol}
+                      onSelectSector={handleSelectSectorFromEvidence}
+                      onRefresh={refreshHotMoney}
+                      reviewDate={data?.trade_date || date}
+                      onPickStock={onPickStock}
+                    />
+                  </div>
+                )}
+              </details>
 
               {/* 盘中节奏入口卡随 2026-10-11 总览精简 R4 卸载：与顶部主导航重复
                   （接受快照日期跳历史回放的快捷方式退出）；intraday-state

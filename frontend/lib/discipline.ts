@@ -1,4 +1,5 @@
 import type { KlineItem, MarketOverview, NextAction, Quote, Review } from "@/types";
+import type { EntryGateResponse } from "@/lib/api";
 import { exposureLimitFor, investedCapitalYuan } from "@/lib/portfolioRisk";
 import type { PortfolioRiskSummary } from "@/lib/portfolioRisk";
 
@@ -86,6 +87,7 @@ export function buildDisciplineAssessment({
   totalCapitalYuan,
   portfolioRisk,
   sessionStopPrice,
+  entryGate,
 }: {
   review: Review;
   quote: Quote | null;
@@ -94,10 +96,22 @@ export function buildDisciplineAssessment({
   totalCapitalYuan: number;
   portfolioRisk: PortfolioRiskSummary;
   sessionStopPrice?: number | null;
+  entryGate?: EntryGateResponse | null;
 }): DisciplineAssessment {
   const issues: DisciplineIssue[] = [];
   const phase = marketPhase(review, market);
-  const singlePositionLimitPct = exposureLimitFor(phase);
+  const basePositionLimitPct = exposureLimitFor(phase);
+  // 2026-12-08 进化审 Wave 2：接入服务端 /api/reviews/entry-gate 情绪子闸折算上限，
+  // 避免前端展示未乘 cycle_cap_factor 的大限仓、点保存却撞后端 400
+  const hasEntryGate = entryGate !== undefined && entryGate !== null;
+  const entryGateBlocked = hasEntryGate && (
+    entryGate.permission === "blocked"
+    || entryGate.permission === "unavailable"
+    || entryGate.cap_pct <= 0
+  );
+  const singlePositionLimitPct = hasEntryGate
+    ? Math.min(basePositionLimitPct, Math.max(0, entryGate.cap_pct))
+    : basePositionLimitPct;
   const tomorrowPlan = market?.tomorrow_plan;
   const action = review.next_action || "observe";
   const isEntryAction = action === "buy" || action === "add";
@@ -131,9 +145,12 @@ export function buildDisciplineAssessment({
     ? ((referenceEntry - sizingStop) / referenceEntry) * 100
     : null;
   const riskBudgetPct = review.risk_budget_pct ?? 0.5;
-  const sizingLimitPct = isEntryAction && tomorrowPlan
+  const baseSizingLimitPct = isEntryAction && tomorrowPlan
     ? Math.min(singlePositionLimitPct, tomorrowPlan.max_position_pct)
     : singlePositionLimitPct;
+  const sizingLimitPct = isEntryAction && hasEntryGate
+    ? Math.min(baseSizingLimitPct, Math.max(0, entryGate.cap_pct))
+    : baseSizingLimitPct;
   // 建议仓位基数=账户/单元本金（2026-09-18 二轮审查 P1）：此前一旦有持仓，
   // 基数取「已投入本金」(investedCapitalYuan 含本票)——持仓20%+止损3% 会
   // 算出 3.33% 而非 16.67%，且持有越少建议越少（空仓走缺省反而算对），
@@ -143,8 +160,12 @@ export function buildDisciplineAssessment({
     ? Math.min((riskBudgetPct / stopLossPct) * 100, sizingLimitPct)
     : null;
   const positionCapReason = isEntryAction && sizingLimitPct === 0
-    ? market?.tomorrow_plan?.permission_reasons?.[0] ?? "明日权限为禁止新开仓"
-    : null;
+    ? (hasEntryGate ? entryGate.reasons?.[0] : null)
+      ?? market?.tomorrow_plan?.permission_reasons?.[0]
+      ?? "明日权限为禁止新开仓"
+    : hasEntryGate && entryGate.cap_pct < basePositionLimitPct && entryGate.reasons?.length
+      ? `服务端情绪子闸限仓 ${entryGate.cap_pct}%：${entryGate.reasons.join("；")}`
+      : null;
   const estimatedLossYuan = stopLossPct != null && currentCapitalYuan > 0
     ? currentCapitalYuan * stopLossPct / 100
     : null;
@@ -162,7 +183,14 @@ export function buildDisciplineAssessment({
     });
   }
 
-  if (isEntryAction && tomorrowPlan && ["forbidden", "observe"].includes(tomorrowPlan.permission)) {
+  if (isEntryAction && entryGateBlocked) {
+    addIssue({
+      code: "server_entry_gate_closed",
+      severity: "block",
+      title: "服务端开仓闸已关闭",
+      detail: entryGate?.reasons?.join("；") || "当前权限或情绪周期闸门禁止新开仓。",
+    });
+  } else if (isEntryAction && tomorrowPlan && ["forbidden", "observe"].includes(tomorrowPlan.permission)) {
     addIssue({
       code: "tomorrow_gate_closed",
       severity: "block",
@@ -187,12 +215,19 @@ export function buildDisciplineAssessment({
     });
   }
 
-  if (review.logic_status === "invalid" && !["reduce", "sell"].includes(action)) {
+  if (isHolding && review.logic_status === "invalid" && !["reduce", "sell"].includes(action)) {
     addIssue({
       code: "invalid_logic_not_exiting",
       severity: "block",
       title: "逻辑失效却没有退出",
       detail: "明日动作应为减仓或清仓，不能继续观察、持有或加仓。",
+    });
+  } else if (!isHolding && review.logic_status === "invalid" && isEntryAction) {
+    addIssue({
+      code: "invalid_logic_not_exiting",
+      severity: "block",
+      title: "逻辑已失效，禁止开仓",
+      detail: "观察标的逻辑失效时只允许回避观察，不能买入或加仓。",
     });
   }
 
@@ -205,9 +240,19 @@ export function buildDisciplineAssessment({
     });
   }
 
+  const entryDateText = (review.entry_date || "").trim();
+  const hasValidEntryDate = /^\d{4}-\d{2}-\d{2}$/.test(entryDateText)
+    && (!review.review_date || entryDateText <= review.review_date);
   if (isHolding) {
-    if (!review.entry_date) {
-      addIssue({ code: "missing_entry_date", severity: "warning", title: "缺少入场日期", detail: "无法判断两交易日时间止损。" });
+    // 2026-12-09 拍板（Wave 0 纪律对齐）：后端 _validate_holding_discipline 对缺有效入场日期
+    // 一律 400（fail-closed，仅放行 reduce/sell）；前端同步升为 block，消灭前端放行后端拒单撕裂
+    if (!hasValidEntryDate) {
+      addIssue({
+        code: "missing_entry_date",
+        severity: "block",
+        title: "缺少有效入场日期",
+        detail: "持仓须填写不晚于复盘日的入场日期，否则无法核验时间止损，只允许减仓或清仓。",
+      });
     }
     if (cost == null || cost <= 0) {
       addIssue({ code: "missing_cost", severity: "block", title: "缺少有效成本价", detail: "持仓风险和最终 R 无法计算。" });
@@ -345,6 +390,7 @@ export function buildDisciplineAssessment({
   const blockedActions = new Set<NextAction>();
   if (
     phase === "退潮期"
+    || entryGateBlocked
     || portfolioRisk.blockNewPositions
     || (tomorrowPlan && ["forbidden", "observe"].includes(tomorrowPlan.permission))
   ) {
@@ -396,12 +442,19 @@ export function buildDisciplineAssessment({
       detail: "补齐退出原因、执行评分和 R，结束这笔交易。",
       tone: "neutral",
     };
-  } else if (review.logic_status === "invalid" || forcedExit) {
+  } else if (isHolding && (review.logic_status === "invalid" || forcedExit)) {
     recommendation = {
       action: "sell",
       label: "清仓",
       detail: "已经触发逻辑、价格或时间止损，下一可交易时点按计划退出，不再等待反弹。",
       tone: "danger",
+    };
+  } else if (!isHolding && review.logic_status === "invalid") {
+    recommendation = {
+      action: "observe",
+      label: "回避观察",
+      detail: "观察标的逻辑已失效，保持回避，不主动开仓。",
+      tone: "warning",
     };
   } else if (review.logic_status === "weakened") {
     recommendation = {
@@ -419,9 +472,16 @@ export function buildDisciplineAssessment({
     };
   } else if (isHolding && !activeStop) {
     recommendation = {
-      action: "observe",
-      label: "先补止损",
-      detail: "没有有效防守价之前不加仓；先定义退出位置和最大亏损。",
+      action: "reduce",
+      label: "先补防守价或减仓",
+      detail: "没有有效防守价之前服务端仅放行减仓或清仓；请先补齐防守价。",
+      tone: "warning",
+    };
+  } else if (isHolding && issueCodes.has("missing_entry_date")) {
+    recommendation = {
+      action: "reduce",
+      label: "先补入场日期或减仓",
+      detail: "缺少有效入场日期时服务端仅放行减仓或清仓；请先补填入场日期，或选择减仓/清仓。",
       tone: "warning",
     };
   } else if (!isHolding && tomorrowPlan && ["forbidden", "observe"].includes(tomorrowPlan.permission)) {

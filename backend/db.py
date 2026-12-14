@@ -80,6 +80,8 @@ def get_conn():
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=10000")
+    # 2026-12-08 Wave 4：PRAGMA synchronous 是 per-connection 生效，WAL 模式下设 NORMAL
+    conn.execute("PRAGMA synchronous=NORMAL")
     return conn
 
 
@@ -697,6 +699,79 @@ def init_db():
     conn.execute(INTRADAY_ALERT_RETRY_INDEX_SQL)
     conn.execute(MINUTE_BAR_ARCHIVE_CREATE_SQL)
     conn.execute(VWAP_FADE_SIGNALS_CREATE_SQL)
+    # 2026-12-08 拍板：退潮日盘中真反转 5 闸试错解禁前瞻台账（统计诚实，攒满 50 日验证）
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS intraday_reversal_unlock_ledger (
+            id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+            trade_date           TEXT NOT NULL UNIQUE,
+            prev_phase           TEXT NOT NULL DEFAULT '',
+            stage                TEXT NOT NULL DEFAULT 'watching',
+            first_unlock_at      TEXT DEFAULT '',
+            latest_status_at     TEXT DEFAULT '',
+            revoked_at           TEXT DEFAULT '',
+            revoke_reason        TEXT DEFAULT '',
+            trial_cap_pct        REAL NOT NULL DEFAULT 16.7,
+            main_net_yi          REAL,
+            giveback_pct         REAL,
+            force_gap_yi         REAL,
+            sse50_pct_chg        REAL,
+            broken_rate_pct      REAL,
+            limit_up_count       INTEGER,
+            limit_down_count     INTEGER,
+            strong_sector_count  INTEGER,
+            up_ratio_pct         REAL,
+            snapshot_json        TEXT DEFAULT '{}',
+            updated_at           TEXT DEFAULT (datetime('now','localtime'))
+        )
+        """
+    )
+    # 2026-12-09 拍板：选股跟踪单源实证法庭不可变前向快照账本（只追加、带 SHA-256 摘要）
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS screener_court_snapshots (
+            id               INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_date    TEXT NOT NULL,
+            contract_version TEXT NOT NULL,
+            code_hash        TEXT NOT NULL DEFAULT '',
+            total_trials     INTEGER NOT NULL DEFAULT 1,
+            payload_json     TEXT NOT NULL,
+            sha256_digest    TEXT NOT NULL,
+            created_at       TEXT DEFAULT (datetime('now','localtime'))
+        )
+        """
+    )
+    # 2026-12-14 拍板（Shape B 唯一真源）：跨日作战计划（OpenClaw 22:00 写入，自动合并工作台 battle-plan + #31/#19）
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS daily_battle_plans (
+            plan_date         TEXT PRIMARY KEY,
+            target_trade_date TEXT NOT NULL DEFAULT '',
+            source_label      TEXT NOT NULL DEFAULT '',
+            plan_json         TEXT NOT NULL DEFAULT '{}',
+            raw_battle_md     TEXT NOT NULL DEFAULT '',
+            updated_at        TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+        )
+        """
+    )
+    # 2026-12-14 拍板（宪法 §2 shadow 轨）：Plan A/B1/B2/C 盘中路由前瞻台账，攒满 50 交易日再审
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS daily_plan_route_ledger (
+            trade_date        TEXT NOT NULL,
+            moment            TEXT NOT NULL,
+            plan_date         TEXT NOT NULL DEFAULT '',
+            route_code        TEXT NOT NULL,
+            one_word_count    INTEGER NOT NULL DEFAULT 0,
+            invalidated_count INTEGER NOT NULL DEFAULT 0,
+            triggered_count   INTEGER NOT NULL DEFAULT 0,
+            avoid_blocked     INTEGER NOT NULL DEFAULT 0,
+            snapshot_json     TEXT NOT NULL DEFAULT '{}',
+            recorded_at       TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+            PRIMARY KEY (trade_date, moment)
+        )
+        """
+    )
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version < SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

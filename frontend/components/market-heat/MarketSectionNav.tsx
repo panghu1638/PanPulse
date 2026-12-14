@@ -2,15 +2,15 @@
 
 import { memo, useEffect, useState } from "react";
 import { useAnchorNumberKeys } from "../useAnchorNumberKeys";
+import type { CockpitTabId } from "./cockpit/cockpitTabs";
 
-/** 锚点 = 五大区（「板块雷达」2026-08-22 拍板撤下：与主线决策入口重复，
-    锚点 id 保留仅供 02 区「全量证据↓」按钮直达，勿加回导航）。
-    数字键 1-5 直滚（2026-10-17 起，与盘中页同款） */
+/** 锚点 = 五大区（2026-12-09 Wave 2 一屏驾驶舱重排）：
+    01 战术 HUD → 02 终端工作区（多空制衡）→ 梯队图谱（自动切 Tab）→ 03 证据筛选 → 龙虎榜。
+    数字键 1-5 直滚（与盘中页同款，未挂载 Tab 锚点由 hashchange 自动切 Tab 落地）。 */
 const ANCHORS = [
-  // 2026-11-04 03 重做：梯队并入 01；龙虎榜保留总览挂载，并有独立主页视图
-  ["market-verdict", "大盘判词"],
-  ["market-leaders", "涨停梯队"],
-  ["decision-workbench", "主线决策"],
+  ["market-verdict", "大盘HUD"],
+  ["decision-workbench", "终端工作区"],
+  ["market-leaders", "梯队图谱"],
   ["evidence", "证据筛选"],
   ["hot-money", "龙虎榜"],
 ] as const;
@@ -18,10 +18,16 @@ const ANCHORS = [
 const ANCHOR_IDS = ANCHORS.map(([id]) => id);
 
 /**
- * 盘面模块导航 + scrollspy（9/6）：8900px 长页滚到哪个区、对应锚点亮起。
- * 判定=视口上沿 30% 线以下最近的区块头（与吸顶 header+导航条偏移对齐）。
+ * 盘面模块导航 + scrollspy（9/6，2026-12-09 Wave 2 联动 Tab）：
+ * 滚到对应区块时锚点亮起；处于工作区且切到梯队 Tab 时「梯队图谱」同步点亮。
  */
-function MarketSectionNav() {
+function MarketSectionNav({
+  activeTab,
+  onNavigateAnchor,
+}: {
+  activeTab?: CockpitTabId;
+  onNavigateAnchor?: (anchorId: string) => void;
+}) {
   const [active, setActive] = useState<string>("");
   useAnchorNumberKeys(ANCHOR_IDS);
 
@@ -46,15 +52,24 @@ function MarketSectionNav() {
       window.removeEventListener("scroll", onScroll);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [activeTab]);
 
   return (
     <nav className="market-section-nav" aria-label="盘面模块导航">
-      {ANCHORS.map(([id, label]) => (
-        <a key={id} href={`#${id}`} className={active === id ? "is-active" : ""}>
-          {label}
-        </a>
-      ))}
+      {ANCHORS.map(([id, label]) => {
+        const isCurrent = active === id
+          || (id === "market-leaders" && active === "decision-workbench" && activeTab === "ladder");
+        return (
+          <a
+            key={id}
+            href={`#${id}`}
+            className={isCurrent ? "is-active" : ""}
+            onClick={() => onNavigateAnchor?.(id)}
+          >
+            {label}
+          </a>
+        );
+      })}
     </nav>
   );
 }

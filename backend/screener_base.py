@@ -693,26 +693,48 @@ def require_verdict_date(td_iso: str, verdict: dict) -> None:
 # 结算照常、主口径统计剔除（note 前缀分轨，同「旧规·」先例——risk_level
 # 统计不读，分轨标记必须落 note 前缀）。
 SHADOW_PREFIX = "影子·"
-ALWAYS_SHADOW_SCREENER_IDS = {12, 17, 20, 22, 23}
+# 2026-12-08 进化审 Wave 3：#24（头牌·无门实验）与 #30（弱市·止跌吸筹）纳入强制影子轨单源，
+# 堵死无门实验器混入 live 候选池与手工 POST 绕过影子轨
+ALWAYS_SHADOW_SCREENER_IDS = {12, 17, 20, 22, 23, 24, 30}
 DEFENSIVE_ONLY_SCREENER_IDS = {19}
+# 2026-12-08 拍板（宪法 §2.3 显式白名单）：退潮/冻结段仅 #19 一进二·换手首板 与 #27 活口·该弱不弱
+# 允许出 live 票，其余选股器在退潮期一律只攒 shadow 证据
+RETREAT_LIVE_WHITELIST_IDS = {19, 27}
 
 
 def _screener_posture(td_iso: str) -> str:
-    """Route-source posture for the signal date."""
-    from screener_regime_router import get_today_route
+    """精确查询信号日当日市场姿态（2026-12-08 Wave 3：exact=True，绝不借用前日姿态）。"""
+    from screener_regime_router import get_pulse_for_date
 
-    return str(get_today_route(td_iso).get("posture") or "")
+    try:
+        posture, _phase = get_pulse_for_date(td_iso, exact=True)
+        return posture
+    except Exception:
+        return ""
+
+
+def _is_retreat_day(td_iso: str) -> bool:
+    """精确查询信号日是否处于退潮期（仅看当日记录，缺档/异常保守返回 False 由其他闸兜底）。"""
+    from screener_regime_router import get_pulse_for_date
+
+    try:
+        _posture, phase = get_pulse_for_date(td_iso, exact=True)
+        return phase in ("退潮期", "retreat", "退潮")
+    except Exception:
+        return False
 
 
 def shadow_note_for_screener(sid: int, td_iso: str, note: str) -> str:
     """Single ownership point for stats-only screener picks.
 
-    #19's non-defensive route samples are retained as shadow controls rather
-    than discarded; other listed screeners are always stats-only.
+    - ALWAYS_SHADOW_SCREENER_IDS 永久影子轨；
+    - #19 仅在当日确认为 defend 姿态时出 live，非 defend 或当日姿态未落库保守转 shadow；
+    - 退潮期除显式白名单 RETREAT_LIVE_WHITELIST_IDS（#19/#27，2026-12-08 拍板）外一律转 shadow。
     """
-    shadow = sid in ALWAYS_SHADOW_SCREENER_IDS or (
-        sid in DEFENSIVE_ONLY_SCREENER_IDS
-        and _screener_posture(td_iso) != "defend"
+    shadow = (
+        sid in ALWAYS_SHADOW_SCREENER_IDS
+        or (sid in DEFENSIVE_ONLY_SCREENER_IDS and _screener_posture(td_iso) != "defend")
+        or (sid not in RETREAT_LIVE_WHITELIST_IDS and _is_retreat_day(td_iso))
     )
     if not shadow or note.startswith(SHADOW_PREFIX):
         return note

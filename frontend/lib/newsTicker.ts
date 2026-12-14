@@ -22,8 +22,17 @@ export const FLASH_SIGNALS = [
   "涨停", "跌停", "停牌", "复牌", "要约收购",
 ] as const;
 
-/** 命中强信号词=红字电报 */
+/** 命中强信号词=红字电报（兜底排除 ETF 溢价例行停牌，防存量旧池条目标红） */
 export function isFlashItem(item: NewsItem): boolean {
+  const titleLower = (item.title || "").toLowerCase();
+  if (
+    titleLower.includes("etf")
+    && (titleLower.includes("停牌") || titleLower.includes("溢价"))
+    && !titleLower.includes("重组")
+    && !titleLower.includes("要约收购")
+  ) {
+    return false;
+  }
   const text = `${item.title} ${item.detail}`;
   return FLASH_SIGNALS.some((signal) => text.includes(signal));
 }

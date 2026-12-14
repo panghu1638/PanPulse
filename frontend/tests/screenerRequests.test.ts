@@ -20,6 +20,10 @@ vi.mock("@/lib/api", () => ({
   getScreenerAttributionDetail: vi.fn(), getScreenerScanStatus: vi.fn(),
   getTodayOverview: vi.fn(), getShapePatterns: vi.fn(), getShapeScan: vi.fn(), getScreenerRegimeFit: vi.fn(),
   getRegimeRoute: vi.fn().mockResolvedValue({ status: "unavailable", recommend: [], rest: [], neutral: [], collecting: [] }),
+  getScreenerCourt: vi.fn().mockRejectedValue(new Error("stub")),
+  getScreenerCourtDetail: vi.fn().mockRejectedValue(new Error("stub")),
+  createScreenerCourtSnapshot: vi.fn().mockRejectedValue(new Error("stub")),
+  listScreenerCourtSnapshots: vi.fn().mockResolvedValue({ items: [] }),
 }));
 
 function deferred<T>() {
@@ -145,7 +149,7 @@ describe("screener request ownership", () => {
     const pending = deferred<ScreenerPick[]>();
     vi.mocked(api.listScreenerPicks).mockReturnValueOnce(pending.promise);
     await mount();
-    await click("近 7 日");
+    await click("近 30 日");
     await act(async () => pending.resolve([pick(1)]));
     expect(screen()).toContain("Stock1");
   });
@@ -167,7 +171,7 @@ describe("screener request ownership", () => {
     vi.mocked(api.refreshScreenerStats).mockReturnValue(pending.promise);
     await mount();
     await click("刷新统计");
-    await click("近 7 日");
+    await click("近 30 日");
     await act(async () => pending.resolve(stats(1, 77.7)));
     expect(screen()).not.toContain("77.7");
     expect(screen()).toContain("Stock1");

@@ -93,6 +93,17 @@ function VerdictHeroStrip({
             当前：{verdict.phase_label} · 持续{verdict.streak}日
             {(verdict.phase_flips_10d || 0) >= 5 ? ` · 近10日切换${verdict.phase_flips_10d}次，轮动反复，非趋势` : ""}
           </small>
+          {/* 2026-12-09 方案 B：风险锚点与明日只验证三件事直嵌判词卡底栏，撤掉独立抽屉壳 */}
+          <div className={`verdict-readout-inline${readout.repairFailed ? " warning" : ""}`} aria-label="风险与明日验证">
+            <div>
+              <span>风险锚点</span>
+              <strong>{readout.riskNames.join(" · ") || "跌停风险较低"}</strong>
+            </div>
+            <div>
+              <span>明日只验证三件事</span>
+              <strong>{readout.verification}</strong>
+            </div>
+          </div>
       </div>
       <details className="verdict-evidence-drawer">
         <summary>判词依据 · 门槛明细/情绪条件/量价/战绩</summary>

@@ -293,6 +293,250 @@ class ConceptCacheTest(unittest.TestCase):
             )
 
 
+class ConceptCacheF10BoundaryTest(unittest.TestCase):
+    """2026-12-10 L2 深度审查拍板：F10 / THS 边界隔离与 F10 失败防覆写。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._file = Path(self._tmp.name) / "concepts.json"
+        self._orig_file = concept_overlay._CACHE_FILE
+        self._orig_cache = dict(concept_overlay._concept_cache)
+        self._orig_loaded = concept_overlay._cache_loaded
+        self._orig_ths_enriched = set(concept_overlay._ths_enriched)
+        concept_overlay._CACHE_FILE = self._file
+        concept_overlay._concept_cache = {}
+        concept_overlay._cache_loaded = True
+        concept_overlay._ths_enriched = set()
+
+    def tearDown(self):
+        concept_overlay._CACHE_FILE = self._orig_file
+        concept_overlay._concept_cache = self._orig_cache
+        concept_overlay._cache_loaded = self._orig_loaded
+        concept_overlay._ths_enriched = self._orig_ths_enriched
+        self._tmp.cleanup()
+
+    def test_get_stock_concepts_writes_f10_count_and_peek_slices(self):
+        with mock.patch.object(concept_overlay, "_fetch_concepts_raw", return_value=["算力概念", "CPO"]):
+            self.assertEqual(
+                concept_overlay.get_stock_concepts("600186", "2026-12-10"),
+                ["算力概念", "CPO"],
+            )
+        self.assertEqual(concept_overlay._concept_cache["600186"]["f10_count"], 2)
+        # THS 尾巴追加后：默认返回全量，prefer_f10=True 切回纯 F10
+        concept_overlay._concept_cache["600186"]["concepts"].append("影视概念")
+        concept_overlay._concept_cache["600186"]["ths"] = True
+        self.assertEqual(
+            concept_overlay.peek_stock_concepts("600186", "2026-12-10"),
+            ["算力概念", "CPO", "影视概念"],
+        )
+        self.assertEqual(
+            concept_overlay.peek_stock_concepts("600186", "2026-12-10", prefer_f10=True),
+            ["算力概念", "CPO"],
+        )
+
+    def test_peek_prefer_f10_legacy_and_zero_count_fall_back_to_full(self):
+        # 老格式（无 f10_count）与纯 THS 兜底（f10_count=0）→ 返回全量，向后兼容
+        concept_overlay._concept_cache = {
+            "600001": {"date": "2026-12-10", "concepts": ["旅游概念", "影视概念"], "ths": True},
+            "600002": {"date": "", "concepts": ["旅游概念"], "f10_count": 0, "ths": True},
+            "600003": {"date": "2026-12-10", "concepts": ["a", "b"], "f10_count": "2"},  # 非法类型
+        }
+        self.assertEqual(
+            concept_overlay.peek_stock_concepts("600001", "2026-12-10", prefer_f10=True),
+            ["旅游概念", "影视概念"],
+        )
+        self.assertEqual(
+            concept_overlay.peek_stock_concepts("600002", "2026-12-10", allow_stale=True, prefer_f10=True),
+            ["旅游概念"],
+        )
+        self.assertEqual(
+            concept_overlay.peek_stock_concepts("600003", "2026-12-10", prefer_f10=True),
+            ["a", "b"],
+        )
+
+    def test_legacy_ths_entry_triggers_f10_recovery_and_keeps_cache_on_failure(self):
+        # 老格式 ths=True 缺 f10_count 的当日条目：补拉一次 F10 恢复边界
+        concept_overlay._concept_cache = {
+            "600010": {"date": "2026-12-10", "concepts": ["旅游概念", "影视概念"], "ths": True},
+        }
+        calls = []
+
+        def fake_fetch(symbol):
+            calls.append(symbol)
+            return ["旅游概念"]
+
+        with mock.patch.object(concept_overlay, "_fetch_concepts_raw", fake_fetch):
+            got = concept_overlay.get_stock_concepts("600010", "2026-12-10")
+        self.assertEqual(got, ["旅游概念"])
+        self.assertEqual(calls, ["600010"])
+        self.assertEqual(concept_overlay._concept_cache["600010"]["f10_count"], 1)
+
+        # F10 补拉失败：保留原缓存原样返回，不清空
+        concept_overlay._concept_cache = {
+            "600011": {"date": "2026-12-10", "concepts": ["旅游概念", "影视概念"], "ths": True},
+        }
+        with mock.patch.object(concept_overlay, "_fetch_concepts_raw", side_effect=RuntimeError("down")):
+            got = concept_overlay.get_stock_concepts("600011", "2026-12-10")
+        self.assertEqual(got, ["旅游概念", "影视概念"])
+        self.assertEqual(
+            concept_overlay._concept_cache["600011"],
+            {"date": "2026-12-10", "concepts": ["旅游概念", "影视概念"], "ths": True},
+        )
+
+    def test_prefetch_targets_legacy_ths_entries_and_skips_fresh_entries(self):
+        concept_overlay._concept_cache = {
+            "600020": {"date": "2026-12-10", "concepts": ["a"], "f10_count": 1},        # 当日正常
+            "600021": {"date": "2026-12-10", "concepts": ["a", "b"], "ths": True},      # 老格式
+            "600022": {"date": "2026-12-09", "concepts": ["a"]},                        # 过期
+            "600023": {"date": "", "concepts": ["a"], "f10_count": 0, "ths": True},      # 纯 THS 救壳
+        }
+        fetched: list[str] = []
+        with mock.patch.object(
+            concept_overlay, "get_stock_concepts",
+            side_effect=lambda sym, td: fetched.append(sym) or ["x"],
+        ):
+            concept_overlay.prefetch_concepts(["600020", "600021", "600022", "600023"], "2026-12-10")
+        self.assertEqual(sorted(fetched), ["600021", "600022", "600023"])
+
+
+class EnrichConceptsBoundaryTest(unittest.TestCase):
+    """`_enrich_concepts_background` 三分支：F10 成功 / F10 失败有旧缓存 / 冷缓存。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._file = Path(self._tmp.name) / "concepts.json"
+        self._orig_file = concept_overlay._CACHE_FILE
+        self._orig_cache = dict(concept_overlay._concept_cache)
+        self._orig_loaded = concept_overlay._cache_loaded
+        self._orig_ths_enriched = set(concept_overlay._ths_enriched)
+        concept_overlay._CACHE_FILE = self._file
+        concept_overlay._concept_cache = {}
+        concept_overlay._cache_loaded = True
+        concept_overlay._ths_enriched = set()
+        self._sleep_patcher = mock.patch.object(concept_overlay.time, "sleep")
+        self._sleep_patcher.start()
+
+    def tearDown(self):
+        self._sleep_patcher.stop()
+        concept_overlay._CACHE_FILE = self._orig_file
+        concept_overlay._concept_cache = self._orig_cache
+        concept_overlay._cache_loaded = self._orig_loaded
+        concept_overlay._ths_enriched = self._orig_ths_enriched
+        self._tmp.cleanup()
+
+    def _run(self, symbols, trade_date="2026-12-10"):
+        with mock.patch.object(concept_overlay, "_ths_concepts_raw", return_value=["影视概念"]):
+            concept_overlay._enrich_concepts_background(symbols, trade_date)
+
+    def test_f10_success_appends_ths_keeping_f10_count(self):
+        concept_overlay._concept_cache = {
+            "600030": {"date": "2026-12-10", "concepts": ["旅游概念", "免税店"], "f10_count": 2},
+        }
+        with mock.patch.object(concept_overlay, "prefetch_concepts") as prefetch:
+            self._run(["600030"])
+        prefetch.assert_not_called()  # 当日正常条目不重复刷新
+        entry = concept_overlay._concept_cache["600030"]
+        self.assertEqual(entry["date"], "2026-12-10")
+        self.assertEqual(entry["concepts"], ["旅游概念", "免税店", "影视概念"])
+        self.assertEqual(entry["f10_count"], 2)
+        self.assertTrue(entry["ths"])
+
+    def test_f10_failure_with_old_cache_keeps_old_f10_and_date(self):
+        # 本次 F10 拉取失败，仅存旧日（12-09）缓存：不丢旧 F10、不伪改 date
+        concept_overlay._concept_cache = {
+            "600031": {"date": "2026-12-09", "concepts": ["旅游概念"], "f10_count": 1},
+        }
+        with mock.patch.object(concept_overlay, "get_stock_concepts", return_value=[]):
+            self._run(["600031"])
+        entry = concept_overlay._concept_cache["600031"]
+        self.assertEqual(entry["date"], "2026-12-09")
+        self.assertEqual(entry["concepts"], ["旅游概念", "影视概念"])
+        self.assertEqual(entry["f10_count"], 1)
+        self.assertTrue(entry["ths"])
+
+    def test_f10_failure_old_cache_without_f10_count_records_length(self):
+        # 旧日条目非 ths 且缺 f10_count → 记旧列表长度，不伪造当日
+        concept_overlay._concept_cache = {
+            "600032": {"date": "2026-12-09", "concepts": ["旅游概念", "酒店"]},
+        }
+        with mock.patch.object(concept_overlay, "get_stock_concepts", return_value=[]):
+            self._run(["600032"])
+        entry = concept_overlay._concept_cache["600032"]
+        self.assertEqual(entry["date"], "2026-12-09")
+        self.assertEqual(entry["concepts"], ["旅游概念", "酒店", "影视概念"])
+        self.assertEqual(entry["f10_count"], 2)
+        self.assertTrue(entry["ths"])
+
+    def test_cold_cache_f10_failure_writes_empty_date_zero_count(self):
+        with mock.patch.object(concept_overlay, "get_stock_concepts", return_value=[]):
+            self._run(["600033"])
+        self.assertEqual(
+            concept_overlay._concept_cache["600033"],
+            {"date": "", "concepts": ["影视概念"], "f10_count": 0, "ths": True},
+        )
+
+    def test_old_day_legacy_ths_entry_appends_without_faking_f10_count(self):
+        # 旧日老格式（ths=True 缺 f10_count）：仅追加去重，不伪造 f10_count
+        concept_overlay._concept_cache = {
+            "600034": {"date": "2026-12-09", "concepts": ["旅游概念"], "ths": True},
+        }
+        with mock.patch.object(concept_overlay, "get_stock_concepts", return_value=[]):
+            self._run(["600034"])
+        entry = concept_overlay._concept_cache["600034"]
+        self.assertEqual(entry, {"date": "2026-12-09", "concepts": ["旅游概念", "影视概念"], "ths": True})
+
+    def test_f10_failure_with_prior_f10_count_does_not_absorb_old_ths_tail(self):
+        # 昨日缓存已带 f10_count=1 + 旧 THS 尾巴，今日 F10 失败后 THS 富化：
+        # f10_count 必须保持 1，不得把旧 THS 尾巴吞进 F10 前缀
+        concept_overlay._concept_cache = {
+            "600035": {
+                "date": "2026-12-09",
+                "concepts": ["旅游概念", "旧THS概念"],
+                "f10_count": 1,
+                "ths": True,
+            },
+        }
+        with mock.patch.object(concept_overlay, "get_stock_concepts", return_value=[]):
+            self._run(["600035"])
+        entry = concept_overlay._concept_cache["600035"]
+        self.assertEqual(entry["date"], "2026-12-09")
+        self.assertEqual(entry["f10_count"], 1)
+        self.assertEqual(entry["concepts"], ["旅游概念", "旧THS概念", "影视概念"])
+        self.assertEqual(
+            concept_overlay.peek_stock_concepts("600035", "2026-12-10", allow_stale=True, prefer_f10=True),
+            ["旅游概念"],
+        )
+
+
+class UmbrellaConceptTest(unittest.TestCase):
+    """财报伪伞正则 + 2026-12-10 新增伪伞标签。"""
+
+    def test_period_report_prefixed_labels_are_umbrella(self):
+        for name in ("2026中报预增", "2025年报", "2026一季报预增", "2026三季报扭亏",
+                     "2026Q1业绩预增", "2025H1业绩"):
+            self.assertTrue(concept_overlay.is_umbrella_concept(name), name)
+
+    def test_plain_report_words_are_not_umbrella(self):
+        for name in ("中报预增", "业绩预增", "年报", "一季报", "三季报"):
+            self.assertFalse(concept_overlay.is_umbrella_concept(name), name)
+
+    def test_new_pseudo_umbrella_labels(self):
+        for name in ("摘帽", "北交所概念", "中字头股票", "科创次新股", "新股与次新股",
+                     "股权转让", "股权转让(并购重组)", "并购重组概念", "创投"):
+            self.assertTrue(concept_overlay.is_umbrella_concept(name), name)
+
+    def test_overlay_same_family_consumer_subbuckets(self):
+        self.assertTrue(concept_overlay._overlay_same_family("旅游及景区", "旅游概念"))
+        self.assertTrue(concept_overlay._overlay_same_family("白酒", "白酒概念"))
+        # 未命中任何明确子桶的概念（文娱消费）退回家族相等 → 同族；
+        # 其跨类覆盖由覆盖路径的 DIGEST_BROAD_CONCEPTS 排除兜住
+        self.assertTrue(concept_overlay._overlay_same_family("旅游及景区", "文娱消费"))
+        self.assertFalse(concept_overlay._overlay_same_family("旅游及景区", "影视概念"))
+        self.assertFalse(concept_overlay._overlay_same_family("白酒", "旅游概念"))
+        self.assertTrue(concept_overlay._overlay_same_family("化学制药", "减肥药"))
+        self.assertFalse(concept_overlay._overlay_same_family("化学制药", "机器人概念"))
+
+
 class BatchQuotesTest(unittest.TestCase):
     def test_board_and_stock_keys(self):
         payload = {"data": {"diff": [
@@ -556,38 +800,47 @@ class OutageFallbackTest(unittest.TestCase):
         持有的是自有引用，patch db 模块对本模块不生效）。
         """
         import sqlite3
+        import tempfile
+        from pathlib import Path
 
         import tushare_client as tc
 
-        conn = sqlite3.connect(":memory:")
-        conn.row_factory = sqlite3.Row
-        with conn:
-            conn.execute(
-                """CREATE TABLE board_constituents_archive (
-                    board_code TEXT NOT NULL, trade_date TEXT NOT NULL,
-                    codes_json TEXT NOT NULL,
-                    fetched_at TEXT DEFAULT '',
-                    PRIMARY KEY (board_code, trade_date))""",
-            )
-            conn.execute(
-                "INSERT INTO board_constituents_archive VALUES ('BK1','20260922','[\"600001\",\"600002\"]','')",
-            )
-            # 未来档（20261001 > 当日 20260930）不得被回退用到
-            conn.execute(
-                "INSERT INTO board_constituents_archive VALUES ('BK1','20261001','[\"688999\"]','')",
-            )
-        with mock.patch.object(tc, "resolve_calendar_trade_date", return_value="20260930"), \
-             mock.patch.object(concept_overlay, "_clist", side_effect=RuntimeError("断供")), \
-             mock.patch.object(concept_overlay, "get_conn", return_value=conn):
-            codes = concept_overlay.get_board_constituents("BK1", "2026-09-30")
-        self.assertEqual(codes, ["600001", "600002"])
-        # 无档板块：返回空（无兜底可用）
-        with mock.patch.object(tc, "resolve_calendar_trade_date", return_value="20260930"), \
-             mock.patch.object(concept_overlay, "_clist", side_effect=RuntimeError("断供")), \
-             mock.patch.object(concept_overlay, "get_conn", return_value=conn):
-            codes2 = concept_overlay.get_board_constituents("BK-无档", "2026-09-30")
-        self.assertEqual(codes2, [])
-        conn.close()
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            db_path = Path(tmp_dir) / "constituents.db"
+
+            def _open_conn():
+                c = sqlite3.connect(db_path)
+                c.row_factory = sqlite3.Row
+                return c
+
+            init_conn = _open_conn()
+            with init_conn:
+                init_conn.execute(
+                    """CREATE TABLE board_constituents_archive (
+                        board_code TEXT NOT NULL, trade_date TEXT NOT NULL,
+                        codes_json TEXT NOT NULL,
+                        fetched_at TEXT DEFAULT '',
+                        PRIMARY KEY (board_code, trade_date))""",
+                )
+                init_conn.execute(
+                    "INSERT INTO board_constituents_archive VALUES ('BK1','20260922','[\"600001\",\"600002\"]','')",
+                )
+                # 未来档（20261001 > 当日 20260930）不得被回退用到
+                init_conn.execute(
+                    "INSERT INTO board_constituents_archive VALUES ('BK1','20261001','[\"688999\"]','')",
+                )
+            init_conn.close()
+            with mock.patch.object(tc, "resolve_calendar_trade_date", return_value="20260930"), \
+                 mock.patch.object(concept_overlay, "_clist", side_effect=RuntimeError("断供")), \
+                 mock.patch.object(concept_overlay, "get_conn", side_effect=_open_conn):
+                codes = concept_overlay.get_board_constituents("BK1", "2026-09-30")
+            self.assertEqual(codes, ["600001", "600002"])
+            # 无档板块：返回空（无兜底可用）
+            with mock.patch.object(tc, "resolve_calendar_trade_date", return_value="20260930"), \
+                 mock.patch.object(concept_overlay, "_clist", side_effect=RuntimeError("断供")), \
+                 mock.patch.object(concept_overlay, "get_conn", side_effect=_open_conn):
+                codes2 = concept_overlay.get_board_constituents("BK-无档", "2026-09-30")
+            self.assertEqual(codes2, [])
 
 
 if __name__ == "__main__":

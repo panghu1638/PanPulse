@@ -22,7 +22,6 @@ export function buildSchedulerChipModel(
   failed: boolean,
 ): SchedulerChipModel {
   const total = health?.chains.length ?? 0;
-  const stale = health?.stale ?? [];
   if (failed || !health) {
     return {
       state: "unknown",
@@ -31,12 +30,40 @@ export function buildSchedulerChipModel(
       staleJoined: "",
     };
   }
-  if (stale.length > 0) {
+  // 2026-12-09 P0-2 盘中休眠态适配：idle 是服务端对「停摆」的正式豁免（盘中链盘后本就不跑）——
+  // 休眠链不计入停摆；当服务端未提供 failing 字段（旧后端兼容）时，按非休眠链的 consecutive_failures>0 推导；
+  // 服务端显式给出的 failing 名单始终采信（盘后真连败不隐藏）。
+  const idle = health.idle ?? [];
+  const idleSet = new Set(idle);
+  const stale = (health.stale ?? []).filter((chain) => !idleSet.has(chain));
+  const failing = health.failing
+    ?? health.chains
+      .filter((chain) => chain.consecutive_failures > 0 && !idleSet.has(chain.chain))
+      .map((chain) => chain.chain);
+  const abnormal = Array.from(new Set([...failing, ...stale]));
+  if (abnormal.length > 0) {
+    const failingSet = new Set(failing);
+    const staleOnly = stale.filter((chain) => !failingSet.has(chain));
+    const title = [
+      failing.length > 0 ? `连败链：${failing.join("、")}` : "",
+      staleOnly.length > 0 ? `停摆链：${staleOnly.join("、")}` : "",
+    ].filter(Boolean).join("；");
     return {
       state: "stale",
-      label: `调度 ${total} 链 · ${stale.length} 条停摆`,
-      title: `停摆链：${stale.join("、")}`,
-      staleJoined: stale.join(","),
+      // 仅停摆（无连败）沿用「N 条停摆」；含连败统一计「N 条异常」
+      label: failing.length > 0
+        ? `调度 ${total} 链 · ${abnormal.length} 条异常`
+        : `调度 ${total} 链 · ${stale.length} 条停摆`,
+      title,
+      staleJoined: abnormal.join(","),
+    };
+  }
+  if (idle.length > 0) {
+    return {
+      state: "ok",
+      label: `调度 ${total} 链正常`,
+      title: `盘后正常：${idle.length} 条盘中链休眠（${idle.join("、")}），其余在线（${health.generated_at}）`,
+      staleJoined: "",
     };
   }
   return {

@@ -7,7 +7,7 @@
  * backend/verification_matrix.py，前端不重算阈值）。每格只放状态 chip，依据进 title；
  * 03 的数据健康只在本面板区头披露一次。描述性核验，不构成买点。
  */
-import { memo } from "react";
+import { memo, useState } from "react";
 import type {
   VerificationLayer,
   VerificationLayerStatus,
@@ -129,6 +129,8 @@ function VerificationRows({
   rows: VerificationMatrixResponse["rows"];
   onSelectSector?: (sector: string) => void;
 }) {
+  // 2026-12-09 方案 B：异常优先——默认仅展开「反证 + 成立」行，大批量同质「存疑」行默认折叠
+  const [showDoubtRows, setShowDoubtRows] = useState(false);
   const verdictCounts = rows.reduce<Record<VerificationVerdict, number>>(
     (counts, row) => ({ ...counts, [row.verdict]: counts[row.verdict] + 1 }),
     { 成立: 0, 存疑: 0, 反证: 0 },
@@ -136,11 +138,15 @@ function VerificationRows({
   const stockMissingCount = rows.filter((row) => row.layers.stock.status === "missing").length;
   const stockAvailable = stockMissingCount < rows.length;
   const columns = stockAvailable ? LAYER_COLUMNS : LAYER_COLUMNS.filter(([key]) => key !== "stock");
+  const priorityRows = rows.filter((row) => row.verdict !== "存疑");
+  const doubtRows = rows.filter((row) => row.verdict === "存疑");
+  const visibleRows = showDoubtRows ? rows : priorityRows;
+  const doubtLabel = stockAvailable ? "存疑" : "三层存疑";
   return (
     <div className="vm-results">
       <div className="vm-summary" aria-label="核验结果汇总">
         <span className="vm-verdict-hold">{stockAvailable ? "成立" : "三层成立"} {verdictCounts.成立}</span>
-        <span className="vm-verdict-doubt">{stockAvailable ? "存疑" : "三层存疑"} {verdictCounts.存疑}</span>
+        <span className="vm-verdict-doubt">{doubtLabel} {verdictCounts.存疑}</span>
         <span className="vm-verdict-refute">反证 {verdictCounts.反证}</span>
         {!stockAvailable && <span className="vm-unverified">个股层整日未归档</span>}
       </div>
@@ -149,28 +155,46 @@ function VerificationRows({
           个股层无归档时不再逐行刷「缺数据」：本表按风格、板块、数据三层核验，结论写明「三层」；个股资金确认不冒充已完成。
         </p>
       )}
-      <div className="table-responsive vm-table-wrap">
-        <table className="table table-sm vm-table">
-          <thead>
-            <tr>
-              <th>方向 · 02 判词</th>
-              {columns.map(([key, label]) => <th key={key} className="vm-layer-cell">{label}</th>)}
-              <th className="vm-verdict-cell">结论</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row) => (
-              <VerificationRow
-                key={row.board_code}
-                row={row}
-                onSelectSector={onSelectSector}
-                columns={columns}
-                stockAvailable={stockAvailable}
-              />
-            ))}
-          </tbody>
-        </table>
-      </div>
+      {visibleRows.length > 0 ? (
+        <div className="table-responsive vm-table-wrap">
+          <table className="table table-sm vm-table">
+            <thead>
+              <tr>
+                <th>方向 · 02 判词</th>
+                {columns.map(([key, label]) => <th key={key} className="vm-layer-cell">{label}</th>)}
+                <th className="vm-verdict-cell">结论</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleRows.map((row) => (
+                <VerificationRow
+                  key={row.board_code}
+                  row={row}
+                  onSelectSector={onSelectSector}
+                  columns={columns}
+                  stockAvailable={stockAvailable}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="vm-doubt-only-note">
+          <span>今日 02 参与向暂无「反证」或「{stockAvailable ? "成立" : "三层成立"}」项，其余 {doubtRows.length} 项均为{doubtLabel}（已按异常优先默认收起）。</span>
+        </div>
+      )}
+      {doubtRows.length > 0 && (
+        <div className="vm-doubt-toggle-bar">
+          <button
+            type="button"
+            className="vm-doubt-toggle"
+            aria-expanded={showDoubtRows}
+            onClick={() => setShowDoubtRows((open) => !open)}
+          >
+            {showDoubtRows ? `收起 ${doubtRows.length} 项${doubtLabel} ▴` : `展开全部 ${doubtRows.length} 项${doubtLabel} ▾`}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

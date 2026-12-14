@@ -2,7 +2,7 @@
 
 import { memo, useMemo } from "react";
 import dynamic from "next/dynamic";
-import type { IntradayMarketAmount, IntradayStateMonitor, IntradayStatePoint } from "@/types";
+import type { IntradayMarketAmount, IntradayReversalUnlock, IntradayStateMonitor, IntradayStatePoint } from "@/types";
 
 const ReactECharts = dynamic(
   () => import("echarts-for-react").then((mod) => mod.default),
@@ -102,9 +102,38 @@ function prevDayLabel(previousDate: string | null | undefined): string {
 function buildTierChartOption(
   points: IntradayStatePoint[],
   valuesByKey: Map<SeriesKey, Array<number | null>>,
+  curveMarkers?: IntradayReversalUnlock["curve_markers"] | null,
 ) {
   const times = points.map((point) => point.snapshot_at.slice(11, 16));
   const fallbackAt = points.map((point) => isFallbackTierSource(point.tier_source));
+  const mainValues = valuesByKey.get("main_force") ?? [];
+
+  // 2026-12-08 拍板：在主力曲线上标出穿零反包 / 回踩确认 / 5闸试错买点 / 证伪收回
+  const markPointData: Array<{
+    name: string;
+    value: string;
+    coord: [string, number];
+    itemStyle: { color: string };
+  }> = [];
+  const pushMarker = (bucket: string | null | undefined, label: string, color: string) => {
+    if (!bucket) return;
+    const idx = times.indexOf(bucket);
+    if (idx < 0) return;
+    const y = mainValues[idx];
+    if (y == null) return;
+    markPointData.push({
+      name: label,
+      value: label,
+      coord: [bucket, y],
+      itemStyle: { color },
+    });
+  };
+  if (curveMarkers) {
+    pushMarker(curveMarkers.cross_zero_bucket, "穿零", "#f59e0b");
+    pushMarker(curveMarkers.pullback_ok_bucket, "回踩稳", "#0ea5e9");
+    pushMarker(curveMarkers.unlock_bucket, "5闸试错", "#10b981");
+    pushMarker(curveMarkers.revoked_bucket, "证伪收回", "#e11d48");
+  }
   return {
     grid: { left: 58, right: 52, top: 14, bottom: 26 },
     // 主线红买绿卖（2026-10-16）：visualMap 分段接管主力/散户两线颜色，
@@ -222,6 +251,16 @@ function buildTierChartOption(
                 label: { formatter: "0", fontSize: 10, color: "#94a3ad" },
                 data: [{ yAxis: 0 }],
               },
+              ...(markPointData.length > 0
+                ? {
+                    markPoint: {
+                      symbol: "pin",
+                      symbolSize: 42,
+                      label: { fontSize: 9, fontWeight: "bold" as const, color: "#fff" },
+                      data: markPointData,
+                    },
+                  }
+                : {}),
             }
           : {}),
         z: SERIES.length - index + (isMain ? 10 : 0),
@@ -233,10 +272,12 @@ function buildTierChartOption(
 function IntradayTierCurve({
   data,
   amount,
+  reversalUnlock,
   loading,
 }: {
   data: IntradayStateMonitor | null;
   amount?: IntradayMarketAmount | null;
+  reversalUnlock?: IntradayReversalUnlock | null;
   loading: boolean;
 }) {
   // 保留全部时点（含缺失/无口径点）：缺口点值为 null，ECharts 在此断线——
@@ -253,6 +294,7 @@ function IntradayTierCurve({
     return { industry, ths, total: industry + ths };
   }, [points]);
 
+  const tradeDate = data?.trade_date;
   const chart = useMemo(() => {
     if (points.length < 1) return null;
     const valuesByKey = new Map<SeriesKey, Array<number | null>>();
@@ -263,8 +305,12 @@ function IntradayTierCurve({
       valuesByKey.set(def.key, values);
     }
     if (!hasNumeric) return null;
-    return buildTierChartOption(points, valuesByKey);
-  }, [points]);
+    const markers =
+      reversalUnlock && (!tradeDate || reversalUnlock.trade_date === tradeDate)
+        ? reversalUnlock.curve_markers
+        : null;
+    return buildTierChartOption(points, valuesByKey, markers);
+  }, [points, reversalUnlock, tradeDate]);
 
   const latestValues = useMemo(() => {
     const map = new Map<SeriesKey, number | null>();
@@ -332,6 +378,35 @@ function IntradayTierCurve({
       ) : null}
       {chart ? (
         <>
+          {reversalUnlock && reversalUnlock.metrics && (!data?.trade_date || reversalUnlock.trade_date === data.trade_date) && (
+            <div className="flex flex-wrap items-center gap-2 mb-2 text-xs text-slate-600 dark:text-slate-300">
+              {reversalUnlock.curve_markers?.cross_zero_bucket && (
+                <span className="px-2 py-0.5 rounded bg-amber-100/80 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 font-semibold">
+                  穿零反包 {reversalUnlock.curve_markers.cross_zero_bucket}
+                </span>
+              )}
+              {reversalUnlock.curve_markers?.pullback_ok_bucket && (
+                <span className="px-2 py-0.5 rounded bg-sky-100/80 dark:bg-sky-950/50 text-sky-800 dark:text-sky-300 font-semibold">
+                  回踩不破零 {reversalUnlock.curve_markers.pullback_ok_bucket}
+                </span>
+              )}
+              {reversalUnlock.curve_markers?.unlock_bucket && (
+                <span className="px-2 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-300 font-bold">
+                  5闸试错买点 {reversalUnlock.curve_markers.unlock_bucket}
+                </span>
+              )}
+              {reversalUnlock.curve_markers?.revoked_bucket && (
+                <span className="px-2 py-0.5 rounded bg-rose-100/80 dark:bg-rose-950/50 text-rose-800 dark:text-rose-300 font-bold">
+                  证伪收回 {reversalUnlock.curve_markers.revoked_bucket}
+                </span>
+              )}
+              {reversalUnlock.metrics.giveback_pct != null && (
+                <span className="font-mono opacity-80">
+                  峰值回撤 {reversalUnlock.metrics.giveback_pct.toFixed(1)}%
+                </span>
+              )}
+            </div>
+          )}
           <div className="intraday-tier-legend">
         {SERIES.map((line) => {
           const latest = latestValues.get(line.key) ?? null;

@@ -82,6 +82,54 @@ export function changeTone(direction: string): string {
   return direction === "in" ? "dxc-tone-in" : "dxc-tone-out";
 }
 
+/**
+ * 池间硬事件「原因」列文案（P1-4 2026-12-09）：后端 detail 是枚举码
+ * （hard_exit_reason：name_changed_st / dividend_shrinking），表格里不能裸露英文码。
+ * 未登记的码原样透出（不吞不猜），空值统一「—」。
+ */
+export function hardEventDetailLabel(detail: string | null | undefined): string {
+  if (!detail) return "—";
+  switch (detail) {
+    case "name_changed_st":
+      return "变更为 ST / 退市风险";
+    case "dividend_shrinking":
+      return "分红缩水（低于前3年均值70%）";
+    default:
+      return detail;
+  }
+}
+
+export interface DxcDividendQualityBadge {
+  label: string;
+  tone: "warn" | "good";
+  title: string;
+}
+
+/**
+ * 分红质量角标（P1-6 2026-12-09）：只认后端三态里的 special（警示）与 growing（正面）。
+ * special 与 growing 同时出现时警示优先；shrinking 由池间硬事件表负责，此处不出角标。
+ * 其余（含缺档 null）返回 null——空白优于误导。
+ */
+export function dividendQualityBadge(
+  row: Pick<DxcRow, "div_warning" | "div_note">,
+): DxcDividendQualityBadge | null {
+  if (row.div_warning === "special") {
+    return {
+      label: "特别分红",
+      tone: "warn",
+      title: "近12个月实付分红显著高于前3年均值，需核实股息持续性",
+    };
+  }
+  if (row.div_note === "growing") {
+    return {
+      label: "分红成长",
+      tone: "good",
+      title: "最新完整年分红高于前3年均值2倍",
+    };
+  }
+  return null;
+}
+
 /** 默认排序：买入区在最前，再按自身估值分位升序；显式排序尊重用户选择。 */
 export function sortDxcRows(
   rows: DxcRow[],

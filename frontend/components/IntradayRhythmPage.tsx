@@ -5,6 +5,10 @@ import dayjs from "dayjs";
 import { useRouter } from "next/navigation";
 import {
   RefreshCw,
+  Download,
+  Copy,
+  Check,
+  LoaderCircle,
   Zap,
   Flame,
   AlertTriangle,
@@ -12,36 +16,59 @@ import {
   Clock,
   BarChart3,
   LayoutGrid,
+  Scale,
 } from "lucide-react";
 import AppNav from "./AppNav";
 import { useNavigateToReviewStock } from "./useReviewStockNavigation";
 import { getIntradayState, getMarketLimitPool } from "@/lib/api";
-import type { IntradayStateMonitor, MarketLimitStock, SealDecayRow, SectorFundLifecycle } from "@/types";
+import type { IntradayStateMonitor, MarketLimitStock, OpeningSignalsResponse, SealDecayRow, SectorFundLifecycle, SkyeyeEvent } from "@/types";
 import { useRequestVersionGuard } from "./useRequestVersionGuard";
 import { useAnchorNumberKeys } from "./useAnchorNumberKeys";
 import { useIntradayMinutePolling } from "./useIntradayMinutePolling";
 import { useIntradayClock } from "./useIntradayClock";
 import BreakWarningPanel from "./intraday/BreakWarningPanel";
-import RoundChangeDigest from "./intraday/RoundChangeDigest";
 import ConsoleHeaderStrip from "./intraday/ConsoleHeaderStrip";
 import OpeningAlertBand from "./intraday/OpeningAlertBand";
 import IntradaySentimentPanel from "./intraday/IntradaySentimentPanel";
-import IntradayStateBand from "./intraday/IntradayStateBand";
 import IntradaySectorHeatmap from "./intraday/IntradaySectorHeatmap";
 import IntradayTierCurve from "./intraday/IntradayTierCurve";
+import IntradayBalanceRadar from "./intraday/IntradayBalanceRadar";
 import LiveCoreLadder, { useLiveLimitPools } from "./intraday/LiveCoreLadder";
 import SectorLimitDigest from "./intraday/SectorLimitDigest";
 import SkyeyeFeedPanel from "./intraday/SkyeyeFeedPanel";
 import IndexTrendsStrip from "./intraday/IndexTrendsStrip";
 import MoodTimeline from "./intraday/MoodTimeline";
 import AuctionPreviewPanel from "./intraday/AuctionPreviewPanel";
-import IntradayDisciplineCard from "./intraday/IntradayDisciplineCard";
+import AuctionArchiveStrip from "./intraday/AuctionArchiveStrip";
+import IntradayDisciplineCard, { disciplineTone } from "./intraday/IntradayDisciplineCard";
 import SectorContinuityBar from "./intraday/SectorContinuityBar";
 import LinkagePlanCheckBar from "./intraday/LinkagePlanCheckBar";
+import OvernightPlanSyncBar from "./intraday/OvernightPlanSyncBar";
+import { buildBoardFundMap } from "./intraday/sectorChainGateModel";
+import IntradayLiveTickerBar from "./intraday/IntradayLiveTickerBar";
 import { listReviewPool } from "@/lib/api";
+import {
+  buildSkyeyeBroadcastEvents,
+  computeUnifiedEnvironment,
+  diffFundShiftBroadcastEvent,
+  diffOpeningSignalEvents,
+  diffUnifiedEnvDefendEvent,
+  formatClockLabel,
+  fromRhythmAlerts,
+  publishBroadcastEvents,
+  type OpeningTransitionState,
+  type UnifiedEnvironmentSummary,
+} from "@/lib/broadcastEngine";
+import { liveSentimentNumbers, sentimentGateOpen } from "@/lib/openingDashboard";
 import type { ReviewPoolItem } from "@/types";
 import { auctionPreviewVisible, isIntradayRefreshWindow, isStaleCurrentSessionResponse, shouldRollToToday } from "@/lib/intradaySession";
 import { buildLiveHighRisk } from "@/lib/openingDashboard";
+import {
+  buildIntradayExportFileName,
+  copyPngToClipboard,
+  downloadPngBlob,
+  renderNodeToPngBlob,
+} from "@/lib/exportPng";
 import { detectRhythmAlerts, detectSectorLifecycleAlerts, currentBrokenBaseline, latestAlertBucket, type RhythmAlertEvent } from "./intraday/rhythmAlerts";
 import { useTabTitleAlerter } from "./intraday/useTabTitleAlerter";
 import AlertRail from "./intraday/AlertRail";
@@ -50,6 +77,21 @@ import {
   STAGE_TABS,
   type StageModule,
 } from "./intraday/stageMode";
+
+/** 锚点 id 序（= chips 序 = 数字键 1-8）。模块级常量、引用稳定（2026-12-09 瘦身主包）：
+ *  原先在 render 里每帧 `.map()` 新建数组，useAnchorNumberKeys 的 keydown 监听逐帧重绑。 */
+const STAGE_SECTION_IDS = STAGE_TABS.map(({ value }) => SECTION_ID_OF[value]);
+
+/** 盘后深钻模块（2026-12-08 Wave C）：副屏精简模式下条件卸载，仅 SkyeyeFeedPanel 保活；
+ *  数字键/chip 滚入这些模块前必须先展开，等真正 commit 进 DOM 再滚（见 scrollToStage）。
+ *  多空制衡盘中特别版（balance）不在其中——2026-12-10 用户拍板：紧跟资金分层，
+ *  精简与全览均常驻可见。2026-12-11 方案 A：节奏带（band）挂载下线，不再列入。 */
+const DEEP_DIVE_SECTIONS: ReadonlySet<StageModule> = new Set<StageModule>([
+  "ladder",
+  "skyeye",
+  "heatmap",
+  "sentiment",
+]);
 
 export default function IntradayRhythmPage() {
   // 日期挂载 effect 落定（勿在 useState 初始化读 URL/时钟：/intraday 是静态
@@ -83,9 +125,10 @@ export default function IntradayRhythmPage() {
   // 切换退场——所有模块常驻可见，不再有「此刻盯什么」的互斥选择。
   // activeSection 只驱动吸顶条高亮（滚动跟随），不控制渲染。
   const [activeSection, setActiveSection] = useState<StageModule>("digest");
-  // 预警抽屉开合（默认收起=常驻紧凑条，当轮事件已内联可见；展开看
-  // RoundChangeDigest + BreakWarningPanel 全量。children 恒挂载只折叠视图。
-  // 阶段 3 起预警轨挂进顶部常驻条 ConsoleHeaderStrip，不再垫在页底）
+  // 预警抽屉开合（默认收起=常驻紧凑条，当轮事件已内联可见；展开看炸板预警
+  // 全量明细。children 恒挂载只折叠视图（2026-12-09 瘦身主包：RoundChangeDigest
+  // 挂载下线，文件保留供单测与回退）。阶段 3 起预警轨挂进顶部常驻条
+  // ConsoleHeaderStrip，不再垫在页底）
   const [alertRailOpen, setAlertRailOpen] = useState(false);
 
   // 三池 + 桶快照单源
@@ -227,50 +270,219 @@ export default function IntradayRhythmPage() {
     brokenBaselineRef.current = currentBrokenBaseline(pools.brokenStocks);
     breakSurgeSeenRef.current = latestAlertBucket(pools.snapshots?.buckets);
     setRhythmAlerts(events);
-    // fetchedAt 是轮询节拍器：每轮新数据重判一次（桶与池身份都在其中）
+    // fetchSeq/fetchedAt 是轮询节拍器：同分钟双刷也能驱动重判
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pools.fetchedAt, pools.isLiveToday]);
+  }, [pools.fetchedAt, pools.fetchSeq, pools.isLiveToday]);
   // 板块资金生命周期提醒（2026-11-22）：开盘预警带已轮询的 opening-signals 附加块
   // 上抛，零新增请求；新诊断（交易日+板块+诊断去重）进预警轨并闪标题。首轮静默
   // 建基线；非当日/降级档不动基线（避免一次降级把下一轮新诊断当存量吞掉）。
   const sectorSeenRef = useRef<Set<string> | null>(null);
   const [sectorAlerts, setSectorAlerts] = useState<RhythmAlertEvent[]>([]);
+  const [openingSignals, setOpeningSignals] = useState<OpeningSignalsResponse | null>(null);
+  const openingTransRef = useRef<OpeningTransitionState>({
+    primed: false,
+    verdict: null,
+    severeWave: false,
+    reversalStage: null,
+    momentumStage: null,
+    reversalUnlockStage: null,
+    crossZeroBucket: null,
+  });
   const onSectorLifecycle = useCallback((payload: SectorFundLifecycle | null) => {
     const { events, seen } = detectSectorLifecycleAlerts(payload, sectorSeenRef.current);
     if (payload?.status === "ok" && payload.is_today_live) sectorSeenRef.current = seen;
     setSectorAlerts(events);
   }, []);
+  const lastSpecificDefendAtRef = useRef(0);
+  const unifiedEnvLevelRef = useRef<UnifiedEnvironmentSummary["level"] | null>(null);
+  const onOpeningSignalsData = useCallback((payload: OpeningSignalsResponse | null) => {
+    setOpeningSignals(payload);
+    if (!payload) return;
+    const nowMs = Date.now();
+    const { next, events } = diffOpeningSignalEvents(openingTransRef.current, payload, nowMs);
+    openingTransRef.current = next;
+    if (events.length > 0) {
+      // 2026-12-10 拍板：仅防守闸门（gate=defense）才算「刚播过细分防守急报」；
+      // 非 gate 的 reversal-high / momentum 不得误抑制兜底的 unified-env:defend 总令防守闸门
+      if (events.some((e) => e.gate === "defense")) {
+        lastSpecificDefendAtRef.current = nowMs;
+      }
+      publishBroadcastEvents(events);
+    }
+  }, []);
   const railAlerts = useMemo(() => [...sectorAlerts, ...rhythmAlerts], [sectorAlerts, rhythmAlerts]);
   useTabTitleAlerter(railAlerts);
+
+  // 2026-12-08 Wave B：换日时统一清空全部增量播报基线（防止 B 机隔夜长挂产生跨日假跃迁）
+  const skyeyeSeenRef = useRef<Set<string>>(new Set());
+  const skyeyePrimedRef = useRef(false);
+  const prevFundShiftRegimeRef = useRef<NonNullable<IntradayStateMonitor["fund_shift"]>["regime"] | null>(null);
+  useEffect(() => {
+    sectorSeenRef.current = null;
+    openingTransRef.current = {
+      primed: false,
+      verdict: null,
+      severeWave: false,
+      reversalStage: null,
+      momentumStage: null,
+      reversalUnlockStage: null,
+      crossZeroBucket: null,
+    };
+    skyeyeSeenRef.current.clear();
+    skyeyePrimedRef.current = false;
+    unifiedEnvLevelRef.current = null;
+    lastSpecificDefendAtRef.current = 0;
+    prevFundShiftRegimeRef.current = null;
+  }, [date]);
+
+  // 双机副屏精简模式（2026-12-08 Wave C）：默认收起低频/盘后深钻区，让 B 机首屏零滚动即可看全局+听播报
+  const [compactCockpit, setCompactCockpit] = useState(false);
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("gpgzt-intraday-cockpit");
+      setCompactCockpit(saved !== "full");
+    } catch {
+      setCompactCockpit(true);
+    }
+  }, []);
+  const toggleCockpitMode = useCallback(() => {
+    setCompactCockpit((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("gpgzt-intraday-cockpit", next ? "compact" : "full");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+
+  // 2026-12-08：将盘中增量突变事件推送到全局常驻语音播报条（切页不断播）
+  useEffect(() => {
+    if (!pools.isLiveToday || railAlerts.length === 0) return;
+    publishBroadcastEvents(fromRhythmAlerts(railAlerts, Date.now()));
+  }, [pools.isLiveToday, railAlerts]);
+
+  // 天眼流增量事件（板块接力起爆 P0 / 核心回封 P1）→ 语音播报（首帧静默建基线）
+  const onSkyeyeEvents = useCallback(
+    (events: SkyeyeEvent[], feedDate: string) => {
+      if (!pools.isLiveToday || !date || feedDate !== date) return;
+      if (!skyeyePrimedRef.current) {
+        for (const ev of events) {
+          skyeyeSeenRef.current.add(`${ev.ts}|${ev.kind}|${ev.code || ev.sector}|${ev.summary}`);
+        }
+        skyeyePrimedRef.current = true;
+        return;
+      }
+      const nextEvents = buildSkyeyeBroadcastEvents(events, skyeyeSeenRef.current, Date.now());
+      if (nextEvents.length > 0) publishBroadcastEvents(nextEvents);
+    },
+    [date, pools.isLiveToday],
+  );
+
+  // 盘面主线格局跃迁播报（首帧静默建基线，仅在格局真正切换时推送）
+  const prevMarketStateRef = useRef<string | null>(null);
+  useEffect(() => {
+    const fs = data?.fund_shift;
+    if (!pools.isLiveToday || !fs || fs.status !== "ready") {
+      if (!pools.isLiveToday) prevFundShiftRegimeRef.current = null;
+      return;
+    }
+    const ev = diffFundShiftBroadcastEvent(prevFundShiftRegimeRef.current, fs, Date.now());
+    prevFundShiftRegimeRef.current = fs.regime;
+    if (ev) publishBroadcastEvents([ev]);
+  }, [data?.fund_shift, pools.isLiveToday]);
+  useEffect(() => {
+    const label = data?.market_state_label?.trim() || "";
+    if (!pools.isLiveToday || !label) {
+      prevMarketStateRef.current = label || null;
+      return;
+    }
+    if (prevMarketStateRef.current && prevMarketStateRef.current !== label) {
+      const nowMs = Date.now();
+      publishBroadcastEvents([
+        {
+          id: `market-state-${nowMs}`,
+          dedupeKey: `market:state:${label}`,
+          ts: nowMs,
+          timeLabel: formatClockLabel(nowMs),
+          priority: "p1",
+          scope: "market",
+          title: `盘面主线切换 · ${label}`,
+          speech: `盘面节奏切换，当前${label.replace(/[·|]/g, "，")}`,
+        },
+      ]);
+    }
+    prevMarketStateRef.current = label;
+  }, [data?.market_state_label, pools.isLiveToday]);
 
   // === 9/4 创新五连（用户拍板 A>C>B>D>F，均新增式落地不动旧形态）===
   // A 竞价预演窗：9:15-9:30 自动顶到 C 位（9:25 出结果后留 5 分钟缓冲看盘），
   // 9:30 条件失效自然收起；「先收起」仅本次会话有效
   const [auctionDismissed, setAuctionDismissed] = useState(false);
+  // 竞价槽位互斥闸（2026-12-11 方案 A 提为显式布尔）：竞价窗内未收起且显示闸开 →
+  // 竞价预演窗；其余时段（9:30 后 / 收起后 / 历史日）→ 09:25 竞价留档条
+  const showAuctionPreview = isAuctionWindow && !auctionDismissed && auctionPreviewVisible({
+    todayIsTradingDay,
+    stateTradeDate: data?.trade_date ?? null,
+    pageDate: date,
+  });
   // 盘中节奏升级第 1/2 步（2026-09-08）：手动刷新统一覆盖封单（manualTick）；
   // 封单衰减由子面板上抛复用（变化列表零额外请求；昨日池 9/23 起改页面单源拉取）
   const [manualTick, setManualTick] = useState(0);
   const [sealDecayItems, setSealDecayItems] = useState<SealDecayRow[]>([]);
-  // 第 3 步第四项（2026-09-08 补）：板块级最近有效资金窗口——camp_flows 的
-  // members 本就是板块（含 window_flow_yi=相邻检查点净额差分），无需新端点
-  const boardFundMap = useMemo(() => {
-    const map = new Map<string, { window: number | null; today: number | null; state?: string }>();
-    for (const camp of data?.camp_flows ?? []) {
-      for (const m of camp.members ?? []) {
-        // 显示名+东财原名双键：定格组头候选板块是东财原名（2026-11-10 子任务 C）
-        for (const key of new Set([m.sector_display || m.sector, m.sector])) {
-          if (key) {
-            map.set(key, {
-              window: m.window_flow_yi ?? null,
-              today: m.flow_yi ?? null,
-              state: m.state_label,
-            });
-          }
-        }
-      }
+  const exportAreaRef = useRef<HTMLElement | null>(null);
+  const exportTimerRef = useRef<number | null>(null);
+  const [exportState, setExportState] = useState<"idle" | "exporting" | "copying" | "done" | "copied" | "error">("idle");
+  const [exportHint, setExportHint] = useState("");
+  const [exportGeneratedAt, setExportGeneratedAt] = useState("");
+
+  useEffect(() => () => {
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+  }, []);
+
+  // 2026-12-09 拍板：全市场封单衰减仅留下方视觉榜单与变化摘要，不再播报全市场 P0 语音（自选/持仓封单衰减由全局播报条 scope="mine" 独立边沿播报）
+
+  const liveGateOpen = useMemo(() => {
+    const empty = pools.upTotal + pools.downTotal + pools.brokenTotal === 0;
+    if (empty) return null;
+    return sentimentGateOpen(liveSentimentNumbers(pools.upStocks, pools.brokenStocks));
+  }, [pools.brokenStocks, pools.brokenTotal, pools.downTotal, pools.upStocks, pools.upTotal]);
+
+  const brokenRateNum = useMemo(() => {
+    const total = pools.upTotal + pools.brokenTotal;
+    return total > 0 ? (pools.brokenTotal / total) * 100 : null;
+  }, [pools.brokenTotal, pools.upTotal]);
+
+  // 2026-12-08 补盲区：统一作战总令由绿/黄/灰切到红灯（defend）时兜底播报 P0 防守急报
+  // （如常规非退潮日仅因跌停扩至 ≥15 家转红；若刚播过细分防守急报则自动防重）
+  const marketStateLabel = data?.market_state_label ?? null;
+  useEffect(() => {
+    if (!pools.isLiveToday || pools.loading) {
+      if (!pools.isLiveToday) unifiedEnvLevelRef.current = null;
+      return;
     }
-    return map;
-  }, [data?.camp_flows]);
+    const env = computeUnifiedEnvironment({
+      opening: openingSignals,
+      gateOpen: liveGateOpen,
+      brokenRatePct: brokenRateNum,
+      downTotal: pools.downTotal,
+      marketStateLabel,
+    });
+    const nowMs = Date.now();
+    const fallback = diffUnifiedEnvDefendEvent(unifiedEnvLevelRef.current, env, nowMs, {
+      suppressDueToSpecificAlert: nowMs - lastSpecificDefendAtRef.current < 5_000,
+    });
+    unifiedEnvLevelRef.current = env.level;
+    if (fallback) publishBroadcastEvents([fallback]);
+  }, [pools.isLiveToday, pools.loading, pools.downTotal, openingSignals, liveGateOpen, brokenRateNum, marketStateLabel]);
+  // 第 3 步第四项（2026-09-08 补）：板块级最近有效资金窗口。2026-12-11 方案 A 配套
+  // （P0-2 同族盲区修复）：改接后端全板块窗口资金单源 board_window_flows——原
+  // camp_flows.members 只含 emerging 阵营的 14 个动态概念，60 个核心行业板块不在档，
+  // 定格组头资金窗缺失、三源串联闸被静默拦截。建表规则单源在 buildBoardFundMap
+  // （原名+显示名双键；单源为空回退 camp_flows.members，旧口径不丢；断档/新入选
+  // 板块 window=null 只给当日净额）——纯函数可直测，页面只接线
+  const boardFundMap = useMemo(() => buildBoardFundMap(data), [data]);
   // 定格组头资金第二档（2026-11-10 子任务 C）：全量跟踪板当日主力净额，
   // 组名映射到的东财板块不在上面带窗口的资金档时用它（东财原名/显示名双键）
   const boardNetMap = useMemo(() => {
@@ -316,21 +528,16 @@ export default function IntradayRhythmPage() {
     return () => { alive = false; };
   }, [date, pools.prevTradeDate, pools.fetchedAt]);
 
-  // 情绪面板题材接力的共享基准：锚定日一致时免重复请求（同属昨日 up 池）
-  const sharedPrevPool = useMemo(
-    () => (prevUpStocks && pools.prevTradeDate
-      ? { date: pools.prevTradeDate, stocks: prevUpStocks }
-      : null),
-    [prevUpStocks, pools.prevTradeDate],
-  );
-
   // 竞价窗「昨日终态池」来源：9:25 前主池本身就是昨日档案（live 池回退语义，
   // 零额外请求直接复用）；9:25 切日后主池变今天，用单源拉取的昨日档案
+  // （2026-12-09 瘦身主包：情绪面板右栏「题材聚集·接力对照」下线，原 sharedPrevPool
+  // 共享基准随之退场——面板不再自拉任何池，昨日池消费方只剩竞价窗/对照条/定格/串联闸）
   const auctionYesterday =
     pools.poolTradeDate && pools.poolTradeDate < date ? pools.upStocks : (prevUpStocks ?? []);
 
-  // D 复盘池盘中联动：当日池拉一次，与三池交叉出「池内 N 涨停 M 炸」徽标
+  // D 复盘池盘中联动：当日池拉一次，与三池交叉出「池内 N 涨停 M 炸」徽标 + 首屏持仓红灯条
   const [reviewPool, setReviewPool] = useState<ReviewPoolItem[]>([]);
+  const [poolReloadTick, setPoolReloadTick] = useState(0);
   useEffect(() => {
     if (!date) return; // 挂载落定前不发请求
     let cancelled = false;
@@ -343,7 +550,7 @@ export default function IntradayRhythmPage() {
     return () => {
       cancelled = true;
     };
-  }, [date]);
+  }, [date, poolReloadTick]);
 
   const poolHits = useMemo(() => {
     if (reviewPool.length === 0) return null;
@@ -362,7 +569,9 @@ export default function IntradayRhythmPage() {
     prevFailed: prevUpFailed,
     fundTradeDate: data?.trade_date ?? null,
     boardFundMap,
-  }), [date, pools.poolTradeDate, pools.error, pools.upStocks, prevUpStocks, prevUpFailed, data?.trade_date, boardFundMap]);
+    // 2026-12-11：相邻检查点断档（gap/waiting）时串联闸诚实归因 fund 拦截，不再静默落 intersection
+    fundWindowStatus: data?.board_window_flows?.status ?? null,
+  }), [date, pools.poolTradeDate, pools.error, pools.upStocks, prevUpStocks, prevUpFailed, data?.trade_date, data?.board_window_flows?.status, boardFundMap]);
 
   // 行内 ↗ 直达个股复盘（9/6 补齐全站直达缺口）：全站统一跳转收口到
   // useNavigateToReviewStock（2026-10-02 阶段 1 去整页刷新）——客户端导航，
@@ -370,11 +579,26 @@ export default function IntradayRhythmPage() {
   const router = useRouter();
   const onPickReviewStock = useNavigateToReviewStock();
 
+  // 热力行名下钻（2026-12-11 方案 A：自节奏带迁入）：板块下钻深链形态不变
+  // （/?sector=…&family=…#decision-workbench），改客户端导航——主页挂载 effect
+  // 读参选中判词板块，useDeferredHashScroll 按 hash 滚到工作台锚点。useCallback
+  // 保引用稳定：热力面板 memo 化，分钟轮询换 data 不至于因回调换引用而失效
+  const onSelectHeatmapSector = useCallback((sector: string, family?: string) => {
+    const params = new URLSearchParams({ sector });
+    if (family) params.set("family", family);
+    router.push(`/?${params.toString()}#decision-workbench`);
+  }, [router]);
+
   // 模块锚点 chips（stageMode 单源：STAGE_TABS 顺序即数字键 1-8 与纵向
-  // 排列顺序）。2026-09-24 设计系统的共享 tab 样式沿用（ird-tabs/ird-tab
+  // 排列顺序；2026-12-11 方案 A 节奏带下线后为八锚）。2026-09-24 设计系统的共享 tab 样式沿用（ird-tabs/ird-tab
   // 单源不漂移）；下拉式全览布局下 chips=锚点导航，滚动跟随高亮。
+  // 2026-12-10（九 chip 配套）：新增「制衡」后按字宽估算，约 720~770px 的分屏视口里
+  // chips 组 + 右侧模式钮/快照时间会超出吸顶条、把右缘顶出视口触发整页横向滚动（审查 P2-1
+  // 同族）。chips 组改为可收缩、组内横向可滚：宽屏下宽度=内容宽，渲染零变化；仅窄屏时
+  // 在组内滚动，右侧模式钮与快照时间恒可见。py-1/-my-1 给 :focus-visible 的 2px+2px
+  // 焦点环留位（负外边距抵消），吸顶条高度与锚点 scroll-mt-40 落点不变。
   const renderStageTabs = (hint?: string) => (
-    <div className="ird-tabs">
+    <div className="ird-tabs min-w-0 overflow-x-auto py-1 -my-1">
       {STAGE_TABS.map(({ value, label }, index) => (
         <button
           key={value}
@@ -391,16 +615,40 @@ export default function IntradayRhythmPage() {
     </div>
   );
 
+  // 待滚目标（2026-12-09 瘦身主包）：深钻区块在精简模式下被条件卸载，展开前的
+  // getElementById 拿不到节点——先登记目标并展开，等下方 effect 在 commit 之后再补滚
+  const pendingScrollTargetRef = useRef<StageModule | null>(null);
   // 锚点即达：点 chip 平滑滚到对应模块区块（区块带 scroll-mt-40 停在吸顶
-  // 条下方不被遮——「切换可感」教训家族，与主导航同视图点击回顶同款）
+  // 条下方不被遮；若目标在盘后深钻区且当前处于副屏精简模式，自动展开、commit 后再滚）
   const scrollToStage = useCallback((next: StageModule) => {
+    if (compactCockpit && DEEP_DIVE_SECTIONS.has(next)) {
+      pendingScrollTargetRef.current = next;
+      setCompactCockpit(false);
+      return;
+    }
     requestAnimationFrame(() => {
       document.getElementById(SECTION_ID_OF[next])?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
-  }, []);
+  }, [compactCockpit]);
+
+  // 精简 → 全览 commit 之后的补滚：条件卸载的深钻区块此刻已真正进 DOM，100% 滚到位。
+  // 不随 cleanup 取消 rAF——StrictMode 开发态 effect 双调：首跑已取走待滚目标，
+  // 若 cleanup 又取消首跑的 rAF，二跑无目标可滚会丢滚
+  useEffect(() => {
+    if (compactCockpit) return;
+    const target = pendingScrollTargetRef.current;
+    if (!target) return;
+    pendingScrollTargetRef.current = null;
+    const targetId = SECTION_ID_OF[target];
+    requestAnimationFrame(() => {
+      document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }, [compactCockpit]);
 
   // 滚动跟随高亮：视口顶缘所在区块点亮对应 chip（jsdom 无 IO 时静默跳过，
   // 高亮只是导航反馈不是功能门）。rootMargin 上段缩小判定带避开吸顶条。
+  // 依赖 [compactCockpit]（2026-12-09 瘦身主包）：精简切全览后新挂载的区块也要重新
+  // observe，否则深钻区区块滚到也不高亮
   useEffect(() => {
     if (typeof IntersectionObserver === "undefined") return;
     const sections = STAGE_TABS
@@ -423,11 +671,85 @@ export default function IntradayRhythmPage() {
     );
     sections.forEach((el) => observer.observe(el));
     return () => observer.disconnect();
+  }, [compactCockpit]);
+
+  // 数字键直滚（2026-10-17 共享 useAnchorNumberKeys；2026-12-09 瘦身主包改为 onNavigate
+  // 接管并复用 scrollToStage）：键位由 STAGE_TABS 序推导、与 chips 同源同径——精简模式下
+  // 按数字键 5-8 也会先自动展开深钻区、commit 后再滚到位（此前深钻区是 display:none
+  // 隐藏态，scrollIntoView 落空，按键静默失灵）。输入框聚焦不抢键/修饰键不拦截在 hook 内
+  const handleAnchorKey = (id: string) => {
+    const hit = STAGE_TABS.find(({ value }) => SECTION_ID_OF[value] === id);
+    if (!hit) return false;
+    scrollToStage(hit.value);
+    return true;
+  };
+  useAnchorNumberKeys(STAGE_SECTION_IDS, handleAnchorKey);
+
+  const exportBusy = exportState === "exporting" || exportState === "copying";
+  const exportDisabled = exportBusy || !date || (loading && !data);
+
+  const scheduleExportReset = useCallback((delayMs: number) => {
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+    exportTimerRef.current = window.setTimeout(() => {
+      exportTimerRef.current = null;
+      setExportState("idle");
+      setExportHint("");
+    }, delayMs);
   }, []);
 
-  // 数字键直滚（2026-10-17 换用共享 useAnchorNumberKeys：键位由 STAGE_TABS
-  // 序推导，与 chips 同源；行为不变——输入框聚焦不抢键/修饰键不拦截/平滑滚动）
-  useAnchorNumberKeys(STAGE_TABS.map(({ value }) => SECTION_ID_OF[value]));
+  const renderIntradayPng = useCallback(async () => {
+    const node = exportAreaRef.current;
+    if (!node) throw new Error("未找到导出内容区域");
+    setExportGeneratedAt(dayjs().format("YYYY-MM-DD HH:mm:ss"));
+    return renderNodeToPngBlob(node);
+  }, []);
+
+  const exportTradeDate = data?.trade_date || date;
+
+  const handleExportPng = useCallback(async () => {
+    if (exportDisabled) return;
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+    setExportState("exporting");
+    setExportHint("");
+    try {
+      const blob = await renderIntradayPng();
+      const fileName = buildIntradayExportFileName({
+        compact: compactCockpit,
+        tradeDate: exportTradeDate,
+        latestAt,
+      });
+      downloadPngBlob(blob, fileName);
+      setExportState("done");
+      setExportHint("PNG 已下载，可直接发微信");
+      scheduleExportReset(2800);
+    } catch (exportError) {
+      console.error("导出盘中节奏 PNG 失败", exportError);
+      setExportState("error");
+      setExportHint("导出失败，请重试");
+      scheduleExportReset(3600);
+    }
+  }, [compactCockpit, exportDisabled, exportTradeDate, latestAt, renderIntradayPng, scheduleExportReset]);
+
+  const handleCopyPng = useCallback(async () => {
+    if (exportDisabled) return;
+    if (exportTimerRef.current != null) window.clearTimeout(exportTimerRef.current);
+    setExportState("copying");
+    setExportHint("");
+    try {
+      await copyPngToClipboard(() => renderIntradayPng());
+      setExportState("copied");
+      setExportHint("已复制图片，可直接到微信 ⌘V 粘贴");
+      scheduleExportReset(3000);
+    } catch (copyError) {
+      console.error("复制盘中节奏图片失败", copyError);
+      setExportState("error");
+      const msg = copyError instanceof Error && copyError.message.includes("导出 PNG")
+        ? copyError.message
+        : "复制失败，请改点导出 PNG";
+      setExportHint(msg);
+      scheduleExportReset(3800);
+    }
+  }, [exportDisabled, renderIntradayPng, scheduleExportReset]);
 
   return (
     <div className="min-h-screen bg-slate-50/70 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans">
@@ -528,6 +850,8 @@ export default function IntradayRhythmPage() {
                 void load(date);
                 pools.refresh?.();
                 setManualTick((t) => t + 1);
+                setPlanCheckTick((t) => t + 1);
+                setPoolReloadTick((t) => t + 1);
               }}
               disabled={loading || pools.loading}
               title="点击刷新盘中数据（含三池打包接口）"
@@ -535,6 +859,66 @@ export default function IntradayRhythmPage() {
               <RefreshCw className={`w-3.5 h-3.5 ${loading || pools.loading ? "animate-spin" : ""}`} />
               <span>{loading || pools.loading ? "更新中" : "刷新"}</span>
             </button>
+
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-100 disabled:opacity-50 transition shadow-xs"
+              onClick={() => void handleExportPng()}
+              disabled={exportDisabled}
+              title={`将当前盘中节奏（${compactCockpit ? "核心精简" : "完整全览"}）导出为 PNG 图片`}
+            >
+              {exportState === "exporting" ? (
+                <LoaderCircle className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : exportState === "done" ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              ) : (
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {exportState === "exporting"
+                  ? "生成中"
+                  : exportState === "done"
+                    ? "已导出"
+                    : "导出 PNG"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-100 disabled:opacity-50 transition shadow-xs"
+              onClick={() => void handleCopyPng()}
+              disabled={exportDisabled}
+              title={`复制当前盘中节奏（${compactCockpit ? "核心精简" : "完整全览"}）PNG 到剪贴板，可直接到微信 ⌘V 粘贴`}
+            >
+              {exportState === "copying" ? (
+                <LoaderCircle className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : exportState === "copied" ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {exportState === "copying"
+                  ? "复制中"
+                  : exportState === "copied"
+                    ? "已复制"
+                    : "复制图片"}
+              </span>
+            </button>
+
+            {exportHint && (
+              <span
+                className={`text-[11px] font-medium whitespace-nowrap ${
+                  exportState === "error"
+                    ? "text-rose-600 dark:text-rose-400"
+                    : "text-emerald-700 dark:text-emerald-400"
+                }`}
+                role={exportState === "error" ? "alert" : "status"}
+                aria-live="polite"
+              >
+                {exportHint}
+              </span>
+            )}
           </div>
           </div>
         </div>
@@ -542,7 +926,21 @@ export default function IntradayRhythmPage() {
 
       {/* 2. 核心战术工作区（全宽适应 2K 高清屏；盯单右栏已退场 2026-10-13
           联审拍板，主内容回全宽，自选盯单走顶部导航 /watch 独立页） */}
-      <main className="mission-console-main flex-1 w-full px-3 xl:px-5 py-3 space-y-3">
+      <main id="intraday-export-area" ref={exportAreaRef} className="mission-console-main flex-1 w-full px-3 xl:px-5 py-3 space-y-3">
+        <div className="intraday-export-heading" aria-hidden="true">
+          <div>
+            <strong>复盘工作台 · 盘中节奏全景</strong>
+            <span>
+              {data?.trade_date || date || "--"} · {compactCockpit ? "核心精简" : "完整全览"} · {tradingPhase.phase}（快照 {latestAt}）
+            </span>
+          </div>
+          <div className="intraday-export-heading-meta">
+            <span>
+              涨停 {pools.upTotal} · 炸板率 {brokenRate}%（{pools.brokenTotal}炸）· 跌停 {pools.downTotal} · 最高板 {highestStreak > 0 ? `${highestStreak}板` : "--"}
+            </span>
+            <small>生成于 {exportGeneratedAt}</small>
+          </div>
+        </div>
         {error && (
           <div className="p-3 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-700 dark:text-amber-300">
             {error}
@@ -565,26 +963,12 @@ export default function IntradayRhythmPage() {
               live={pools.isLiveToday}
               onToggle={() => setAlertRailOpen((v) => !v)}
             >
-              <div className="grid gap-3 xl:grid-cols-2">
-                <RoundChangeDigest
-                  date={date}
-                  today={mountedMaxDate}
-                  poolLiveToday={pools.isLiveToday}
-                  snapshots={pools.snapshots?.buckets ?? null}
-                  snapshotsDate={pools.snapshots?.trade_date ?? null}
-                  poolsError={pools.error}
-                  upStocks={pools.upStocks}
-                  brokenStocks={pools.brokenStocks}
-                  monitorTimeline={data?.timeline ?? null}
-                  campFlows={data?.camp_flows ?? null}
-                  monitorLatestAt={data?.latest_snapshot_at ?? null}
-                  sealDecayItems={sealDecayItems}
-                  alerts={rhythmAlerts}
-                  onPickStock={onPickReviewStock}
-                />
-                {/* 缩进保持自页底移入前的原样：intradayPickStock 文件锁断言
-                    「poolsLoading={pools.loading}\n<14空格>onPickStock=…」 */}
-                <BreakWarningPanel
+              {/* 2026-12-09 瘦身主包：RoundChangeDigest 挂载下线（文件保留供单测与回退），
+                  抽屉内全宽只留炸板预警面板；封单衰减 onDecay → sealDecayItems → 高危/衰减
+                  计数的数据流不变（children 仍恒挂载只折叠，轮询/上抛/标题联动不断流） */}
+              {/* 缩进保持自页底移入前的原样：intradayPickStock 文件锁断言
+                  「poolsLoading={pools.loading}\n<14空格>onPickStock=…」 */}
+              <BreakWarningPanel
               date={date}
               todayIsTradingDay={todayIsTradingDay}
               poolTradeDate={pools.poolTradeDate}
@@ -594,35 +978,55 @@ export default function IntradayRhythmPage() {
               refreshTick={manualTick}
               onDecay={(d) => setSealDecayItems(d?.items ?? [])}
                 />
-              </div>
             </AlertRail>
           }
         />
 
+        {/* 双机副屏统一作战环境 + 大字实时播报带（2026-12-08 Wave B/C：替代错位的个人持仓卡，
+            A 机同花顺下单时 B 机余光 1 秒扫清环境并自动语音播报全市场突发事件） */}
+        <IntradayLiveTickerBar
+          openingSignals={openingSignals}
+          gateOpen={liveGateOpen}
+          brokenRatePct={brokenRateNum}
+          downTotal={pools.downTotal}
+          marketStateLabel={data?.market_state_label ?? null}
+          marketBreadth={data?.market_breadth ?? null}
+          fundShift={data?.fund_shift ?? null}
+          auctionWeak={disciplineTone(data?.auction_snapshot, date).weak}
+          onPickStock={onPickReviewStock}
+        />
+
         {/* 开盘预警带（10-17 下杀蒸馏 #2/#3/#4）：盟主低开+补跌潮+强趋红开
             三信号同屏，盘中 60s 自轮询——空空龙四次开盘定性退潮的信号族 */}
-        <OpeningAlertBand date={date} todayIsTradingDay={todayIsTradingDay} onSectorLifecycle={onSectorLifecycle} />
+        <OpeningAlertBand date={date} todayIsTradingDay={todayIsTradingDay} onSectorLifecycle={onSectorLifecycle} refreshTick={manualTick} onData={onOpeningSignalsData} />
 
-        {/* 盘中纪律卡（9/6 拍板方案一）：竞价窗上方，竞价时段纪律先入眼；
-            按当日竞价高开/低开家数点亮对应纪律行。pageDate 传归属日校验
-            （9/26 审查 P2-2：节假日/回退档的昨日档案不冒充今日环境） */}
-        <IntradayDisciplineCard auction={data?.auction_snapshot} pageDate={date} />
+        {/* 盘中纪律卡（9/6 拍板方案一）：副屏精简模式条件卸载（2026-12-09 瘦身主包：原
+            hidden 隐藏态仍渲染，改不挂载），完整全览可见；「今日竞价偏弱」由总令条琥珀胶囊承接 */}
+        {!compactCockpit && (
+          <IntradayDisciplineCard auction={data?.auction_snapshot} pageDate={date} />
+        )}
 
-        {/* A 竞价预演窗：9:15-9:30 时段感知自动顶到 C 位（拍板创新A）。
+        {/* 竞价槽位（纪律卡之后、时间轴之前；精简/全览均常驻，不加 intraday-sec-* 锚点 id）：
+            9:15-9:30 竞价窗内由「竞价预演」值守（拍板创新A：三榜 + 昨日断板高危，可手动收起）；
+            其余时段——9:30 后 / 预演收起后 / 历史日回看——由「09:25 竞价留档条」接管同一槽位
+            （2026-12-11 方案 A：节奏带挂载下线后保留的唯一资产①），二者互斥。
             显示闸（2026-09-23 审查 P2）：节假日/周末后端回退上一交易日，
             auction_snapshot 是昨日 ready 档案——须交易日且 intraday-state 属
             今日才出完整三榜；状态未就绪只剩高危名单降级档（auctionPreviewVisible
             纯函数单测锁四场景，勿用三池 poolTradeDate 判：盘前主池本就是昨日档） */}
-        {isAuctionWindow && !auctionDismissed && auctionPreviewVisible({
-          todayIsTradingDay,
-          stateTradeDate: data?.trade_date ?? null,
-          pageDate: date,
-        }) && (
+        {showAuctionPreview ? (
           <AuctionPreviewPanel
             auction={data?.auction_snapshot}
             yesterdayPools={auctionYesterday}
             minutesToOpen={minutesToOpen}
             onDismiss={() => setAuctionDismissed(true)}
+            onPickStock={onPickReviewStock}
+          />
+        ) : (
+          <AuctionArchiveStrip
+            auction={data?.auction_snapshot}
+            stateTradeDate={data?.trade_date ?? null}
+            pageDate={date}
             onPickStock={onPickReviewStock}
           />
         )}
@@ -639,9 +1043,22 @@ export default function IntradayRhythmPage() {
             只用左负边距：右缘收在 main 内容区边缘。若右侧也 -mx，
             吸顶条右溢视口触发整页横向滚动（审查 P2-1；右栏退场前曾因
             收起态 padding 归零而必现，退场后仍保持只左不右的保守形） */}
-        <div className="sticky top-28 z-30 flex items-center justify-between gap-2 -ml-3 xl:-ml-5 px-3 xl:px-5 py-1.5 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800">
+        <div
+          data-export-ignore="true"
+          className="sticky top-28 z-30 flex items-center justify-between gap-2 -ml-3 xl:-ml-5 px-3 xl:px-5 py-1.5 bg-slate-50/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800"
+        >
           {renderStageTabs(tradingPhase.phase)}
-          <span className="ird-tab-hint shrink-0">快照时间 {latestAt}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={toggleCockpitMode}
+              className="px-2.5 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-indigo-400 transition"
+              title="切换双机副屏精简模式（盘中免滚只看核心）与完整盘后全览"
+            >
+              {compactCockpit ? "副屏精简 · 展开全部" : "完整全览 · 切副屏精简"}
+            </button>
+            <span className="ird-tab-hint">快照时间 {latestAt}</span>
+          </div>
         </div>
 
         {/* 下拉式全览（2026-10-12 拍板，回改 9/27 主舞台 tab 模型）：八模块
@@ -663,6 +1080,12 @@ export default function IntradayRhythmPage() {
           <LinkagePlanCheckBar
             refreshTick={planCheckTick}
             chain={sectorChainInput}
+          />
+
+          {/* 昨夜规划实时对照与 Plan A/B1/B2/C 应对条（2026-12-14 Shape B：默认折叠一行，共享 planCheckTick） */}
+          <OvernightPlanSyncBar
+            refreshTick={planCheckTick}
+            onPickStock={onPickReviewStock}
           />
 
           {/* C 新旧板块对照条：续/新/消三色统计+接力率判词（拍板创新C，默认一行可展开）；
@@ -694,51 +1117,86 @@ export default function IntradayRhythmPage() {
         {/* 2026-11-12 用户拍板：资金分层紧跟定格，先锁定主战场，再看全日
             主力/散户分层确认环境；数字键与锚点顺序由 STAGE_TABS 同步。 */}
         <div id={SECTION_ID_OF.curve} className="ird-card w-full scroll-mt-40">
-          <IntradayTierCurve data={data} amount={data?.market_amount ?? null} loading={loading} />
+          <IntradayTierCurve
+            data={data}
+            amount={data?.market_amount ?? null}
+            reversalUnlock={openingSignals?.intraday_reversal_unlock ?? null}
+            loading={loading}
+          />
         </div>
 
-        <div id={SECTION_ID_OF.ladder} className="ird-card w-full scroll-mt-40">
-          <LiveCoreLadder pools={pools} date={date} onPickStock={onPickReviewStock} />
+        {/* 2026-12-10 用户拍板：多空制衡盘中特别版从深钻区「板块轮动热力」里独立出来，紧跟
+            资金分层常驻——副屏精简与完整全览均默认直接可见（不进 DEEP_DIVE_SECTIONS，
+            零点击零展开）；热力卡同日还原为纯热力矩阵，同页不再出现两份制衡雷达。
+            只读防守透镜：组件自带轻量数据管道（仅随 tradeDate / latestSnapshotAt 重拉），
+            不参与任何买卖/仓位/情绪闸链。chip「制衡」/数字键 4 直达 */}
+        <div id={SECTION_ID_OF.balance} className="ird-card w-full scroll-mt-40">
+          <div className="ird-card-head">
+            <span className="ird-title shrink-0">
+              <Scale className="text-rose-600 dark:text-rose-400" />
+              多空制衡 · 盘中特别版
+            </span>
+            <span className="ird-card-head-side text-right">只读防守透镜 · 近 20m 边际拉锯 / 峰值回落（不构成买点）</span>
+          </div>
+          <IntradayBalanceRadar
+            tradeDate={data?.trade_date}
+            latestSnapshotAt={data?.latest_snapshot_at}
+            isLive={Boolean(data?.is_intraday_session)}
+          />
         </div>
 
-        {/* 天眼流（02 天眼流，2026-10-02）：全市场异动事件时间线（数字键 5）；
+        {/* 2026-12-08 Wave C / 2026-12-09 瘦身主包：盘后深钻区在副屏精简模式下默认折叠。
+            仅 SkyeyeFeedPanel 保后台挂载（外层 className="hidden"），持续把天眼异动喂给
+            publishBroadcastEvents 不断播；天梯 / 热力 / 12日情绪三个深钻区改为条件
+            卸载——彻底消除精简模式隐藏态下的无效渲染与情绪面板 getOpeningDashboard(date)
+            重请求（数字键/chip 滚入时由 scrollToStage 先展开再滚）。块序不变：
+            天梯 → 天眼 → 热力 → 情绪（= STAGE_TABS 序 = 数字键 5-8）。
+            2026-12-11 方案 A：节奏带挂载下线（竞价留档 → AuctionArchiveStrip，
+            rhythm_summary 导读与板块下钻 → IntradaySectorHeatmap） */}
+        {compactCockpit && (
+          <button
+            type="button"
+            data-export-ignore="true"
+            onClick={toggleCockpitMode}
+            className="w-full py-2.5 px-4 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white/70 dark:bg-slate-900/60 hover:border-indigo-400 text-xs font-semibold text-slate-600 dark:text-slate-300 transition text-center"
+          >
+            副屏精简模式 · 已折叠盘后深钻区（天梯 / 天眼全量 / 热力 / 12日情绪，天眼与播报仍在后台实时运行）——点击展开全部
+          </button>
+        )}
+
+        {!compactCockpit && (
+          <div id={SECTION_ID_OF.ladder} className="ird-card w-full scroll-mt-40">
+            <LiveCoreLadder pools={pools} date={date} onPickStock={onPickReviewStock} />
+          </div>
+        )}
+
+        {/* 天眼流（02 天眼流，2026-10-02）：全市场异动事件时间线（数字键 6）；
             零上游纯读本地表，数据获取跟随本页刷新节奏（60s 轮询 + 手动刷新
-            manualTick）；数字键与渲染序由 STAGE_TABS 同步 */}
-        <div id={SECTION_ID_OF.skyeye} className="ird-card w-full scroll-mt-40">
+            manualTick）；数字键与渲染序由 STAGE_TABS 同步。精简模式下仅隐藏不卸载（保活喂播报） */}
+        <div id={SECTION_ID_OF.skyeye} className={compactCockpit ? "hidden" : "ird-card w-full scroll-mt-40"}>
           <SkyeyeFeedPanel
             date={date}
             todayIsTradingDay={todayIsTradingDay}
             refreshTick={manualTick}
             onPickStock={onPickReviewStock}
+            onEvents={onSkyeyeEvents}
           />
         </div>
 
-        {/* 节奏带（数字键 6）：阵营结构随时间演化 */}
-        <div id={SECTION_ID_OF.band} className="ird-card w-full scroll-mt-40">
-          <IntradayStateBand
-            data={data}
-            loading={loading}
-            tradeDate={date}
-            onSelect={(sector, family) => {
-              // 板块下钻深链形态不变（/?sector=…&family=…#decision-workbench），
-              // 改客户端导航：主页挂载 effect 读参选中判词板块，
-              // useDeferredHashScroll 按 hash 滚到工作台锚点
-              const params = new URLSearchParams({ sector });
-              if (family) params.set("family", family);
-              router.push(`/?${params.toString()}#decision-workbench`);
-            }}
-          />
-        </div>
+        {!compactCockpit && (
+          <>
+            {/* 板块轮动热力（2026-10-14 C案）：天眼之后、情绪之前；chip「热力」/数字键 7
+                直达。2026-12-11 方案 A：承接节奏带两项唯一资产——rhythm_summary「全天节奏」
+                导读（与 10m 网格矩阵同吃 timeline）与行名点击下钻判词工作台 */}
+            <div id={SECTION_ID_OF.heatmap} className="ird-card w-full scroll-mt-40">
+              <IntradaySectorHeatmap data={data} loading={loading} onSelect={onSelectHeatmapSector} />
+            </div>
 
-        {/* 板块轮动热力（2026-10-14 C案）：2026-11-12 模块序调整后仍保持
-            节奏带之后、情绪之前；chip「热力」/数字键 7 直达 */}
-        <div id={SECTION_ID_OF.heatmap} className="ird-card w-full scroll-mt-40">
-          <IntradaySectorHeatmap data={data} loading={loading} />
-        </div>
-
-        <div id={SECTION_ID_OF.sentiment} className="ird-card w-full scroll-mt-40">
-          <IntradaySentimentPanel date={date} pools={pools} sharedPrevPool={sharedPrevPool} />
-        </div>
+            <div id={SECTION_ID_OF.sentiment} className="ird-card w-full scroll-mt-40">
+              <IntradaySentimentPanel date={date} pools={pools} />
+            </div>
+          </>
+        )}
       </main>
     </div>
   );

@@ -132,24 +132,34 @@ def note_has_redline(note: str | None) -> bool:
 def screener_t1_stats(conn, screener_id: int) -> dict:
     """该器现行代 T+1 超额战绩：{all:{n,win,med}, regimes:{档:{n,win,med}}}。
 
-    样本口径与 regime_stats.screener_regime_stats 同（settled+剔一字+剔旧规/
-    影子，单源 screener_metrics.in_scope），差异仅在用 next_day_excess_pct
-    （T+1）而非 end_excess_pct（终局）——双口径是否统一待拍板，已在
-    接口层显式标注 exit_basis，禁止顺手切换。
+    2026-12-08 进化审 Wave 3：存在 scan_batches 表时仅计 sample_kind='live'
+    （剔除 rebuilt 回填污染），并与 screener_metrics.in_scope 保持单源一致。
     """
     import regime_stats
-    from screener_metrics import in_scope
+    from screener_metrics import has_scan_batches_table, in_scope
 
-    rows = conn.execute(
-        """SELECT pick_date, next_day_excess_pct, settled, unbuyable, note
-           FROM screener_picks WHERE screener_id=?""",
-        (screener_id,),
-    ).fetchall()
+    use_batches = has_scan_batches_table(conn)
+    if use_batches:
+        rows = conn.execute(
+            """SELECT p.pick_date, p.next_day_excess_pct, p.settled, p.unbuyable, p.note,
+                      COALESCE(b.sample_kind, 'none') AS sample_kind
+               FROM screener_picks p
+               LEFT JOIN scan_batches b
+                 ON b.screener_id = p.screener_id AND b.pick_date = p.pick_date
+               WHERE p.screener_id=?""",
+            (screener_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT pick_date, next_day_excess_pct, settled, unbuyable, note
+               FROM screener_picks WHERE screener_id=?""",
+            (screener_id,),
+        ).fetchall()
     bench = regime_stats._load_bench()
     all_values: list[float] = []
     buckets: dict[str, list[float]] = {}
     for row in rows:
-        if not in_scope(row):
+        if not in_scope(row, require_live=use_batches):
             continue
         value = row["next_day_excess_pct"]
         if value is None:

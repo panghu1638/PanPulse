@@ -98,43 +98,42 @@ describe("default application view", () => {
 
   it("replaces the mainline card strip with the family battle map", () => {
     const dashboard = readFileSync(new URL("../components/MarketHeatDashboard.tsx", import.meta.url), "utf8");
+    const cockpit = readFileSync(new URL("../components/market-heat/cockpit/OverviewCockpitWorkspace.tsx", import.meta.url), "utf8");
     const nav = readFileSync(new URL("../components/market-heat/MarketSectionNav.tsx", import.meta.url), "utf8");
     const battleMap = readFileSync(new URL("../components/market-heat/MainlineBattleMap.tsx", import.meta.url), "utf8");
     const model = readFileSync(new URL("../components/market-heat/mainlineBattleModel.ts", import.meta.url), "utf8");
 
     expect(nav).not.toContain('href="#sector-mainline-radar"');
-    // 9/6 scrollspy 改 ANCHORS 数组渲染，锚点断言随形态精确对齐（雷达仍禁入导航）
-    expect(nav).toContain('["decision-workbench", "主线决策"]');
+    // 2026-12-09 Wave 2：02 收编为统一终端工作区，主线沙盘进主画布 Tab（雷达仍禁入导航）
+    expect(nav).toContain('["decision-workbench", "终端工作区"]');
     expect(nav).not.toContain('["sector-mainline-radar"');
-    expect(dashboard).toContain("<MainlineBattleMap");
+    expect(cockpit).toContain("<MainlineBattleMap");
     expect(dashboard).toContain("workbench={workbenchBySector}");
     expect(dashboard).toContain("buildMainlineBattleCards({");
     expect(dashboard).toContain("      limitUpStocks,");
     expect(dashboard).toContain("      brokenStocks: limitBrokenStocks,");
     expect(dashboard).not.toContain("SectorMainlineRadarSummary");
     expect(dashboard).toContain("<SectorMainlineRadarDetails");
-    expect(battleMap).toContain('id="sector-mainline-radar"');
+    expect(battleMap).toContain('sectionId = "sector-mainline-radar"');
     // 2026-10-17 联审：传导证据链下线（信息与沙盘卡片重复，用户无阅读价值）
     expect(battleMap).not.toContain("传导证据链");
     expect(model).toContain("buildMainlineBattleCards");
     expect(model).not.toContain("buildMainlineTransmissionChains");
-    expect(dashboard).toContain('<div className="market-layer-head"><span>02</span><h2>主线决策</h2>');
+    expect(dashboard).toContain('id="decision-workbench"');
     expect(dashboard).toContain('<div className="market-layer-head"><span>03</span><h2>证据与筛选</h2>');
   });
 
-  it("switches between decision visualizations instead of stacking duplicate views", () => {
+  it("converges decision workbench onto BalanceBubbles single view (2026-12-09 方案 B)", () => {
     const source = readFileSync(new URL("../components/market-heat/DecisionWorkbench.tsx", import.meta.url), "utf8");
 
-    expect(source).toContain('type DecisionView = "quadrant" | "stages"');
-    expect(source).toContain('useState<DecisionView>("quadrant")');
-    expect(source).toContain('aria-label="决策视图"');
-    expect(source).toContain('decisionView === "quadrant"');
-    expect(source).toContain("<QuadrantChart");
-    expect(source).toContain("<DecisionMap");
+    expect(source).toContain("<BalanceBubbles");
+    expect(source).toContain("板块决策视图 · 多空制衡");
+    expect(source).not.toContain("<QuadrantChart");
+    expect(source).not.toContain("<DecisionMap");
     expect(source).not.toContain("<h2>赚钱效应版图</h2>");
   });
 
-  it("execution sector list removed (2026-10-17 联审)：可执行细分板块清单整面板下线，四象限/阶段图+下钻承担浏览", () => {
+  it("execution sector list removed (2026-10-17 联审)：可执行细分板块清单整面板下线，多空制衡+下钻承担浏览", () => {
     const workbench = readFileSync(new URL("../components/market-heat/DecisionWorkbench.tsx", import.meta.url), "utf8");
     const dashboard = readFileSync(new URL("../components/MarketHeatDashboard.tsx", import.meta.url), "utf8");
 
@@ -142,7 +141,7 @@ describe("default application view", () => {
     expect(workbench).not.toContain("搜索板块 / 板块代码 / ETF");
     expect(workbench).not.toContain("<SectorTable");
     // 决策视图与下钻仍在
-    expect(workbench).toContain("<QuadrantChart");
+    expect(workbench).toContain("<BalanceBubbles");
     expect(workbench).toContain("<SelectedSector");
     // 表格相关的死 state 不留
     expect(dashboard).not.toContain("showAllDecisionRows");
@@ -164,46 +163,46 @@ describe("default application view", () => {
     expect(types).toContain("verdict_audit?");
   });
 
-  it("keeps the tomorrow-verification drawer expanded by default and removes repeated verdict content", () => {
+  it("inlines risk anchor and tomorrow verification into HUD and VerdictHeroStrip (2026-12-09 Wave 1)", () => {
     const dashboard = readFileSync(new URL("../components/MarketHeatDashboard.tsx", import.meta.url), "utf8");
+    const hud = readFileSync(new URL("../components/market-heat/today/MarketTacticalHud.tsx", import.meta.url), "utf8");
+    const hero = readFileSync(new URL("../components/market-heat/VerdictHeroStrip.tsx", import.meta.url), "utf8");
     const readout = readFileSync(new URL("../components/market-heat/MarketReadout.tsx", import.meta.url), "utf8");
 
-    // 2026-11-04 用户拍板：风险与明日验证默认展开，仍可手动收起
-    expect(dashboard).toContain("const [verdictDetailOpen, setVerdictDetailOpen] = useState(true);");
-    // 判词结论上移后，layer-head 描述按实际阅读顺序更新
-    expect(dashboard).toContain("<em>今日结论 · 当下打法 · 盘面数据 · 情绪罗盘</em>");
-    expect(dashboard).toContain("风险与明日验证");
+    // 2026-12-09 Wave 1：风险锚点与明日只验证三件事直嵌 01 紧凑战术 HUD 与判词卡底栏
+    expect(dashboard).not.toContain("verdict-detail-drawer");
+    expect(dashboard).toContain("<MarketTacticalHud");
+    expect(hud).toContain("风险锚点");
+    expect(hud).toContain("明日3验证");
+    expect(hero).toContain("verdict-readout-inline");
+    expect(hero).toContain("风险锚点");
+    expect(hero).toContain("明日只验证三件事");
     expect(readout).not.toContain("market-readout-verdict");
     expect(readout).not.toContain("headline");
     expect(readout).not.toContain("市场广度");
     expect(readout).not.toContain("成交变化");
-    // 2026-08-30 R3：涨停扩散/跌停总量数字行已删——与 KPI 卡「涨停与接力」「亏钱
-    // 效应」同口径同数双显，抽屉只留 KPI 没有的风险锚点与明日验证
     expect(readout).not.toContain("涨停扩散");
     expect(readout).not.toContain("跌停总量");
     expect(readout).not.toContain("market-readout-deltas");
   });
 
   it("keeps low-frequency market history and evidence behind collapsed drawers", () => {
-    const dashboard = readFileSync(new URL("../components/MarketHeatDashboard.tsx", import.meta.url), "utf8");
+    const hud = readFileSync(new URL("../components/market-heat/today/MarketTacticalHud.tsx", import.meta.url), "utf8");
     const technologyFlow = readFileSync(new URL("../components/market-heat/TechnologyFlowPanel.tsx", import.meta.url), "utf8");
     const styles = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 
-    expect(dashboard).toContain('className="market-heat-history-drawer"');
-    expect(dashboard).toContain("历史检验 · 近20日脉搏与判词验收");
-    // 板块级判词验收卡已随 2026-10-17 联审下线（后端字段保留）；
-    // 低频历史仍收在 01 区折叠抽屉里
-    expect(dashboard).toContain("<MarketPulseStrip");
-    expect(dashboard).toContain("<VerdictAuditCard");
+    expect(hud).toContain("tactical-hud-drawer");
+    expect(hud).toContain("历史检验 · 近20日脉搏与判词验收");
+    // 低频历史仍收在 01 战术 HUD 折叠抽屉里（默认收起）
+    expect(hud).toContain("<MarketPulseStrip");
+    expect(hud).toContain("<VerdictAuditCard");
     expect(technologyFlow).not.toContain('id="industry-heat"');
-    expect(technologyFlow).toContain('open={!error && !loading && data != null}');
+    // 2026-12-10：九类行业去向去壳后仅余 10 行，改为受控默认摊开（可随时折叠）
+    expect(technologyFlow).not.toContain('open={!error && !loading && data != null}');
     expect(technologyFlow).toContain('className="market-heat-panel-head compact market-heat-collapsible-summary"');
-    // 板块列元信息必须可换行：单行+ellipsis 会把行尾动态/同族/名额chip硬切（8/22实测）
     expect(styles).not.toContain(".market-heat-table td:first-child small { display: block; margin-top: 2px; max-width: 280px; overflow: hidden");
     expect(styles).toContain(".market-heat-history-drawer");
     expect(styles).toContain(".market-heat-collapsible");
-    // 折叠标题必须左对齐：▸ 箭头伪元素是 flex 项，标题 div 不占满剩余空间时
-    // 会被 space-between 推到右侧/中间（行业热力曾偏移 749px）
     expect(styles).toContain(
       ".market-heat-collapsible > .market-heat-collapsible-summary > div:first-child { min-width: 0; flex: 1 1 auto; }",
     );
@@ -227,15 +226,16 @@ describe("default application view", () => {
   });
 
   it("flags strong breadth on shrinking volume as a warning", () => {
-    const dashboard = readFileSync(new URL("../components/MarketHeatDashboard.tsx", import.meta.url), "utf8");
+    const hudModel = readFileSync(new URL("../components/market-heat/today/tacticalHudModel.ts", import.meta.url), "utf8");
     const styles = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 
-    expect(dashboard).toContain("lowVolumeStrongBreadth");
-    expect(dashboard).toContain('tone={lowVolumeStrongBreadth ? "warn"');
+    expect(hudModel).toContain("lowVolumeStrongBreadth");
+    expect(hudModel).toContain('tone: lowVolumeStrongBreadth\n        ? "warn"');
+    expect(styles).toContain(".hud-kpi.tone-warn");
     expect(styles).toContain(".market-heat-kpi.warn");
   });
 
-  it("keeps the ladder and hot money in section navigation (2026-11-04)", () => {
+  it("keeps the ladder and hot money in section navigation (2026-12-09 Wave 2)", () => {
     const dashboard = readFileSync(new URL("../components/MarketHeatDashboard.tsx", import.meta.url), "utf8");
     const nav = readFileSync(new URL("../components/market-heat/MarketSectionNav.tsx", import.meta.url), "utf8");
 
@@ -244,10 +244,7 @@ describe("default application view", () => {
     expect(nav).not.toContain("盘中节奏");
     expect(dashboard).not.toContain('  "intraday-rhythm",');
     expect(dashboard).toContain('"rotation-monitor",');
-    // 2026-08-22 导航扩充：涨停梯队进导航（板块雷达经拍板撤下，锚点仍保留供
-    // 02 区「全量证据↓/看领涨成分股」按钮直达），锚点须同步进白名单防静默忽略
-    // 9/6 scrollspy 改 ANCHORS 数组渲染，断言随形态对齐
-    expect(nav).toContain('["market-leaders", "涨停梯队"]');
+    expect(nav).toContain('["market-leaders", "梯队图谱"]');
     expect(nav).not.toContain('<a href="#sector-radar-evidence">');
     expect(dashboard).toContain('"market-leaders",');
   });
@@ -291,35 +288,40 @@ describe("default application view", () => {
     expect(dashboard).not.toContain("industryRotation=");
     expect(source).toContain("<IndustryDrilldown group={group} />");
     expect(source).toContain("industryRankText(group)");
-    expect(source).toContain("风格轮动 · 多向监测");
-    expect(source).toContain("风险偏好指数管仓位");
-    expect(source).toContain("九类阵营分布看资金去向");
+    // 2026-12-10 进化审「去壳留核」：风格轮动面板只留九类行业资金去向一份（九类阵营分布 + 组内细分）
+    expect(source).toContain("九类行业资金去向 · 互斥全A口径");
+    expect(source).toContain("资金阵营分布");
+    expect(source).toContain('aria-label="九类资金阵营分布"');
     // 今日热点线已删（2026-08-30 R2）：与板块明细表消费同一份
     // direct_sector_funds.items，top5 概念板的名称+净额+状态在下方全量表逐行
     // 重现，同屏双显
     expect(dashboard).not.toContain("<HotConceptLines");
     expect(existsSync(new URL("../components/market-heat/HotConceptLines.tsx", import.meta.url))).toBe(false);
-    expect(source).toContain("科技初步占优");
-    expect(source).toContain("风格差值");
-    expect(source).toContain("标准化强度");
-    expect(source).toContain("切换频率");
+    // 2026-12-10 卸载项：多向监测标题、20日强度曲线（ECharts/状态色带）、评分摘要五格、双篮子与 ETF 注记
+    expect(source).not.toContain("风格轮动 · 多向监测");
+    expect(source).not.toContain("20日风格强度曲线");
+    expect(source).not.toContain("stateBands");
+    expect(source).not.toContain("rotation-baskets");
+    expect(source).not.toContain("科技初步占优");
+    expect(source).not.toContain("价值篮子");
+    expect(source).not.toContain("风险偏好指数管仓位");
+    expect(source).not.toContain("风格差值");
+    expect(source).not.toContain("标准化强度");
+    expect(source).not.toContain("切换频率");
     // 风格引擎验收卡（style-audit）随 2026-10-11 总览精简 R5 退出日常盘面：
     // 历史命中率/逐笔验收不再出现在总览，后端 API 与 client 保留
     expect(source).not.toContain("style-audit-card");
     // 盘中阵营行随 2026-11-03 总览全收盘口径删除
     expect(source).not.toContain("rotation-basket-intraday");
-    expect(source).toContain("stateBands");
-    expect(source).toContain("ETF验证");
-    expect(source).toContain("ETF只作辅助确认，不决定风格状态；价值篮子≠避险，仓位看风险偏好指数。");
-    // 2026-10-15 风格面板升级：防守→价值侧，风险偏好指数 + 九类阵营分布上线，
-    // 第三出口分流退役（确认条件从未触发、groups 前端不渲染）
-    expect(source).toContain("价值篮子");
-    expect(source).toContain("风险偏好");
-    expect(source).toContain("资金阵营分布");
+    expect(source).not.toContain("ETF验证");
+    expect(source).not.toContain("ETF只作辅助确认，不决定风格状态；价值篮子≠避险，仓位看风险偏好指数。");
+    // 2026-10-15 风格面板升级：防守→价值侧命名，第三出口分流退役（确认条件从未触发、groups 前端不渲染）
     expect(source).not.toContain("防守篮子");
     expect(source).not.toContain("防守强度");
     expect(source).not.toContain("第三出口分流");
-    expect(source).toContain("防守组成");
+    // 「防守组成·行业口径表」早在 2026-08-22 删除：旧断言 toContain 只是撞上了组件注释里的
+    // 同名说明（意外通过），2026-12-10 去壳后注释一并清掉，此处改为锁定其确实不在
+    expect(source).not.toContain("防守组成");
     expect(source).not.toContain("相对赢家");
     expect(source).not.toContain("科技进攻 vs 防守风格");
     expect(source).not.toContain("科技 vs 防守 · 7日资金跷跷板");
@@ -341,8 +343,9 @@ describe("default application view", () => {
 
   it("keeps evidence and screening as a vertical information flow", () => {
     const dashboard = readFileSync(new URL("../components/MarketHeatDashboard.tsx", import.meta.url), "utf8");
+    const cockpit = readFileSync(new URL("../components/market-heat/cockpit/OverviewCockpitWorkspace.tsx", import.meta.url), "utf8");
     const rotationIndex = dashboard.indexOf("<TechnologyFlowPanel");
-    const ladderIndex = dashboard.indexOf("<MarketCoreLadder");
+    const cockpitIndex = dashboard.indexOf("<OverviewCockpitWorkspace");
     const hotMoneyIndex = dashboard.indexOf("<HotMoneyPanel");
 
     expect(dashboard).not.toContain('type EvidenceView = "decision" | "stocks" | "market"');
@@ -351,9 +354,10 @@ describe("default application view", () => {
     // 热点细分面板已并入 SelectedSector（判词下钻成分股），独立面板不再存在
     expect(dashboard).not.toContain("<DetailedBoardExplorer");
     expect(rotationIndex).toBeGreaterThan(-1);
-    // 2026-11-04 03 重做（D2）：涨停梯队并入 01；龙虎榜恢复常驻 03 证据区尾部
-    expect(ladderIndex).toBeGreaterThan(-1);
-    expect(ladderIndex).toBeLessThan(dashboard.indexOf('id="decision-workbench"'));
+    // 2026-12-09 Wave 2：涨停梯队收编 02 终端工作区 Tab，位于 03 证据区之前；龙虎榜常驻 03 尾部折叠抽屉
+    expect(cockpit).toContain("<MarketCoreLadder");
+    expect(cockpitIndex).toBeGreaterThan(-1);
+    expect(cockpitIndex).toBeLessThan(dashboard.indexOf('id="evidence"'));
     expect(hotMoneyIndex).toBeGreaterThan(dashboard.indexOf('id="evidence"'));
     expect(hotMoneyIndex).toBeGreaterThan(dashboard.indexOf("<SectorMainlineRadarDetails"));
   });
@@ -364,10 +368,14 @@ describe("default application view", () => {
     expect(dashboard).not.toContain('import LowPositionEtfPanel from "./market-heat/LowPositionEtfPanel"');
     expect(dashboard).not.toContain("<LowPositionEtfPanel");
     expect(dashboard).not.toContain('"low-repair"');
-    expect(dashboard).toContain("getLowPositionEtfs");
+    // 2026-12-10 进化审：/low-etfs 停拉（判词工作台自带 etf_code/recent_etf_flow_yi，实测 58/58 vs 0 条），
+    // 总览不再声明修复雷达资源；buildDecisionItems 第 3 参恒为 null，ETF 入口集合改由 decisionItems 的 etfCode 派生
+    expect(dashboard).not.toContain("getLowPositionEtfs");
+    expect(dashboard).not.toContain("lowEtf.load");
+    expect(dashboard).not.toContain("lowEtf");
     expect(dashboard).toContain("void loadEvidence(data.trade_date)");
-    expect(dashboard).toContain("lowEtf.load(tradeDate)");
-    expect(dashboard).toContain("data?.sector_flow_validation || [], technologyFlowData, lowEtf.data");
+    expect(dashboard).toContain("data?.sector_flow_validation || [], technologyFlowData, null, null, workbenchBySector");
+    expect(dashboard).toContain("decisionItems.filter((item) => item.etfCode).map((item) => item.sector)");
     expect(dashboard).toContain('navigateToPageAnchor("decision-workbench")');
   });
 });

@@ -77,9 +77,9 @@ const read = (rel: string) =>
   readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
 
 describe("总览挂载守卫（源码断言，拍板3 三件套）", () => {
-  it("MarketHeatDashboard 接线：联动收盘档并入雷达明细表（R2 板块表合并），换日重挂", () => {
+  it("MarketHeatDashboard 接线：联动收盘档并入雷达明细表（R2 板块表合并）且随 03 证据区真懒加载，换日重挂", () => {
     const src = read("../components/MarketHeatDashboard.tsx");
-    expect(src).toContain("useLinkageFundRadar(date)");
+    expect(src).toContain("useLinkageFundRadar(date, evidenceActivated)");
     expect(src).toContain("<LinkageEvidenceBar");
     expect(src).toContain("linkage={linkageBoard}");
     expect(src).toContain("stockDrillAvailable={linkageStockDrillAvailable}");

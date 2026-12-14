@@ -656,7 +656,7 @@ async def run_dragon_tiger_scheduler(stop_event: asyncio.Event) -> None:
                         "dragon_tiger_scheduler filled=%s evaluated=%s watch_recorded=%s watch_evaluated=%s",
                         filled, evaluated, watch_recorded, watch_evaluated,
                     )
-                scheduler_health.record_success("dragon_tiger")
+                await asyncio.to_thread(scheduler_health.record_success, "dragon_tiger")
         except asyncio.CancelledError:
             raise
         except Exception as exc:

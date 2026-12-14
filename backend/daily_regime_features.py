@@ -25,6 +25,11 @@
   pre_holiday_day       节前第N日（1=休市前最后交易日；非窗口 NULL）
   next_index_pct        次日沪深300涨跌（滞后回填）
   next_open_reception   次日首桶承接（滞后回填）
+  --- 2026-12-10 实证法庭只读 shadow 特征（单源取自 sector_balance_timeline，只攒样本不入闸） ---
+  sync_fade_20m_triggered  当日是否出现「20m 全市场同步普吐」（1/0；有效帧不足或收盘帧不可用为 NULL）
+  sync_fade_20m_time       首次触发时点（HH:MM）
+  sync_fade_20m_fwd_pct    触发时点→15:00 纯行业公共板块均涨跌（describe 性，非可交易收益）
+  weight_growth_tear_pct   15:00 纯行业口径 权重均涨 − 成长均涨
 """
 
 from __future__ import annotations
@@ -35,13 +40,29 @@ from contextlib import closing
 from datetime import datetime
 
 import tushare_client as tc
+import db
 from db import get_conn
+import sector_balance_timeline
 
 logger = logging.getLogger(__name__)
 
 BENCHMARK = "000300.SH"
 # 节前窗口：距下一个休市日的交易日数计入（1=最后交易日，最多看5日）
 PRE_HOLIDAY_WINDOW = 5
+
+# 2026-12-10 实证法庭 4 个只读 shadow 列（预注册见 sector_balance_timeline 模块头）
+SHADOW_FEATURE_KEYS: tuple[str, ...] = (
+    "sync_fade_20m_triggered",
+    "sync_fade_20m_time",
+    "sync_fade_20m_fwd_pct",
+    "weight_growth_tear_pct",
+)
+_SHADOW_COLUMNS: dict[str, str] = {
+    "sync_fade_20m_triggered": "INTEGER",
+    "sync_fade_20m_time": "TEXT",
+    "sync_fade_20m_fwd_pct": "REAL",
+    "weight_growth_tear_pct": "REAL",
+}
 
 _CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS daily_regime_features (
@@ -59,6 +80,10 @@ CREATE TABLE IF NOT EXISTS daily_regime_features (
   pre_holiday_day INTEGER,
   next_index_pct REAL,
   next_open_reception INTEGER,
+  sync_fade_20m_triggered INTEGER,
+  sync_fade_20m_time TEXT,
+  sync_fade_20m_fwd_pct REAL,
+  weight_growth_tear_pct REAL,
   updated_at TEXT NOT NULL
 )
 """
@@ -66,6 +91,8 @@ CREATE TABLE IF NOT EXISTS daily_regime_features (
 
 def _ensure_table(conn) -> None:
     conn.execute(_CREATE_SQL)
+    # 存量库补列：老表没有 4 个 shadow 列时 ALTER 补齐（新建表已含，ensure_columns 自动跳过）
+    db.ensure_columns(conn, "daily_regime_features", _SHADOW_COLUMNS)
     conn.commit()
 
 
@@ -180,6 +207,14 @@ def build_daily_features(td_iso: str) -> dict:
             "SELECT trade_date, amount_yi FROM market_pulse_history ORDER BY trade_date",
         ).fetchall()
 
+        # 2026-12-10 实证法庭只读 shadow 特征：单源复用 26 档板块时序，异常容错置 None
+        # （宽表容忍缺档不抛错；shadow 列缺失不得拖垮整行日特征落库）。
+        try:
+            shadow = sector_balance_timeline.compute_daily_balance_shadow_features(conn, td_iso)
+        except Exception:
+            logger.exception("daily_features_balance_shadow_failed date=%s", td_iso)
+            shadow = {}
+
     open_reception = open_reception_width(td_iso, "up")
     close_width = int(snap["total"]) if snap else None
     top_streak = None
@@ -230,18 +265,22 @@ def build_daily_features(td_iso: str) -> dict:
         "own_index_pct": idx["pct"] if idx else None,
         "next_index_pct": None,
         "next_open_reception": None,
+        **{key: shadow.get(key) for key in SHADOW_FEATURE_KEYS},
     }
 
 
 def upsert_features(conn, features: dict) -> None:
+    # 18 列 + updated_at（含 2026-12-10 的 4 个只读 shadow 列）
     conn.execute(
         """
         INSERT INTO daily_regime_features
           (trade_date, open_reception, intraday_rally_pct, close_width, top_streak,
            amount_yi, vol_ratio, promotion_rate, main_net_yi, morning_peak_yi,
            tail_giveback_pct, pre_holiday_day, next_index_pct, next_open_reception,
+           sync_fade_20m_triggered, sync_fade_20m_time, sync_fade_20m_fwd_pct,
+           weight_growth_tear_pct,
            updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now','localtime'))
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now','localtime'))
         ON CONFLICT(trade_date) DO UPDATE SET
           open_reception=excluded.open_reception,
           intraday_rally_pct=excluded.intraday_rally_pct,
@@ -254,6 +293,10 @@ def upsert_features(conn, features: dict) -> None:
           pre_holiday_day=excluded.pre_holiday_day,
           next_index_pct=COALESCE(daily_regime_features.next_index_pct, excluded.next_index_pct),
           next_open_reception=COALESCE(daily_regime_features.next_open_reception, excluded.next_open_reception),
+          sync_fade_20m_triggered=excluded.sync_fade_20m_triggered,
+          sync_fade_20m_time=excluded.sync_fade_20m_time,
+          sync_fade_20m_fwd_pct=excluded.sync_fade_20m_fwd_pct,
+          weight_growth_tear_pct=excluded.weight_growth_tear_pct,
           updated_at=excluded.updated_at
         """,
         tuple(features.get(k) for k in (
@@ -261,6 +304,7 @@ def upsert_features(conn, features: dict) -> None:
             "top_streak", "amount_yi", "vol_ratio", "promotion_rate", "main_net_yi",
             "morning_peak_yi", "tail_giveback_pct", "pre_holiday_day",
             "next_index_pct", "next_open_reception",
+            *SHADOW_FEATURE_KEYS,
         )),
     )
 

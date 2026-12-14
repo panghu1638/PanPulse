@@ -657,7 +657,7 @@ class HoldingDisciplineGateTests(unittest.TestCase):
         self.assert400(ctx, "防守价")
 
     def test_stop_raised_or_kept_allowed(self):
-        self._insert("2026-11-04", stop=9.5)
+        self._insert("2026-11-04", stop=9.5, entry_date="2026-11-05")
         with self._no_kline():
             saved = self._post(self._hold(stop_price=9.5))
             self.assertEqual(saved["stop_price"], 9.5)
@@ -783,8 +783,8 @@ class HoldingDisciplineGateTests(unittest.TestCase):
 
     def test_time_stop_counts_stock_kline_days_inclusive(self):
         # 11-03/11-04 停牌：持有交易日只按个股 K 线计 = 1（含买入日）< 2 → 放行；
-        # 买入日之前的 K 线不计入
-        bars = _bars(("2026-11-02", 10.4), ("2026-11-05", 9.0))
+        # 买入日之前的 K 线不计入（收盘 9.8 低于成本 10.0 但高于防守价 9.5 且未达 5% 止损）
+        bars = _bars(("2026-11-02", 10.4), ("2026-11-05", 9.8))
         with self._kline(bars):
             saved = self._post(self._hold(entry_date="2026-11-03"))
         self.assertEqual(saved["next_action"], "hold")

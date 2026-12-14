@@ -188,7 +188,7 @@ async def run_limit_pool_archive_scheduler(stop_event: asyncio.Event) -> None:
                             logger.info("digest_grouping_audit_report=%s", report)
                     except Exception:
                         logger.exception("digest_grouping_audit_report_failed date=%s", compact)
-                scheduler_health.record_success("limit_pool_archive")
+                await asyncio.to_thread(scheduler_health.record_success, "limit_pool_archive")
         except asyncio.CancelledError:
             raise
         except Exception as exc:

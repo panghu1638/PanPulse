@@ -431,10 +431,64 @@ def _weekday_span(start_iso: str, end_iso: str) -> int:
     )
 
 
-def _server_holding_bars(symbol: str, review_date: str, span: int) -> list[dict]:
-    """服务端自取个股日 K（≤ 复盘日）：现价=最后一根收盘，持有交易日按 K 线日计。
+def _symbol_core(symbol: str) -> str:
+    """剥离空白与 .SH/.SZ/.BJ 后缀，得到稳定标的核（防 600519 与 600519.SH 断基线）。"""
+    clean = str(symbol or "").strip().upper()
+    if "." in clean:
+        head, tail = clean.rsplit(".", 1)
+        if tail in ("SH", "SZ", "BJ") and head.isdigit() and len(head) == 6:
+            return head
+    return clean
 
-    取数异常/空档/无收盘一律 400（fail-closed），不信任请求体任何价格字段。"""
+
+def _symbol_variants(symbol: str) -> tuple[str, ...]:
+    """返回同标的可能落库的代码变体集合（兼容裸 6 位与带市场后缀历史记录）。"""
+    raw = str(symbol or "").strip()
+    core = _symbol_core(raw)
+    variants: list[str] = []
+    for item in (raw, raw.upper(), core):
+        if item and item not in variants:
+            variants.append(item)
+    if core.isdigit() and len(core) == 6:
+        for suffix in (".SH", ".SZ", ".BJ"):
+            v = f"{core}{suffix}"
+            if v not in variants:
+                variants.append(v)
+    return tuple(variants) or (raw,)
+
+
+def _active_holding_baselines(conn, symbol: str, review_date: str) -> list[dict]:
+    """取本笔连续持仓期间（严格晚于最近一次 exited）的全部 holding 基线行。
+
+    2026-12-08 进化审 Wave 2：
+    - 同时匹配 6 位代码与带后缀变体（堵 symbol 加/去 .SH 断基线绕过）；
+    - 以 position_status='exited' 作为一笔交易终结标志，穿插的 watch 行不洗白前日 holding 基线。
+    """
+    variants = _symbol_variants(symbol)
+    placeholders = ",".join("?" for _ in variants)
+    rows = conn.execute(
+        f"""SELECT id, review_date, position_status, stop_price, initial_stop_price,
+                   max_holding_days, entry_date, holding_cost
+            FROM reviews
+            WHERE symbol IN ({placeholders}) AND review_date <= ?
+            ORDER BY review_date DESC, id DESC""",
+        (*variants, review_date),
+    ).fetchall()
+    baselines: list[dict] = []
+    for row in rows:
+        status = row["position_status"]
+        if status == "exited":
+            break
+        if status == "holding":
+            baselines.append(dict(row))
+    return baselines
+
+
+def _server_holding_bars(symbol: str, review_date: str, span: int) -> list[dict]:
+    """服务端自取个股日 K（≤ 复盘日）：现价=复盘当日收盘，持有交易日按 K 线日计。
+
+    取数异常/空档/缺少复盘当日收盘一律 400（fail-closed），不信任请求体任何价格字段，
+    且严禁拿前一日收盘价冒充当日现价。"""
     try:
         bars = get_kline(symbol, days=max(span, 1) + 5, date_iso=review_date) or []
     except Exception:
@@ -444,24 +498,32 @@ def _server_holding_bars(symbol: str, review_date: str, span: int) -> list[dict]
     if not bars or _raw_float(bars[-1].get("close")) is None:
         raise HTTPException(
             status_code=400,
-            detail="行情数据不可用，无法核验时间止损/向下补仓，持有/加仓暂不放行（fail-closed）",
+            detail="行情数据不可用，无法核验持仓纪律（止损/补仓/时间止损），暂不放行（fail-closed）",
+        )
+    last_bar_date = str(bars[-1].get("date") or "")
+    if last_bar_date != review_date:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"尚未获取到 {review_date} 当日收盘 K 线（最新仅到 {last_bar_date}），"
+                "严禁借前日收盘核验持仓纪律，暂不放行（fail-closed）"
+            ),
         )
     return bars
 
 
 def _validate_holding_discipline(conn, data: dict, symbol: str, review_date: str) -> None:
-    """持仓纪律服务端闸（宪法第 1 节，POST/PUT 同链调用）：
+    """持仓纪律服务端闸（宪法第 1 节，POST/PUT 同链调用，2026-12-08 Wave 2 加固）：
 
-    1. 防守价向下放宽 / 持有上限改大：同时核对同日既有行与严格早于复盘日的最近
-       一条复盘行（防同日先存 watch/exited 洗白前一日持仓基准的绕过路径），且
-       当前防守价不得低于本单初始止损。前一日最新记录不是持仓（已清仓/观察）且同日
-       无持仓记录则视为新交易。
-    2. 时间止损：持有交易日（含买入日，按个股 K 线日计，同前端
-       countHoldingTradingDays）≥ 持有上限，且现价未站上成本（≤ 成本，同前端
-       time_stop_triggered），仍 hold/add/observe → 400（堵持仓选 observe 逃避退出）。
-    3. 向下补仓：现价 < 成本仍 add → 400。
-    现价/交易日服务端自取，取不到、缺入场日/成本一律 400；
-    discipline_override_reason 等备注字段不参与判断。"""
+    1. 连续持仓基线只紧不松（跨同日/历史且兼容 symbol 后缀，仅 exited 可终结旧交易）：
+       - 防守价只许上移不许放宽，且不低于本单初始止损；
+       - 持有上限只许缩短不许延长；
+       - 入场日期不可延后；
+       - 连续持仓期间成本价不可下调（防改低成本绕过向下补仓/5%止损/时间止损）。
+    2. 破防守价、5% 最大亏损止损、向下补仓、时间止损（对 hold/add/buy/observe 全生效）：
+       - 仅「买入当日（span <= 1）且 action 为 hold/observe」免取数；
+       - 其余情况一律服务端自取复盘当日 K 线，缺当日 K 线/缺入场日/缺成本一律 400（fail-closed）；
+       - discipline_override_reason 等备注字段永不参与判断。"""
     if data.get("position_status") != "holding":
         return
     explicit_stop = _raw_float(data.get("stop_price")) or 0.0
@@ -471,23 +533,12 @@ def _validate_holding_discipline(conn, data: dict, symbol: str, review_date: str
             status_code=400,
             detail=f"防守价只许上移不许放宽：当前防守价 {explicit_stop:g} 低于初始止损 {explicit_initial:g}",
         )
-    same_day = conn.execute(
-        """SELECT position_status, stop_price, initial_stop_price, max_holding_days
-        FROM reviews WHERE symbol=? AND review_date=?
-        ORDER BY id DESC LIMIT 1""",
-        (symbol, review_date),
-    ).fetchone()
-    prior_day = conn.execute(
-        """SELECT position_status, stop_price, initial_stop_price, max_holding_days
-        FROM reviews WHERE symbol=? AND review_date<?
-        ORDER BY review_date DESC, id DESC LIMIT 1""",
-        (symbol, review_date),
-    ).fetchone()
+    baselines = _active_holding_baselines(conn, symbol, review_date)
     next_stop = float(data.get("stop_price") or data.get("initial_stop_price") or 0)
     next_max = _effective_max_holding_days(data.get("max_holding_days"))
-    for baseline in (same_day, prior_day):
-        if baseline is None or baseline["position_status"] != "holding":
-            continue
+    next_entry_date = str(data.get("entry_date") or "").strip()
+    next_cost = _raw_float(data.get("holding_cost"))
+    for baseline in baselines:
         previous_stop = float(baseline["stop_price"] or baseline["initial_stop_price"] or 0)
         if previous_stop > 0 and next_stop < previous_stop - 1e-6:
             raise HTTPException(
@@ -500,43 +551,63 @@ def _validate_holding_discipline(conn, data: dict, symbol: str, review_date: str
                 status_code=400,
                 detail=f"持有上限只许缩短不许延长：上一条 {previous_max} 日，本次 {next_max} 日",
             )
+        previous_entry = str(baseline.get("entry_date") or "").strip()
+        if previous_entry and next_entry_date and next_entry_date > previous_entry:
+            raise HTTPException(
+                status_code=400,
+                detail=f"连续持仓期间入场日期不可延后：基线 {previous_entry}，本次 {next_entry_date}",
+            )
+        previous_cost = _raw_float(baseline.get("holding_cost"))
+        if previous_cost is not None and previous_cost > 0 and next_cost is not None and next_cost < previous_cost - 1e-6:
+            raise HTTPException(
+                status_code=400,
+                detail=f"连续持仓期间成本价不可下调：基线 {previous_cost:g}，本次 {next_cost:g}",
+            )
 
     action = data.get("next_action") or "observe"
-    if action not in ("hold", "add", "observe"):
+    if action not in ("hold", "add", "buy", "observe"):
         return
-    entry_date = str(data.get("entry_date") or "")
     try:
-        span = _weekday_span(entry_date, review_date)
+        span = _weekday_span(next_entry_date, review_date)
     except ValueError:
         span = -1
-    if not entry_date or span <= 0:
+    if not next_entry_date or span <= 0:
         raise HTTPException(
             status_code=400,
             detail="持仓缺少有效入场日期（须不晚于复盘日），无法核验时间止损，只允许减仓或清仓",
         )
     max_days = _effective_max_holding_days(data.get("max_holding_days"))
-    if action in ("hold", "observe") and span < max_days:
-        return  # 工作日数是持有交易日上界：不可能触发时间止损，免取数
-    cost = _raw_float(data.get("holding_cost"))
-    if cost is None or cost <= 0:
+    if action in ("hold", "observe") and span < max_days and span <= 1:
+        return  # 买入当日（1 个工作日且非加仓）免取数；持有第 2 日起必须核验破位/5%止损/时间止损
+    if next_cost is None or next_cost <= 0:
         raise HTTPException(
             status_code=400,
-            detail="持仓缺少有效成本价，无法核验时间止损/向下补仓，只允许减仓或清仓",
+            detail="持仓缺少有效成本价，无法核验止损与补仓纪律，只允许减仓或清仓",
         )
     bars = _server_holding_bars(symbol, review_date, span)
     close = _raw_float(bars[-1].get("close"))
-    if action == "add" and close < cost:
+    if next_stop > 0 and close <= next_stop + 1e-9:
         raise HTTPException(
             status_code=400,
-            detail=f"禁止向下补仓：现价 {close:g} 低于成本 {cost:g}（服务端口径）",
+            detail=f"收盘价 {close:g} 已跌破防守价 {next_stop:g}（服务端口径），只允许减仓或清仓",
         )
-    holding_days = len({bar["date"] for bar in bars if str(bar["date"]) >= entry_date})
-    if holding_days >= max_days and close <= cost:
+    if close <= next_cost * 0.95 + 1e-9:
+        raise HTTPException(
+            status_code=400,
+            detail=f"亏损已达 5% 最大价格止损红线（现价 {close:g} ≤ 成本 {next_cost:g}×0.95），只允许减仓或清仓",
+        )
+    if action in ("add", "buy") and close < next_cost:
+        raise HTTPException(
+            status_code=400,
+            detail=f"禁止向下补仓：现价 {close:g} 低于成本 {next_cost:g}（服务端口径）",
+        )
+    holding_days = len({bar["date"] for bar in bars if str(bar["date"]) >= next_entry_date})
+    if holding_days >= max_days and close <= next_cost:
         raise HTTPException(
             status_code=400,
             detail=(
                 f"已触发时间止损：持有 {holding_days} 个交易日（上限 {max_days}）"
-                f"且现价 {close:g} 未站上成本 {cost:g}，只允许减仓或清仓"
+                f"且现价 {close:g} 未站上成本 {next_cost:g}，只允许减仓或清仓"
             ),
         )
 
@@ -563,6 +634,15 @@ EXPOSURE_LIMITS = {"退潮期": 20, "混沌期": 40, "修复期": 60, "主升期
 _DEFAULT_EXPOSURE_LIMIT = 40
 
 
+def _load_intraday_reversal_unlock(review_date: str) -> dict | None:
+    """2026-12-08 拍板：退潮日盘中真反转 5 闸试错解禁通道取数封装（供单测 patch）。
+
+    严格服务端自取、仅当日实盘有效、任一异常 fail-closed 返回 None。"""
+    import intraday_reversal_unlock
+
+    return intraday_reversal_unlock.get_live_trial_unlock_for_gate(review_date)
+
+
 def _server_buy_permission(conn, review_date: str) -> tuple[str, float]:
     """买入/加仓的服务端权限闸（2026-11-03 护栏补强建议1）。
 
@@ -579,7 +659,11 @@ def _server_buy_permission(conn, review_date: str) -> tuple[str, float]:
     max_position_pct)——服务端成为仓位上限唯一事实源，前端 discipline.ts
     只是镜像；max_position_pct 缺失/非数同样 fail-closed（能走到这里的
     只有 trial/normal 权限，_build_tomorrow_plan 对这两档恒写该字段，
-    缺失即数据链异常）。"""
+    缺失即数据链异常）。
+
+    2026-12-08 拍板：退潮日盘中真反转 5 闸试错解禁通道——仅当当日实盘
+    服务端自取 5 闸全通（stage=unlocked）且账户风险闸门未关闭时，允许
+    从退潮禁止临时解锁为 trial（上限严格锁死 1/6=16.7%），证伪即撤回。"""
     try:
         market = get_market_overview_resilient(review_date) or {}
     except Exception:
@@ -588,8 +672,46 @@ def _server_buy_permission(conn, review_date: str) -> tuple[str, float]:
             status_code=400,
             detail="行情数据不可用，无法确认明日交易权限，买入/加仓暂不放行（fail-closed）",
         )
+    settings_row = conn.execute("SELECT * FROM risk_settings WHERE id=1").fetchone()
+    settings = dict(settings_row) if settings_row else {}
+
+    def _try_intraday_reversal_trial() -> tuple[str, float] | None:
+        unlock = _load_intraday_reversal_unlock(review_date)
+        if not (
+            isinstance(unlock, dict)
+            and unlock.get("trade_date") == review_date
+            and unlock.get("is_today_live") is True
+            and unlock.get("stage") == "unlocked"
+            and unlock.get("unlocked") is True
+        ):
+            return None
+        # 账户风险闸门优先级绝对高于盘中试错解禁：亏超红线/缺止损照样拦死
+        gate_closed, gate_reasons = _account_gate_state(conn, review_date, settings, market)
+        if gate_closed:
+            raise HTTPException(
+                status_code=400,
+                detail="账户风险闸门关闭，禁止新开仓：" + "；".join(gate_reasons),
+            )
+        trial_cap = min(float(unlock.get("trial_cap_pct") or 16.7), 16.7)
+        return "trial", trial_cap
+
+    market_trade_date = str(market.get("trade_date") or "").strip()
+    if market_trade_date and market_trade_date != review_date:
+        trial_res = _try_intraday_reversal_trial()
+        if trial_res is not None:
+            return trial_res
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"行情数据日期（{market_trade_date}）与复盘日（{review_date}）不一致，"
+                "严禁借用前日大盘权限开仓（fail-closed）"
+            ),
+        )
     permission = str((market.get("tomorrow_plan") or {}).get("permission") or "")
     if permission in ("forbidden", "observe"):
+        trial_res = _try_intraday_reversal_trial()
+        if trial_res is not None:
+            return trial_res
         raise HTTPException(
             status_code=400,
             detail=f"当前明日交易权限禁止买入或加仓（{permission}，服务端口径）",
@@ -602,6 +724,9 @@ def _server_buy_permission(conn, review_date: str) -> tuple[str, float]:
         )
     emotion = str(market.get("suggested_emotion") or "")
     if emotion == "退潮期":
+        trial_res = _try_intraday_reversal_trial()
+        if trial_res is not None:
+            return trial_res
         raise HTTPException(
             status_code=400,
             detail="退潮期禁止开仓（服务端拦截，与前端 blockedActions 同口径）",
@@ -613,8 +738,6 @@ def _server_buy_permission(conn, review_date: str) -> tuple[str, float]:
             detail="明日限仓未知（max_position_pct 缺失），买入/加仓暂不放行（fail-closed）",
         )
     cap_pct = min(EXPOSURE_LIMITS.get(emotion, _DEFAULT_EXPOSURE_LIMIT), raw_cap)
-    settings_row = conn.execute("SELECT * FROM risk_settings WHERE id=1").fetchone()
-    settings = dict(settings_row) if settings_row else {}
     gate_closed, gate_reasons = _account_gate_state(conn, review_date, settings, market)
     if gate_closed:
         raise HTTPException(
@@ -637,12 +760,15 @@ def _load_cycle_sentiment(review_date: str) -> dict:
 
 def _server_entry_gates(
     conn, review_date: str, symbol: str, cap_pct: float,
+    *, strict_http_400: bool = True,
 ) -> tuple[float, list[str]]:
     """P1-1：开仓子闸链骨架（只挂情绪周期闸，后续子闸依次接入）。
 
     契约（GLOBAL_ROADMAP P1）：每个子闸只能拒绝（转 400）或下调 cap，
     不许上调；返回 (cap, reasons) 给 _validate_position_cap。快照缺失/
-    日期不一致（ValueError）→ 400 拦下（买入闸 fail-closed）。"""
+    日期不一致（ValueError）→ 400 拦下（买入闸 fail-closed）；写路径下
+    其他取数异常（strict_http_400=True）同样转 400 而不泄露 500，只读
+    预览端点（strict_http_400=False）透出给外层标注 permission='unavailable'。"""
     del conn, symbol  # 本号子闸不用；后续子闸（板块档位/资金反证）会用
     from sentiment_cycle import cycle_cap_factor
 
@@ -650,8 +776,32 @@ def _server_entry_gates(
         factor, gate_reasons = cycle_cap_factor(
             _load_cycle_sentiment(review_date), review_date,
         )
+    except HTTPException:
+        raise
     except ValueError as exc:
+        # 2026-12-08 拍板：盘中当日尚未收盘归档情绪日档时，若退潮盘中 5 闸全通
+        # （且 cap_pct 已锁死 ≤ 16.7%），允许通过轻仓试错通道，绝不上调 cap。
+        unlock = _load_intraday_reversal_unlock(review_date)
+        if (
+            isinstance(unlock, dict)
+            and unlock.get("trade_date") == review_date
+            and unlock.get("is_today_live") is True
+            and unlock.get("stage") == "unlocked"
+            and unlock.get("unlocked") is True
+            and float(cap_pct) <= 16.7 + 1e-6
+        ):
+            return min(float(cap_pct), 16.7), [
+                "退潮日盘中真反转5闸试错通道（上限1/6，实证积累中）"
+            ]
         raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:  # noqa: BLE001
+        if not strict_http_400:
+            raise
+        logger.warning("entry_gate_sentiment_unavailable date=%s err=%s", review_date, exc)
+        raise HTTPException(
+            status_code=400,
+            detail=f"情绪周期数据不可用（{type(exc).__name__}），买入/加仓暂不放行（fail-closed）",
+        )
     cap = float(cap_pct) * factor
     if cap > float(cap_pct) + 1e-9:
         # 子闸只许调低不许调高：违反即引擎级 bug，不静默放过
@@ -666,14 +816,47 @@ def _server_entry_gates(
     return cap, gate_reasons
 
 
-def _validate_position_cap(data: dict, cap_pct: float) -> None:
-    """服务端仓位上限闸（P0-1，2026-11-03 全局优化路线图 G6）。
+def _other_holdings_exposure_pct(conn, review_date: str, symbol: str) -> float:
+    """统计除当前标的（含其代码后缀变体）外，截至复盘日现役持仓的总仓位占比%。"""
+    excluded_cores = {_symbol_core(symbol)}
+    rows = conn.execute(
+        """
+        SELECT r.symbol, r.current_position, r.position_status
+        FROM reviews r
+        WHERE r.id=(
+            SELECT r2.id FROM reviews r2
+            WHERE r2.symbol=r.symbol AND r2.review_date<=?
+            ORDER BY r2.review_date DESC, r2.id DESC LIMIT 1
+        ) AND r.position_status='holding'
+        """,
+        (review_date,),
+    ).fetchall()
+    seen_cores: set[str] = set()
+    total = 0.0
+    for row in rows:
+        core = _symbol_core(str(row["symbol"] or ""))
+        if core in excluded_cores or core in seen_cores:
+            continue
+        seen_cores.add(core)
+        total += max(float(row["current_position"] or 0), 0.0)
+    return total
 
-    只作用于下单动作 buy/add（调用点已限定）：planned_position 超过
-    cap_pct 一律 400——绕开前端表单直接 POST/PUT 也拦得住。前端
-    discipline.ts 的 position_over_risk_budget / missing_planned_position
-    只是镜像展示，两表同值由 tests/test_review_server_gates.py
-    ExposureLimitsParityTests 锁死。"""
+
+def _validate_position_cap(
+    data: dict,
+    cap_pct: float,
+    *,
+    conn=None,
+    symbol: str = "",
+    review_date: str = "",
+    exposure_limit: float | None = None,
+) -> None:
+    """服务端仓位上限闸（P0-1 + 2026-12-08 Wave 2 总仓位增量校验）。
+
+    只作用于下单动作 buy/add（调用点已限定）：
+    1. 单票 planned_position 超过 cap_pct 一律 400；
+    2. 传入 conn/exposure_limit 时，除本票外其余现役持仓 + 本次 planned_position
+       超过环境总仓位上限同样 400（堵连续新建多只 buy 突破总仓位上限）。"""
     action = data.get("next_action") or "observe"
     if action not in ("buy", "add"):
         return
@@ -691,6 +874,17 @@ def _validate_position_cap(data: dict, cap_pct: float) -> None:
                 "（情绪期仓位表×明日计划取小，服务端口径）"
             ),
         )
+    if conn is not None and review_date and exposure_limit is not None:
+        other_pct = _other_holdings_exposure_pct(conn, review_date, symbol)
+        projected = other_pct + planned
+        if projected > float(exposure_limit) + 0.01:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"加上本次计划仓位后预计总仓位 {projected:.0f}%（已有其他持仓 {other_pct:.0f}% + 本次 {planned:.0f}%）"
+                    f"超过服务端总仓位上限 {float(exposure_limit):.0f}%"
+                ),
+            )
 
 
 def _entry_gate_sentiment(review_date: str) -> dict:
@@ -743,7 +937,7 @@ def get_entry_gate(date: str = Query(..., description="复盘日 YYYY-MM-DD")):
                 "sentiment": _entry_gate_sentiment(date),
             }
         try:
-            cap, reasons = _server_entry_gates(conn, date, "", base_cap)
+            cap, reasons = _server_entry_gates(conn, date, "", base_cap, strict_http_400=False)
         except HTTPException as exc:
             return {
                 "permission": permission,
@@ -792,7 +986,11 @@ def save_review(
             gated_cap, _gate_reasons = _server_entry_gates(
                 conn, review.review_date, review.symbol, cap_pct,
             )
-            _validate_position_cap(data, gated_cap)
+            _validate_position_cap(
+                data, gated_cap,
+                conn=conn, symbol=review.symbol, review_date=review.review_date,
+                exposure_limit=cap_pct,
+            )
         _validate_hard_risk_rules(data)
         _validate_holding_discipline(conn, data, review.symbol, review.review_date)
         previous_row = conn.execute(
@@ -1633,8 +1831,35 @@ def update_review(
             gated_cap, _gate_reasons = _server_entry_gates(
                 conn, previous["review_date"], previous["symbol"], cap_pct,
             )
-            _validate_position_cap(merged, gated_cap)
+            _validate_position_cap(
+                merged, gated_cap,
+                conn=conn, symbol=previous["symbol"], review_date=previous["review_date"],
+                exposure_limit=cap_pct,
+            )
         if data:
+            # 2026-12-08 进化审 Wave 2：堵「改历史/前日 holding 为 watch/exited 洗白持仓基线」漏洞
+            if previous.get("position_status") == "holding" and merged.get("position_status") != "holding":
+                if merged.get("position_status") == "watch":
+                    raise HTTPException(
+                        status_code=400,
+                        detail="已建仓持仓记录不可改为 watch（防止洗白防守价与持有上限基准）；清仓请改为 exited 正常了结",
+                    )
+                variants = _symbol_variants(previous["symbol"])
+                placeholders = ",".join("?" for _ in variants)
+                later_holding = conn.execute(
+                    f"""SELECT id, review_date FROM reviews
+                        WHERE symbol IN ({placeholders}) AND review_date > ? AND position_status='holding'
+                        LIMIT 1""",
+                    (*variants, previous["review_date"]),
+                ).fetchone()
+                if later_holding is not None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"该票在更晚日期（{later_holding['review_date']}）仍有持仓记录，"
+                            "禁止修改历史持仓状态洗白基线"
+                        ),
+                    )
             # PUT 与 POST 同一套纪律硬规则：这里不拦的话，绕开表单直接 PUT
             # 可以把 next_action 改成任何被禁动作
             _validate_hard_risk_rules(merged)
@@ -1674,6 +1899,16 @@ def list_review_versions(review_id: int):
 @router.delete("/{review_id}", dependencies=[Depends(require_local_write)])
 def delete_review(review_id: int):
     with closing(get_conn()) as conn:
+        row = conn.execute(
+            "SELECT id, symbol, review_date, position_status FROM reviews WHERE id=?",
+            (review_id,),
+        ).fetchone()
+        if row and row["position_status"] == "holding":
+            # 2026-12-08 进化审 Wave 2：与 delete_pool_item 同口径，严禁直接删持仓行销毁止损基线与审计版本
+            raise HTTPException(
+                status_code=409,
+                detail="持仓复盘不可直接删除（请将状态改为 exited 正常了结并保留审计记录）",
+            )
         conn.execute("DELETE FROM review_versions WHERE review_id=?", (review_id,))
         conn.execute("DELETE FROM reviews WHERE id=?", (review_id,))
         conn.commit()

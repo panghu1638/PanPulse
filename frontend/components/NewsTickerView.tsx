@@ -139,11 +139,17 @@ function NewsTickerViewInner({
 }) {
   const [sourceFilter, setSourceFilter] = useState<string | null>(null);
   const [flashOnly, setFlashOnly] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(250);
 
   const rows = useMemo(
     () => buildTickerItems(items, sourceFilter, flashOnly),
     [items, sourceFilter, flashOnly],
   );
+  const visibleRows = useMemo(
+    () => rows.slice(0, visibleLimit),
+    [rows, visibleLimit],
+  );
+  const hiddenCount = rows.length - visibleRows.length;
 
   return (
     <div className="news-ticker">
@@ -178,7 +184,7 @@ function NewsTickerViewInner({
         </span>
       </div>
       <div className="news-ticker-list">
-        {rows.map((item) => {
+        {visibleRows.map((item) => {
           const flash = isFlashItem(item);
           const color = SOURCE_COLORS[item.source] || "#666";
           return (
@@ -188,6 +194,14 @@ function NewsTickerViewInner({
                 <i className="news-dot" style={{ background: color }} />
                 {item.source}
               </span>
+              {(item.corroborating_sources?.length ?? 0) >= 2 && (
+                <span
+                  className="news-corroborate-badge"
+                  title={`多源印证：${item.corroborating_sources!.join(" / ")}`}
+                >
+                  {item.corroborating_sources!.length}源印证
+                </span>
+              )}
               <p className={`news-ticker-title ${flash ? "is-flash" : ""}`}>{item.title}</p>
               {(item.board_hits?.length ?? 0) > 0 && (
                 <span className="news-ticker-hits">
@@ -220,6 +234,15 @@ function NewsTickerViewInner({
             </article>
           );
         })}
+        {hiddenCount > 0 && (
+          <button
+            type="button"
+            className="news-load-more"
+            onClick={() => setVisibleLimit((prev) => prev + 250)}
+          >
+            显示更早 {hiddenCount} 条电报
+          </button>
+        )}
       </div>
     </div>
   );

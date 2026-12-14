@@ -143,14 +143,28 @@ def _lookup_close(by_date: dict, target_date: str):
     return by_date[prior] if prior else None
 
 
+# 2026-12-08 进化审 Wave 3：按信号类型定义完整结算所需交易日数（唯一真源），
+# 修复此前硬编码 len(day_returns) >= 5 将单日口径的 hot_money_watch（346 条）全数抹零的缺陷
+HOLD_DAYS_BY_SIGNAL_TYPE: dict[str, int] = {
+    "hot_money_watch": 1,
+    "market_posture": 1,
+}
+
+
+def _required_hold_days(signal_type: str | None) -> int:
+    return HOLD_DAYS_BY_SIGNAL_TYPE.get(str(signal_type or ""), RADAR_HOLD_DAYS)
+
+
 def _signal_out(row) -> dict:
     day_returns = _parse_series(row["day_returns"])
     day_excess = _parse_series(row["day_excess"])
-    price_settled = bool(row["settled"]) and len(day_returns) >= RADAR_HOLD_DAYS
+    signal_type = row["signal_type"] or "etf_repair"
+    req_days = _required_hold_days(signal_type)
+    price_settled = bool(row["settled"]) and len(day_returns) >= req_days
     return {
         "id": row["id"],
         "ts_code": row["ts_code"],
-        "signal_type": row["signal_type"] or "etf_repair",
+        "signal_type": signal_type,
         "instrument_type": row["instrument_type"] or "etf",
         "board_code": row["board_code"] or "",
         "name": row["name"] or "",
@@ -179,7 +193,7 @@ def _signal_out(row) -> dict:
         "next_day_excess_pct": _raw_float(row["next_day_excess_pct"]),
         "max_drawdown_pct": _raw_float(row["max_drawdown_pct"]),
         "price_settled": price_settled,
-        "settled": price_settled and len(day_excess) >= RADAR_HOLD_DAYS,
+        "settled": price_settled and len(day_excess) >= req_days,
         # P0-2：T+1 开盘可交易口径双轨列；tradable=0 纯指数/情绪口径
         "t1_end_return_pct": _raw_float(row["t1_end_return_pct"]) if "t1_end_return_pct" in row.keys() else None,
         "t1_next_day_return_pct": _raw_float(row["t1_next_day_return_pct"]) if "t1_next_day_return_pct" in row.keys() else None,
@@ -906,33 +920,36 @@ def compute_stats(rows, window: str) -> dict:
     for row in rows:
         day_returns = _parse_series(row["day_returns"])
         day_excess = _parse_series(row["day_excess"])
-        # None=停牌/缺价占位（10-05）：位置保留但不进均值/胜率桶
-        for i, ret in enumerate(day_returns):
-            if ret is not None and i < hold_days:
-                abs_curve_buckets[i].append(ret)
-        for i, ret in enumerate(day_excess):
-            if ret is not None and i < hold_days:
-                exc_curve_buckets[i].append(ret)
-                if i < len(day_returns) and day_returns[i] is not None:
-                    matched_abs_curve_buckets[i].append(day_returns[i])
         role = row["role"] or "其他"
         stage = row["stage"] or "unknown"
         signal_type = row["signal_type"] or "etf_repair"
+        req_days = _required_hold_days(signal_type)
         if signal_type == "sector_mainline":
             sector_total += 1
-        camp_g = bump(camp_groups, role)
-        stage_g = bump(stage_groups, stage)
-        type_g = bump(signal_type_groups, signal_type)
-        # P0-2：可交易计数覆盖全部行（未结算也算）；缺键/NULL 同 DB 默认按 1
+        # P0-2 / 2026-12-08 Wave 3（宪法 §2.2 隔离）：
+        # 顶层可交易曲线与收益均值严禁混入 tradable=0 的板块指数/情绪行；
+        # by_signal_type 仍全组展示以便分别观测可交易轨与参考轨。缺键/NULL 同 DB 默认按 1。
         raw_tradable = _row_value(row, "tradable")
         row_tradable = 1 if raw_tradable is None else int(raw_tradable)
+        type_g = bump(signal_type_groups, signal_type)
+        camp_g = bump(camp_groups, role) if row_tradable == 1 else None
+        stage_g = bump(stage_groups, stage) if row_tradable == 1 else None
         if row_tradable == 1:
             camp_g["tradable"] += 1
             stage_g["tradable"] += 1
             type_g["tradable"] += 1
-        price_complete = bool(int(row["settled"])) and len(day_returns) >= hold_days
-        excess_complete = price_complete and len(day_excess) >= hold_days
-        if price_complete:
+            # None=停牌/缺价占位（10-05）：位置保留但不进均值/胜率桶
+            for i, ret in enumerate(day_returns):
+                if ret is not None and i < hold_days:
+                    abs_curve_buckets[i].append(ret)
+            for i, ret in enumerate(day_excess):
+                if ret is not None and i < hold_days:
+                    exc_curve_buckets[i].append(ret)
+                    if i < len(day_returns) and day_returns[i] is not None:
+                        matched_abs_curve_buckets[i].append(day_returns[i])
+        price_complete = bool(int(row["settled"])) and len(day_returns) >= req_days
+        excess_complete = price_complete and len(day_excess) >= req_days
+        if price_complete and row_tradable == 1:
             price_settled_count += 1
             for src, dst in (
                 ("max_return_pct", abs_max), ("end_return_pct", abs_end),
@@ -945,26 +962,27 @@ def compute_stats(rows, window: str) -> dict:
             if drawdown is not None:
                 max_drawdowns.append(drawdown)
         if excess_complete:
-            settled_count += 1
             if signal_type == "sector_mainline":
                 sector_settled += 1
-            camp_g["settled"] += 1
-            stage_g["settled"] += 1
             type_g["settled"] += 1
-            for src, dst in (
-                ("max_excess_pct", exc_max), ("end_excess_pct", exc_end),
-                ("next_day_excess_pct", exc_next),
-            ):
-                value = _raw_float(row[src])
-                if value is not None:
-                    dst.append(value)
             end_exc = _raw_float(row["end_excess_pct"])
             if end_exc is not None:
-                camp_g["ends"].append(end_exc)
-                stage_g["ends"].append(end_exc)
                 type_g["ends"].append(end_exc)
-            # P0-2：t1 可交易口径桶（旧库行/旧 dict 缺键 → None 不进桶）
             if row_tradable == 1:
+                settled_count += 1
+                camp_g["settled"] += 1
+                stage_g["settled"] += 1
+                for src, dst in (
+                    ("max_excess_pct", exc_max), ("end_excess_pct", exc_end),
+                    ("next_day_excess_pct", exc_next),
+                ):
+                    value = _raw_float(row[src])
+                    if value is not None:
+                        dst.append(value)
+                if end_exc is not None:
+                    camp_g["ends"].append(end_exc)
+                    stage_g["ends"].append(end_exc)
+                # P0-2：t1 可交易口径桶（旧库行/旧 dict 缺键 → None 不进桶）
                 t1_end = _raw_float(_row_value(row, "t1_end_return_pct"))
                 if t1_end is not None:
                     camp_g["t1_ends"].append(t1_end)

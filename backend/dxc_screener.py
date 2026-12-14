@@ -17,8 +17,9 @@ from __future__ import annotations
 import json
 import logging
 import math
+import time
 from contextlib import closing
-from datetime import date
+from datetime import date, timedelta
 from io import StringIO
 from pathlib import Path
 
@@ -26,7 +27,7 @@ import pandas as pd
 import requests
 
 import tushare_client as tc
-from db import get_conn
+from db import ensure_columns, get_conn
 
 logger = logging.getLogger(__name__)
 
@@ -55,16 +56,6 @@ CYCLICAL_INDUSTRIES = frozenset({
 })
 
 VIEW_POOL = "pool"
-
-_SNAPSHOT_CREATE_SQL = """
-CREATE TABLE IF NOT EXISTS dxc_snapshots (
-  trade_date TEXT NOT NULL,
-  view TEXT NOT NULL,
-  payload TEXT NOT NULL DEFAULT '{}',
-  updated_at TEXT NOT NULL,
-  PRIMARY KEY (trade_date, view)
-)
-"""
 
 _CHANGE_CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS dxc_changes (
@@ -105,9 +96,25 @@ CREATE TABLE IF NOT EXISTS dxc_daily_metrics (
   pe_pct REAL, pb_pct REAL, dv_pct REAL,
   spread REAL, cheap_zone TEXT NOT NULL,
   cyclical INTEGER NOT NULL,
+  div_warning TEXT,
+  div_note TEXT,
+  div_streak_5y INTEGER,
   PRIMARY KEY (trade_date, symbol)
 )
 """
+
+
+def _ensure_metric_table(conn) -> None:
+    conn.execute(_METRIC_CREATE_SQL)
+    ensure_columns(
+        conn,
+        "dxc_daily_metrics",
+        {
+            "div_warning": "TEXT",
+            "div_note": "TEXT",
+            "div_streak_5y": "INTEGER",
+        },
+    )
 
 _BOND_CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS dxc_bond_yield (
@@ -140,39 +147,25 @@ def market_of(symbol: str) -> str | None:
     return None
 
 
+def _finite_or_none(value) -> float | None:
+    if value is None:
+        return None
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return v if math.isfinite(v) else None
+
+
 def _metrics_finite(r: dict) -> bool:
     """pe/pb/dv/total_mv 必须是有限数：NaN 是 truthy 且比较恒 False，会穿透全部阈值。"""
-    import math
     try:
-        return all(math.isfinite(float(r[k])) for k in ("pe", "pb", "dv", "total_mv"))
+        return all(
+            r.get(k) is not None and math.isfinite(float(r[k]))
+            for k in ("pe", "pb", "dv", "total_mv")
+        )
     except (KeyError, TypeError, ValueError):
         return False
-
-
-def _row_out(r: dict) -> dict:
-    """输出行瘦身：代码/名称/行业/三指标/市值亿 + 分红持续性字段。
-    NaN 防护（e3c9b28 快修）：pandas 缺失值 NaN 泄进 JSON 序列化会炸
-    API 响应——数值字段一律 _safe_round 转 None。"""
-    import math
-
-    def _safe_round(value, digits=2):
-        v = float(value)
-        return round(v, digits) if math.isfinite(v) else None
-
-    out = {
-        "symbol": r["symbol"], "name": r["name"], "industry": r.get("industry") or "",
-        "pe": _safe_round(r["pe"]), "pb": _safe_round(r["pb"]),
-        "dv": _safe_round(r["dv"]), "mv_yi": _safe_round(float(r["total_mv"]) / 10000.0, 0),
-    }
-    if r.get("div_streak_5y") is not None:
-        out["div_streak_5y"] = r["div_streak_5y"]
-    if r.get("div_3y_avg") is not None:
-        out["div_3y_avg"] = r["div_3y_avg"]
-    if r.get("div_warning") is not None:
-        out["div_warning"] = r["div_warning"]
-    if r.get("div_note") is not None:
-        out["div_note"] = r["div_note"]
-    return out
 
 
 def percentile_rank(history: list[float | None] | pd.Series, current: float | None) -> float | None:
@@ -297,26 +290,32 @@ def _quarter_windows(start: str, end: str) -> list[tuple[str, str]]:
 def parse_bond_yield_html(html: str) -> dict[str, float]:
     """解析中债历史页数据表，返回全部国债曲线交易日的 10Y 利率。"""
     for table in pd.read_html(StringIO(html)):
-        # The response contains a form table followed by the data table. pandas
-        # assigns numeric headers only when the page fragment lacks <thead>.
-        header = table.iloc[0]
-        explicit_header = (
-            str(header.iloc[0]).strip() == "曲线名称"
-            and {"日期", "10年"}.issubset({str(v).strip() for v in header.iloc[1:]})
-        )
-        if explicit_header:
-            for candidate in pd.read_html(StringIO(html), header=0):
-                if {"曲线名称", "日期", "10年"}.issubset(
-                    {str(c).strip() for c in candidate.columns}
-                ):
-                    table = candidate
-                    break
-        elif str(table.columns[0]).strip() == "0":
-            table = table.iloc[1:]
-            table.columns = [
-                "曲线名称", "日期", "3月", "6月", "1年", "3年", "5年", "7年", "10年", "30年"
-            ][:len(table.columns)]
-        elif not explicit_header:
+        # P1-5（2026-12-09）：优先接受标准 <thead> 直接生成的中文列名，
+        # 再兼容无 <thead> 的首行表头或纯数字列名。
+        direct_cols = {str(c).strip() for c in table.columns}
+        if {"曲线名称", "日期", "10年"}.issubset(direct_cols):
+            table = table.rename(columns=lambda c: str(c).strip())
+        elif len(table) > 0:
+            header = table.iloc[0]
+            explicit_header = (
+                str(header.iloc[0]).strip() == "曲线名称"
+                and {"日期", "10年"}.issubset({str(v).strip() for v in header.iloc[1:]})
+            )
+            if explicit_header:
+                for candidate in pd.read_html(StringIO(html), header=0):
+                    if {"曲线名称", "日期", "10年"}.issubset(
+                        {str(c).strip() for c in candidate.columns}
+                    ):
+                        table = candidate.rename(columns=lambda c: str(c).strip())
+                        break
+            elif str(table.columns[0]).strip() == "0":
+                table = table.iloc[1:]
+                table.columns = [
+                    "曲线名称", "日期", "3月", "6月", "1年", "3年", "5年", "7年", "10年", "30年"
+                ][:len(table.columns)]
+            else:
+                continue
+        else:
             continue
         cols = {str(c).strip() for c in table.columns}
         if not {"曲线名称", "日期", "10年"}.issubset(cols):
@@ -341,7 +340,7 @@ def fetch_bond_yields(start: str, end: str) -> dict[str, float]:
     out: dict[str, float] = {}
     for wstart, wend in _quarter_windows(start, end):
         last_error: Exception | None = None
-        for _ in range(BOND_RETRIES + 1):
+        for attempt in range(BOND_RETRIES + 1):
             try:
                 resp = requests.get(
                     BOND_URL,
@@ -356,6 +355,8 @@ def fetch_bond_yields(start: str, end: str) -> dict[str, float]:
                 break
             except Exception as exc:
                 last_error = exc
+                if attempt < BOND_RETRIES:
+                    time.sleep(1.5 * (attempt + 1))
         if last_error is not None:
             logger.warning("dxc_bond_fetch_failed window=%s~%s error=%s", wstart, wend, last_error)
     return out
@@ -394,24 +395,44 @@ def seed_bond_yields_from_archive(archive_path: str | Path) -> int:
     return len(values)
 
 
+def _bond_fetch_window(td_iso: str) -> tuple[str, str]:
+    """计算中债增量抓取窗口：自动回补 45 天内的历史断洞；冷启动/超期拉近 14 天。"""
+    td = date.fromisoformat(td_iso)
+    with closing(get_conn()) as conn:
+        conn.execute(_BOND_CREATE_SQL)
+        row = conn.execute(
+            "SELECT MAX(date) AS max_date FROM dxc_bond_yield WHERE date<=?",
+            (td_iso,),
+        ).fetchone()
+    max_date_raw = row["max_date"] if row else None
+    if not max_date_raw:
+        return (td - timedelta(days=14)).isoformat(), td_iso
+    max_dt = date.fromisoformat(str(max_date_raw))
+    gap_days = (td - max_dt).days
+    if gap_days <= 0:
+        return td_iso, td_iso
+    if gap_days <= 45:
+        return (max_dt + timedelta(days=1)).isoformat(), td_iso
+    return (td - timedelta(days=14)).isoformat(), td_iso
+
+
 def ensure_bond_yield(td_iso: str) -> tuple[float | None, str | None, bool]:
-    """增量抓当日中债10Y；失败只回看最近5个已缓存交易日，不借更旧锚。
+    """增量抓当日中债10Y（兼自动补洞）；失败只回看最近5个已缓存交易日，不借更旧锚。
 
     返回 (y10, date, stale): stale=True 表示锚已过期（不在近5日内）。
     """
     with closing(get_conn()) as conn:
         conn.execute(_BOND_CREATE_SQL)
         cached = conn.execute("SELECT 1 FROM dxc_bond_yield LIMIT 1").fetchone()
-    if cached is None:
-        if not BOND_ARCHIVE_PATH.exists():
-            return None, None, True
+    if cached is None and BOND_ARCHIVE_PATH.exists():
         try:
             seed_bond_yields_from_archive(BOND_ARCHIVE_PATH)
         except Exception:
+            # P1-5（2026-12-09）：档案过期或异常只记日志，不提前放弃网络抓取。
             logger.warning("dxc_bond_archive_unavailable", exc_info=True)
-            return None, None, True
     try:
-        fetched = fetch_bond_yields(td_iso, td_iso)
+        wstart, wend = _bond_fetch_window(td_iso)
+        fetched = fetch_bond_yields(wstart, wend)
         if fetched:
             store_bond_yields(fetched)
     except Exception:
@@ -456,7 +477,7 @@ def _recent_trade_dates(td_iso: str, count: int) -> list[str]:
 # ---------------- 数据获取与同步 ----------------
 
 def fetch_market_rows(td_compact: str) -> tuple[list[dict], float, float]:
-    """全市场快照行 + 上证估值基准（现行硬条件继续生效）。"""
+    """全市场快照行 + 上证估值基准（保留可空估值字段供池内硬事件与周期股日更）。"""
     from screener_base import ScanDataUnavailable, require_market_frame
 
     snap = tc.pro.daily_basic(
@@ -469,10 +490,20 @@ def fetch_market_rows(td_compact: str) -> tuple[list[dict], float, float]:
     )
     require_market_frame(snap, "DXC 全市场快照", positive=("close", "total_mv"))
     require_market_frame(basic, "DXC 股票信息", text=("name", "symbol", "list_date"))
-    if not set(snap["ts_code"]).issubset(set(basic["ts_code"])):
-        raise ScanDataUnavailable("DXC 股票信息覆盖不足")
 
+    # P1-1（2026-12-09）：daily_basic 与 stock_basic(L) 对新股/退市股偶有数小时同步差，
+    # 改为 98% 匹配覆盖率校验，不再因 1 只无关新股连坐阻塞全天。
     df = snap.merge(basic, on="ts_code", how="inner")
+    if len(df) < len(snap) * 0.98:
+        raise ScanDataUnavailable(
+            f"DXC 股票信息覆盖不足: matched={len(df)}/{len(snap)}"
+        )
+    unmatched = sorted(set(snap["ts_code"]) - set(basic["ts_code"]))
+    if unmatched:
+        logger.info(
+            "dxc_stock_basic_unmatched date=%s count=%d sample=%s",
+            td_compact, len(unmatched), unmatched[:5],
+        )
 
     # 逐列防上游掉数：亏损股无 pe_ttm、不分红无 dv_ttm 是业务空值（实测各约 30%），
     # 不能按四列全齐计——那样正常日也只有约 60%，闸恒关。
@@ -484,17 +515,20 @@ def fetch_market_rows(td_compact: str) -> tuple[list[dict], float, float]:
     ]
     if short:
         raise ScanDataUnavailable(f"DXC PE/PB/DV 覆盖率不足: {', '.join(short)}")
-    df_complete = df.dropna(subset=["pe_ttm", "pb", "dv_ttm", "total_mv"])
 
+    # P0-3（2026-12-09）：不再在源头 dropna 丢掉亏损/停息票，否则池内 ST+亏损股
+    # 会从硬事件检测和周期股日更中彻底隐身；入池筛选仍由 pool_eligible_without_dividends 把关。
     rows = []
-    for _, r in df_complete.iterrows():
+    for _, r in df.iterrows():
         rows.append({
             "ts_code": str(r["ts_code"]),
             "symbol": str(r["symbol"]), "name": str(r["name"]),
             "industry": str(r.get("industry") or ""),
             "list_date": str(r.get("list_date") or ""),
-            "pe": float(r["pe_ttm"]), "pb": float(r["pb"]),
-            "dv": float(r["dv_ttm"]), "total_mv": float(r["total_mv"]),
+            "pe": _finite_or_none(r.get("pe_ttm")),
+            "pb": _finite_or_none(r.get("pb")),
+            "dv": _finite_or_none(r.get("dv_ttm")),
+            "total_mv": _finite_or_none(r.get("total_mv")),
         })
     return rows, *_index_valuation_base(td_compact)
 
@@ -536,9 +570,14 @@ def _metric_row(pool_row: dict, current: dict, history: pd.DataFrame,
     pb_history = history["pb"].dropna()
     dv_history = history["dv_ttm"].dropna()
 
-    pe_pct = percentile_rank(pe_history.tolist(), current.get("pe"))
-    pb_pct = percentile_rank(pb_history.tolist(), current.get("pb"))
-    dv_pct = percentile_rank(dv_history.tolist(), current.get("dv"))
+    pe_val = _finite_or_none(current.get("pe"))
+    pb_val = _finite_or_none(current.get("pb"))
+    dv_val = _finite_or_none(current.get("dv"))
+    total_mv = _finite_or_none(current.get("total_mv"))
+
+    pe_pct = percentile_rank(pe_history.tolist(), pe_val)
+    pb_pct = percentile_rank(pb_history.tolist(), pb_val)
+    dv_pct = percentile_rank(dv_history.tolist(), dv_val)
 
     score = None
     if cyclical:
@@ -552,13 +591,16 @@ def _metric_row(pool_row: dict, current: dict, history: pd.DataFrame,
         if pe_sufficient and pb_sufficient:
             score = valuation_percentile(pe_pct, pb_pct, cyclical)
 
-    spread = None if bond_y10 is None else round(float(current["dv"]) - bond_y10, 4)
+    spread = None if (bond_y10 is None or dv_val is None) else round(dv_val - bond_y10, 4)
     zone = cheap_zone(score, spread)
     return {
-        "pe": current.get("pe"), "pb": current.get("pb"),
-        "dv": current.get("dv"), "mv_yi": float(current["total_mv"]) / 10000.0,
+        "pe": pe_val, "pb": pb_val,
+        "dv": dv_val, "mv_yi": None if total_mv is None else total_mv / 10000.0,
         "pe_pct": pe_pct, "pb_pct": pb_pct, "dv_pct": dv_pct,
         "spread": spread, "cheap_zone": zone, "cyclical": int(cyclical),
+        "div_warning": current.get("div_warning"),
+        "div_note": current.get("div_note"),
+        "div_streak_5y": current.get("div_streak_5y"),
     }
 
 
@@ -614,13 +656,35 @@ def _store_pool(rows: list[dict], td: date, pool_id: str) -> None:
 
 def _store_metrics(td_iso: str, metrics: list[tuple]) -> None:
     with closing(get_conn()) as conn:
-        conn.execute(_METRIC_CREATE_SQL)
+        _ensure_metric_table(conn)
         conn.execute("DELETE FROM dxc_daily_metrics WHERE trade_date=?", (td_iso,))
         conn.executemany(
             """INSERT OR REPLACE INTO dxc_daily_metrics
-               (trade_date,symbol,pe,pb,dv,mv_yi,pe_pct,pb_pct,dv_pct,spread,cheap_zone,cyclical)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+               (trade_date,symbol,pe,pb,dv,mv_yi,pe_pct,pb_pct,dv_pct,spread,
+                cheap_zone,cyclical,div_warning,div_note,div_streak_5y)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             metrics,
+        )
+        conn.commit()
+
+
+def _store_sync_meta(td_iso: str, bond_stale: bool, period_key: str) -> None:
+    """持久化最近一次日更的债券新鲜度与真实下次重筛交易日，避免读接口联网。"""
+    _, next_cal = rescreen_period(date.fromisoformat(period_key))
+    try:
+        next_rescreen = _first_trade_date_on_or_after(date.fromisoformat(next_cal))
+    except Exception:
+        logger.warning("dxc_next_rescreen_trade_cal_failed cal=%s", next_cal, exc_info=True)
+        next_rescreen = next_cal
+    with closing(get_conn()) as conn:
+        conn.execute(_META_CREATE_SQL)
+        conn.executemany(
+            "INSERT OR REPLACE INTO dxc_pool_meta(key,value) VALUES (?,?)",
+            [
+                ("latest_metrics_date", td_iso),
+                ("latest_bond_stale", "1" if bond_stale else "0"),
+                ("latest_next_rescreen", next_rescreen),
+            ],
         )
         conn.commit()
 
@@ -669,9 +733,15 @@ def sync_dxc(trade_date_compact: str | None = None) -> dict:
 
     period_key = _pool_period_key(td_date)
     rescreened = False
+    enriched_by_symbol: dict[str, dict] = {}
     if period is None or str(period["value"]) != period_key or not pool:
-        candidates = [r for r in rows if pool_eligible_without_dividends(r, cutoff)]
-        candidates, div_failed = _enrich_with_dividends(candidates)
+        # P2-2（2026-12-09）：重筛拉分红前先过指数估值上限，避免浪费额度并精准化失败率分母。
+        candidates = [
+            r for r in rows
+            if pool_eligible_without_dividends(r, cutoff)
+            and valuation_passes(r, _pe_base, _pb_base)
+        ]
+        candidates, div_failed = _enrich_with_dividends(candidates, today=td_iso)
 
         # 分红接口空响应也计失败；超过 5% 说明池数据不完整，宁可整轮重试。
         if len(candidates) > 0 and div_failed / len(candidates) > 0.05:
@@ -693,21 +763,31 @@ def sync_dxc(trade_date_compact: str | None = None) -> dict:
         _store_pool(pool_rows, td_date, pool_id)
         with closing(get_conn()) as conn2:
             pool = _current_pool(conn2)
+        enriched_by_symbol = {str(r["symbol"]): r for r in candidates}
         rescreened = True
         logger.info("dxc_rescreen date=%s candidates=%d div_failed=%d pool=%d",
                     td_iso, len(candidates), div_failed, len(pool_rows))
     else:
         symbols = {str(p["symbol"]) for p in pool}
-        current = [r for r in rows if str(r["symbol"]) in symbols]
-        current, div_failed = _enrich_with_dividends(current)
-        _apply_hard_exits(pool, current, td_iso)
+        current_pool_rows = [r for r in rows if str(r["symbol"]) in symbols]
+        current_pool_rows, div_failed = _enrich_with_dividends(current_pool_rows, today=td_iso)
+        if div_failed > 0:
+            logger.warning(
+                "dxc_daily_dividend_enrich_partial_failed date=%s failed=%d/%d",
+                td_iso, div_failed, len(current_pool_rows),
+            )
+        _apply_hard_exits(pool, current_pool_rows, td_iso)
+        enriched_by_symbol = {str(r["symbol"]): r for r in current_pool_rows}
         with closing(get_conn()) as conn:
             pool = _current_pool(conn)
 
     bond_y10, bond_date, bond_stale = ensure_bond_yield(td_iso)
+    # P0-2（2026-12-09）：锚超期（>5个交易日）严禁穿透进利差计算，严格退化为 spread=None。
+    effective_bond_y10 = None if bond_stale else bond_y10
     metric_rows = []
     histories: dict[str, pd.DataFrame] = {}
     by_symbol = {str(r["symbol"]): r for r in rows}
+    by_symbol.update(enriched_by_symbol)
     for p in pool:
         current = by_symbol.get(str(p["symbol"]))
         if not current:
@@ -717,19 +797,30 @@ def sync_dxc(trade_date_compact: str | None = None) -> dict:
             if hist is None:
                 hist = _fetch_history(str(p["ts_code"]), td)
                 histories[str(p["ts_code"])] = hist
-            metric = _metric_row(p, current, hist, bond_y10)
+            metric = _metric_row(p, current, hist, effective_bond_y10)
         except Exception:
             logger.warning("dxc_metric_failed symbol=%s", p["symbol"], exc_info=True)
             continue
-        metric_rows.append((td_iso, p["symbol"], metric["pe"], metric["pb"], metric["dv"],
-                            metric["mv_yi"], metric["pe_pct"], metric["pb_pct"],
-                            metric["dv_pct"], metric["spread"], metric["cheap_zone"],
-                            metric["cyclical"]))
+        metric_rows.append((
+            td_iso, p["symbol"], metric["pe"], metric["pb"], metric["dv"],
+            metric["mv_yi"], metric["pe_pct"], metric["pb_pct"],
+            metric["dv_pct"], metric["spread"], metric["cheap_zone"],
+            metric["cyclical"], metric["div_warning"], metric["div_note"],
+            metric["div_streak_5y"],
+        ))
+
+    # P1-3（2026-12-09）：日更指标覆盖率闸门，防止上游限频把当日快照清空成残表。
+    if pool and len(metric_rows) < math.ceil(len(pool) * 0.9):
+        from screener_base import ScanDataUnavailable
+        raise ScanDataUnavailable(
+            f"DXC 每日指标覆盖不足: {len(metric_rows)}/{len(pool)}"
+        )
 
     _store_metrics(td_iso, metric_rows)
+    _store_sync_meta(td_iso, bond_stale, period_key)
 
     result = {"date": td_iso, "total": len(metric_rows), "added": sum(
-        1 for r in metric_rows if r[-2] == "buy")}
+        1 for r in metric_rows if r[10] == "buy")}
     if rescreened:
         result["rescreened"] = True
     if bond_y10 is not None:
@@ -740,11 +831,11 @@ def sync_dxc(trade_date_compact: str | None = None) -> dict:
 
 
 def get_dxc_overview(limit_changes: int = 30) -> dict:
-    """API 读：当前池 + 最新每日便宜度 + 中债锚与硬事件。"""
+    """API 读：当前池 + 最新每日便宜度 + 中债锚与硬事件（纯本地只读不联网）。"""
     with closing(get_conn()) as conn:
-        for sql in (_POOL_CREATE_SQL, _METRIC_CREATE_SQL, _BOND_CREATE_SQL,
-                    _CHANGE_CREATE_SQL, _META_CREATE_SQL):
+        for sql in (_POOL_CREATE_SQL, _BOND_CREATE_SQL, _CHANGE_CREATE_SQL, _META_CREATE_SQL):
             conn.execute(sql)
+        _ensure_metric_table(conn)
         latest = conn.execute("SELECT MAX(trade_date) FROM dxc_daily_metrics").fetchone()[0]
         if not latest:
             return {"date": None, "pool": [], "bond_y10": None, "bond_date": None,
@@ -767,30 +858,32 @@ def get_dxc_overview(limit_changes: int = 30) -> dict:
                WHERE view=? ORDER BY trade_date DESC,symbol LIMIT ?""",
             (VIEW_POOL, limit_changes),
         ).fetchall()]
-        period = conn.execute(
-            "SELECT value FROM dxc_pool_meta WHERE key='current_period'"
-        ).fetchone()
+        meta_rows = conn.execute("SELECT key,value FROM dxc_pool_meta").fetchall()
+    meta = {str(r["key"]): str(r["value"]) for r in meta_rows}
     pool = []
     for r in rows:
         d = dict(r)
         d.pop("trade_date", None)
         d["cyclical"] = bool(d.get("cyclical"))
         pool.append(d)
-    current_start = date.fromisoformat(str(period["value"])) if period else date.fromisoformat(latest)
-    next_rescreen = (
-        f"{current_start.year}-09-01" if current_start.month == 5
-        else f"{current_start.year + 1}-05-01"
-    )
+
+    latest_dt = date.fromisoformat(latest)
+    if meta.get("latest_metrics_date") == latest and meta.get("latest_next_rescreen"):
+        next_rescreen = meta["latest_next_rescreen"]
+    else:
+        period_anchor = date.fromisoformat(meta["current_period"]) if meta.get("current_period") else latest_dt
+        _, next_rescreen = rescreen_period(period_anchor)
 
     bond_y10 = float(bond["y10"]) if bond else None
     bond_date = str(bond["date"]) if bond else None
-    bond_stale = True
-    if bond_date:
-        try:
-            fresh_dates = set(_recent_trade_dates(latest, BOND_FALLBACK_TRADES))
-            bond_stale = bond_date not in fresh_dates
-        except Exception:
-            logger.warning("dxc_bond_freshness_check_failed", exc_info=True)
+    # P1-2（2026-12-09）：读接口纯本地判定，优先用 sync_dxc 落库的精确交易日结论，
+    # 旧库兜底用自然日<=10天近似（覆盖周末+节假日），不再同步打远程 Tushare。
+    if bond_date is None:
+        bond_stale = True
+    elif meta.get("latest_metrics_date") == latest and meta.get("latest_bond_stale") in ("0", "1"):
+        bond_stale = meta["latest_bond_stale"] == "1"
+    else:
+        bond_stale = (latest_dt - date.fromisoformat(bond_date)).days > 10
 
     return {
         "date": latest, "pool": pool,
@@ -814,8 +907,7 @@ CREATE TABLE IF NOT EXISTS dxc_dividend_cache (
 """
 
 # 特别分红判定阈值（预注册参数）
-SPECIAL_DIV_TTM_RATIO = 1.5     # TTM 股息比近3年均值高50%+
-SPECIAL_DIV_SINGLE_RATIO = 3.0  # 单次分红超历史年均3倍
+SPECIAL_DIV_SINGLE_RATIO = 3.0  # 近12个月实付分红超前3完整年均值3倍
 
 # 分红缓存 TTL（2026-10-17 审查修复）：原实现缓存命中永不再拉——分红公告
 # （尤其年报季）永不进入三分法判定，shrinking/special/growing 标注逐渐失真。
@@ -824,19 +916,22 @@ DIVIDEND_CACHE_TTL_DAYS = 30
 
 
 def dividend_persistence(div_rows: list[dict], today: str = "") -> dict:
-    """分红持续性三分法（2026-10-14 联审定稿，替换 suspect_special）。
+    """分红持续性三分法（2026-10-14 联审定稿；2026-12-09 P0-1 清洗与完整年加固）。
 
-    输入行字段：end_date(YYYYMMDD), cash_div_tax(每股税前元), ex_date(除权日)。
-    年度归组按 end_date 前4位（中期+年末已合并）。
-    **完整年**=该年最后一笔除权日(ex_date)距今>90天——当年还在除权中的
-    年度不是完整年，不进 latest/avg 基数。
+    输入行字段：end_date(YYYYMMDD), cash_div_tax(每股税前元), ex_date(除权日),
+    div_proc(可选，存在时只认 '实施'), stk_div(可选，每股送转股数用于前复权)。
+    年度归组按 end_date 前4位（中期+年末已合并，同一 (end_date, ex_date) 去重）。
+
+    **完整年**（2026-12-09 修复中报满90天误杀）：
+    - 条件(a)：该财年已含年报分红（end_date=YYYY1231）且年报除权日距今 > 90 天；
+    - 条件(b)：或该财年为过去财年（year < today.year）且当前已过次年年报除权季
+      （today >= (year+1)-09-01），确保仅发中报、年报真停发的公司会在 9 月重筛被识破，
+      同时绝不把当年进行中的中报误判为完整年。
 
     三态（优先级递减）：
-    - div_warning='shrinking'：最新完整年 < 前3完整年均×0.7（分红缩水，
-      TTM 高股息或靠股价跌维持）
-    - div_warning='special'：最近12个月按 ex_date 实付合计 > 前3完整年
-      均×3（特别分红推高 TTM，持续性存疑）
-    - div_note='growing'：最新完整年 > 前3完整年均×2.0（分红成长，正面）
+    - div_warning='shrinking'：最新完整年 < 前3完整年均×0.7
+    - div_warning='special'：最近12个月按 ex_date 实付合计 > 前3完整年均×3
+    - div_note='growing'：最新完整年 > 前3完整年均×2.0
 
     完整年<2 → 全部返回 None（空白优于误导）。
     """
@@ -847,37 +942,80 @@ def dividend_persistence(div_rows: list[dict], today: str = "") -> dict:
     if not div_rows:
         return dict(NONE_RESULT)
 
-    from datetime import date as _date, timedelta as _td
-    today_dt = _date.fromisoformat(today) if today else _date.today()
-    complete_cutoff = today_dt - _td(days=90)
+    today_dt = date.fromisoformat(today) if today else date.today()
+    complete_cutoff = today_dt - timedelta(days=90)
 
-    # 按年归组：年额=该年各行 cash_div_tax 之和；年最后除权日=max(有效 ex_date)
-    # 数据卫生（f708f06 快修）：tushare 预案/未实施行 ex_date='nan'——
-    # ① end_date 无效的行不进年组（year='nan' 假年）；
-    # ② ex_date 无效的行金额可进年组/streak，但不参与 last_ex（否则字符串比较
-    # 'nan'>'2026xxxx' 恒真 → 完整年判定被污染 → latest/prev3 落到古年份）；
-    # ③ recent_12m 只算 ex_date 有效且在12个月窗内的行（预案金额不进实付）。
-    by_year: dict[str, dict] = {}
+    # P0-1（2026-12-09）：Tushare dividend 同一笔分红同时返回预案/预披露/股东大会通过/实施
+    # 多行（且部分预案也带 ex_date），存在 div_proc 时严格只认「实施」并按 (end_date, ex_date) 去重。
+    has_div_proc = any(str(r.get("div_proc") or "").strip() for r in div_rows)
+    cleaned: list[dict] = []
+    seen_keys: set[tuple[str, str]] = set()
     for row in div_rows:
-        end_raw = str(row.get("end_date") or "")
+        if has_div_proc and str(row.get("div_proc") or "").strip() != "实施":
+            continue
+        end_raw = str(row.get("end_date") or "").strip()
         if not _valid_compact_date(end_raw):
             continue
-        year = end_raw[:4]
-        amount = float(row.get("cash_div_tax") or 0)
-        if not (amount > 0):   # NaN>0 恒 False → not False=True → 过滤（NaN 防护）
+        ex_raw = str(row.get("ex_date") or "").strip()
+        ex_valid = _valid_compact_date(ex_raw)
+        if has_div_proc and not ex_valid:
             continue
-        entry = by_year.setdefault(year, {"amount": 0.0, "last_ex": ""})
-        entry["amount"] += amount
-        ex_raw = str(row.get("ex_date") or "")
-        if _valid_compact_date(ex_raw) and ex_raw > entry["last_ex"]:
-            entry["last_ex"] = ex_raw
+        amount = _finite_or_none(row.get("cash_div_tax")) or 0.0
+        stk_div = _finite_or_none(row.get("stk_div")) or 0.0
+        if not (amount > 0 or stk_div > 0):
+            continue
+        dedup_key = (end_raw, ex_raw if ex_valid else "", round(amount, 6), round(stk_div, 6))
+        if dedup_key in seen_keys:
+            continue
+        seen_keys.add(dedup_key)
+        cleaned.append({
+            "end_date": end_raw,
+            "ex_date": ex_raw if ex_valid else "",
+            "cash_div_tax": amount,
+            "stk_div": max(0.0, stk_div),
+        })
 
-    if not by_year:
+    if not cleaned:
         return dict(NONE_RESULT)
+
+    # P2-1（2026-12-09）：按送转股 stk_div 折算到最新股本（前复权每股分红），
+    # 防止 10 送 10 拆股让次年每股现金腰斩被误判为 shrinking。
+    cleaned.sort(
+        key=lambda r: (r["ex_date"] or r["end_date"], r["end_date"]),
+        reverse=True,
+    )
+    cum_factor = 1.0
+    adjusted_rows: list[dict] = []
+    for item in cleaned:
+        if item["stk_div"] > 0:
+            cum_factor *= (1.0 + item["stk_div"])
+        if item["cash_div_tax"] > 0:
+            adjusted_rows.append({
+                **item,
+                "adj_cash": item["cash_div_tax"] / cum_factor,
+            })
+
+    if not adjusted_rows:
+        return dict(NONE_RESULT)
+
+    by_year: dict[str, dict] = {}
+    for item in adjusted_rows:
+        end_raw = item["end_date"]
+        year = end_raw[:4]
+        entry = by_year.setdefault(
+            year, {"amount": 0.0, "last_ex": "", "annual_ex": ""}
+        )
+        entry["amount"] += item["adj_cash"]
+        ex_raw = item["ex_date"]
+        if ex_raw:
+            if ex_raw > entry["last_ex"]:
+                entry["last_ex"] = ex_raw
+            if end_raw.endswith("1231") and ex_raw > entry["annual_ex"]:
+                entry["annual_ex"] = ex_raw
 
     all_years = sorted(by_year, reverse=True)
 
-    # 近5年连续性（含未完整年——有分红就算）
+    # 近5年连续性（含未完整年——有实付分红就算）
     streak = 0
     check_year = int(all_years[0])
     for _ in range(5):
@@ -887,17 +1025,20 @@ def dividend_persistence(div_rows: list[dict], today: str = "") -> dict:
         else:
             break
 
-    # 完整年列表：该年最后除权日距今>90天
+    # 完整年列表：已含年报且除权满90天，或过去财年已过次年 9 月年报除权季
     complete_years = []
     for year in all_years:
+        year_int = int(year)
+        annual_ex = by_year[year]["annual_ex"]
         last_ex = by_year[year]["last_ex"]
-        if not last_ex:
-            continue
-        try:
-            ex_dt = _date(int(last_ex[:4]), int(last_ex[4:6]), int(last_ex[6:8]))
-        except (ValueError, IndexError):
-            continue
-        if ex_dt < complete_cutoff:
+        is_complete = False
+        if annual_ex:
+            ex_dt = _safe_date(annual_ex, today_dt)
+            if ex_dt < complete_cutoff:
+                is_complete = True
+        elif last_ex and year_int < today_dt.year and today_dt >= date(year_int + 1, 9, 1):
+            is_complete = True
+        if is_complete:
             complete_years.append(year)
 
     # 完整年<2 → 不标注
@@ -915,8 +1056,8 @@ def dividend_persistence(div_rows: list[dict], today: str = "") -> dict:
         prev3_years.append(by_year.get(y, {"amount": 0.0})["amount"])
     avg_prev3 = sum(prev3_years) / 3
 
-    # 近3年均值（展示用，含未完整年）
-    recent_3 = all_years[:3]
+    # 近3年均值（展示用，按完整年优先，不足时补最新年）
+    recent_3 = complete_years[:3] if len(complete_years) >= 3 else all_years[:3]
     div_3y_avg = round(sum(by_year[y]["amount"] for y in recent_3) / len(recent_3), 4) if recent_3 else None
 
     div_warning = None
@@ -925,16 +1066,13 @@ def dividend_persistence(div_rows: list[dict], today: str = "") -> dict:
     if avg_prev3 > 0 and latest < avg_prev3 * 0.7:
         div_warning = "shrinking"
     else:
-        # 最近12个月按 ex_date 实付合计（只算有效 ex_date 且有效 end_date 的行
-        # 在窗内——end_date=nan 的行是脏数据/预案，即使 ex_date 有效也不计入）
-        twelve_months_ago = today_dt - _td(days=365)
+        # 最近12个月按 ex_date 实付合计（使用同一去重+复权后的实施行，与 avg_prev3 同口径）
+        twelve_months_ago = today_dt - timedelta(days=365)
         recent_12m = sum(
-            float(row.get("cash_div_tax") or 0)
-            for row in div_rows
-            if _valid_compact_date(str(row.get("end_date") or ""))
-            and _valid_compact_date(str(row.get("ex_date") or ""))
-            and (float(row.get("cash_div_tax") or 0) > 0)  # NaN 防护
-            and _safe_date(str(row["ex_date"]), today_dt) >= twelve_months_ago
+            item["adj_cash"]
+            for item in adjusted_rows
+            if item["ex_date"]
+            and twelve_months_ago <= _safe_date(item["ex_date"], today_dt) <= today_dt
         )
         if avg_prev3 > 0 and recent_12m > avg_prev3 * SPECIAL_DIV_SINGLE_RATIO:
             div_warning = "special"
@@ -949,29 +1087,24 @@ def dividend_persistence(div_rows: list[dict], today: str = "") -> dict:
     }
 
 
-def _safe_date(compact: str, fallback: _date_type) -> _date_type:
-    """YYYYMMDD → date；畸形返回 fallback远小值使其不进12月窗。"""
-    from datetime import date as _date
+def _safe_date(compact: str, fallback: date) -> date:
+    """YYYYMMDD → date；畸形返回远小值使其不进12月窗。"""
     try:
-        return _date(int(compact[:4]), int(compact[4:6]), int(compact[6:8]))
+        return date(int(compact[:4]), int(compact[4:6]), int(compact[6:8]))
     except (ValueError, IndexError):
-        return _date(1990, 1, 1)
+        return date(1990, 1, 1)
 
 
 def _valid_compact_date(compact: str) -> bool:
     """严格 YYYYMMDD 8位数字且可解析为合法日期（'nan'/'None'/空/短串全 False）。"""
-    from datetime import date as _date
     s = str(compact or "").strip()
     if len(s) != 8 or not s.isdigit():
         return False
     try:
-        _date(int(s[:4]), int(s[4:6]), int(s[6:8]))
+        date(int(s[:4]), int(s[4:6]), int(s[6:8]))
         return True
     except ValueError:
         return False
-
-
-from datetime import date as _date_type
 
 
 def _fetch_dividend_history(ts_code: str, force: bool = False) -> tuple[list[dict], bool]:
@@ -989,20 +1122,25 @@ def _fetch_dividend_history(ts_code: str, force: bool = False) -> tuple[list[dic
             ).fetchone()
             if row:
                 try:
-                    return json.loads(row["div_rows_json"] or "[]"), False
+                    cached_rows = json.loads(row["div_rows_json"] or "[]")
+                    # P0-1（2026-12-09）：旧缓存缺少 div_proc 字段，自动失效重拉以自愈。
+                    if cached_rows and isinstance(cached_rows, list) and "div_proc" in cached_rows[0]:
+                        return cached_rows, False
                 except (json.JSONDecodeError, TypeError):
                     pass
     try:
         df = tc.pro.dividend(
             ts_code=ts_code,
-            fields="ts_code,end_date,ann_date,cash_div_tax,ex_date",
+            fields="ts_code,end_date,ann_date,div_proc,stk_div,cash_div_tax,ex_date",
         )
         if df is None or len(df) == 0:
             return [], True
         rows = [
             {
                 "end_date": str(r.get("end_date") or ""),
-                "cash_div_tax": float(r.get("cash_div_tax") or 0),
+                "div_proc": str(r.get("div_proc") or ""),
+                "stk_div": _finite_or_none(r.get("stk_div")) or 0.0,
+                "cash_div_tax": _finite_or_none(r.get("cash_div_tax")) or 0.0,
                 "ex_date": str(r.get("ex_date") or ""),
             }
             for _, r in df.iterrows()
@@ -1021,8 +1159,8 @@ def _fetch_dividend_history(ts_code: str, force: bool = False) -> tuple[list[dic
     return rows, False
 
 
-def _enrich_with_dividends(rows: list[dict]) -> tuple[list[dict], int]:
-    """给简七+高息清单行附加分红持续性字段（就地写回）。
+def _enrich_with_dividends(rows: list[dict], today: str = "") -> tuple[list[dict], int]:
+    """给底仓候选/池内行附加分红持续性字段（就地写回）。
 
     返回 (rows, failed_count): 失败计数供 sync_dxc 做 5% 完整性校验。
     """
@@ -1037,7 +1175,7 @@ def _enrich_with_dividends(rows: list[dict]) -> tuple[list[dict], int]:
             continue
         if not div_rows:
             continue
-        result = dividend_persistence(div_rows)
+        result = dividend_persistence(div_rows, today=today)
         r["div_streak_5y"] = result["div_streak_5y"]
         r["div_3y_avg"] = result["div_3y_avg"]
         r["div_warning"] = result["div_warning"]

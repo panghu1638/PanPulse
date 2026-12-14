@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { Sparkline } from "../market-heat/Sparkline";
 import { copyText } from "@/lib/clipboard";
-import type { WatchRow } from "@/types";
+import type { WatchRow, WatchT0State } from "@/types";
 import { fmtHand, fmtPct, fmtYi, mainNetTitle, mainlineTagText, tone } from "./watchFormat";
 import { advanceAlertTracker, alertKeyOf, emptyAlertTracker, type AlertTracker } from "./watchAlerts";
 
@@ -23,6 +23,43 @@ export function fmtDelta(value?: number | null) {
   const abs = Math.abs(value);
   if (abs >= 1e8) return `${value > 0 ? "+" : ""}${(value / 1e8).toFixed(2)}亿`;
   return `${value > 0 ? "+" : ""}${Math.round(value / 1e4)}万`;
+}
+
+/** 实验数据缺省/非法数值统一归 null，不在渲染期抛错（后端 vwap 可为 null、rail 可能缺档） */
+function finiteOrNone(value: unknown): number | null {
+  if (value == null || value === "") return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+}
+
+/** 分时T0 格局轨标签（均差列下方，2026-12-09 v3.1 实验；2026-12-10 条件破盾）：
+ *  逼空闸触发但已破盾时显示「护盾已破」，未破盾时整词「逼空免卖」，
+ *  否则「格局首字·轨X.X%」（强·轨1.5% / 震·轨1.5% / 弱·轨1.5%）。 */
+export function t0TagText(t0: WatchT0State): string {
+  if (t0.squeeze_blocked && t0.squeeze_broken) return "护盾已破";
+  if (t0.squeeze_blocked) return "逼空免卖";
+  const railPct = finiteOrNone(t0.rail_pct);
+  return `${(t0.regime_label || "").slice(0, 1)}·轨${railPct != null ? railPct.toFixed(1) : "--"}%`;
+}
+
+/** 轨标签悬停全文：三格局、高抛轨价、当前偏离与是否触发逼空闸。 */
+export function t0TagTitle(t0: WatchT0State): string {
+  const railPct = finiteOrNone(t0.rail_pct);
+  const railPrice = finiteOrNone(t0.rail_price);
+  const devPct = finiteOrNone(t0.dev_pct);
+  const vwap = finiteOrNone(t0.vwap);
+  const signed = (v: number, digits: number) => `${v >= 0 ? "+" : ""}${v.toFixed(digits)}`;
+  return [
+    `分时T0（${t0.version || "v3.1"}）：${t0.regime_label || t0.regime}格局`,
+    `高抛轨 ${railPct != null ? `均价${signed(railPct, 2)}%` : "--"}（轨价 ${railPrice != null ? railPrice.toFixed(2) : "--"}）`,
+    `现价较均价 ${devPct != null ? `${signed(devPct, 2)}%` : "--"}${t0.on_rail ? "（已上轨）" : "（轨下）"}`,
+    vwap != null ? `分时均价 ${vwap.toFixed(2)}` : "",
+    t0.squeeze_blocked
+      ? t0.squeeze_broken
+        ? `· 逼空护筹已破盾（${t0.squeeze_broken_reason || "转折破位"}）：允许按分类止盈`
+        : "· 已触发逼空护筹闸（红盘>62%）：免早卖，高抛暂停"
+      : "· 逼空护筹闸未触发",
+  ].filter(Boolean).join(" · ");
 }
 
 export default function WatchStockRow({
@@ -167,7 +204,18 @@ export default function WatchStockRow({
         <span className={`${tone(row.pct_chg)}${flash.price ? ` wt-flash-${flash.price}` : ""}`}>{row.suspended ? "--" : `${fmtPct(row.pct_chg)}%`}</span>
       </div>
       <span className={`${tone(row.speed_5m)}${flash.speed ? ` wt-flash-${flash.speed}` : ""}`}>{row.suspended ? "--" : `${fmtPct(row.speed_5m)}%`}</span>
-      <span className={tone(row.avg_dev_pct)} title="现价相对分时均价偏离">{row.suspended ? "--" : `${fmtPct(row.avg_dev_pct)}%`}</span>
+      {/* 均差列（13 列结构零改动）：主数字下方挂分时T0格局轨标签，同一 grid cell 内竖排 */}
+      <div className="watch-cell-dev">
+        <span className={tone(row.avg_dev_pct)} title="现价相对分时均价偏离">{row.suspended ? "--" : `${fmtPct(row.avg_dev_pct)}%`}</span>
+        {row.t0 && !row.suspended && (
+          <span
+            className={`watch-t0-tag${row.t0.squeeze_blocked ? " is-squeeze" : ""}`}
+            title={t0TagTitle(row.t0)}
+          >
+            {t0TagText(row.t0)}
+          </span>
+        )}
+      </div>
       <span>{row.suspended ? "--" : (row.volume_ratio?.toFixed(2) ?? "--")}</span>
       <span className={tone(row.commit_ratio)}>{row.suspended ? "--" : `${fmtPct(row.commit_ratio, 0)}%`}</span>
       <div className="watch-cell-io">
@@ -176,12 +224,18 @@ export default function WatchStockRow({
       </div>
       <div className="watch-cell-mainnet">
         <span className={`${tone(row.main_net)}${flash.mainNet ? ` wt-flash-${flash.mainNet}` : ""}`} title={mainNetTitle(row)}>{row.suspended ? "--" : fmtYi(row.main_net)}</span>
-        {(row.main_delta_5m != null || row.main_delta_1m != null) && (
+        {(row.main_delta_5m != null || row.main_delta_1m != null) ? (
           <span
             className={`watch-delta ${tone(row.main_delta_5m ?? row.main_delta_1m)}`}
             title={`分钟级主力增量（东财分钟资金流，按交易分钟回溯）：近1分 ${fmtDelta(row.main_delta_1m)} · 近5分 ${fmtDelta(row.main_delta_5m)} · 近10分 ${fmtDelta(row.main_delta_10m)}`}
           >5分{fmtDelta(row.main_delta_5m)}</span>
-        )}
+        ) : (row.flow_warming_up && !row.suspended) ? (
+          // 新加自选基线预热（2026-12-09）：采样没攒够是常态而非源故障，灰字「采集中」占位
+          <span
+            className="watch-delta wt-flat"
+            title="分钟级主力增量采集中：新加自选需攒 5/10 分钟增量基线后才出「5分」，属正常预热而非数据源故障"
+          >采集中</span>
+        ) : null}
       </div>
       <div
         className="watch-cell-strength"

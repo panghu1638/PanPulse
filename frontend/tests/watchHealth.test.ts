@@ -55,7 +55,7 @@ describe("各层文案", () => {
     expect(verdictText(verdict)).toBe("未拉升 · 均价− 量价0 板块?");
     expect(verdictText(null)).toBe("非交易时段，未判");
     expect(verdictText({ ...verdict, verdict: "dump", branch: "pullback", votes: { flow: -1 } })).toBe("疑似出货 · 资金−");
-    expect(verdictText({ ...verdict, verdict: "washout", branch: "pullback", votes: {} })).toBe("疑似洗盘");
+    expect(verdictText({ ...verdict, verdict: "washout", branch: "pullback", votes: {} })).toBe("疑似洗盘(已降级)");
   });
 
   it("情绪：系数 + 原因；缺档不臆造", () => {

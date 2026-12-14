@@ -12,6 +12,10 @@ type Props = {
   loading?: boolean;
   error?: string;
   selectedSector?: string;
+  /** 嵌入驾驶舱「主线沙盘」专属 Tab 时设为 true，用户主动切入该 Tab 即直接铺开全量泳道 */
+  forceExpanded?: boolean;
+  /** 外部容器已挂载锚点时传 undefined 防双 ID */
+  sectionId?: string;
   onSelectSector: (sector: string) => void;
   onPickStock?: (symbol: string, name: string) => void;
 };
@@ -21,10 +25,15 @@ function MainlineBattleMapInner({
   loading = false,
   error = "",
   selectedSector = "",
+  forceExpanded = false,
+  sectionId = "sector-mainline-radar",
   onSelectSector,
   onPickStock,
 }: Props) {
   const [expandedStages, setExpandedStages] = useState<Record<string, boolean>>({});
+  // 2026-12-09 方案 B：无确认/加速主线日默认压成 1 行紧凑摘要，把首屏让位给「板块多空制衡」；
+  // 有确认/加速主线时默认展开；用户随时可手动展开/收起。
+  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
   // 空串防御（2026-10 联审）：representativeSector 为空（家族无精确归属板块）时
   // 不回调——onSelectSector("") 会清空当前选中，点卡片/按钮反而丢上下文
   const selectRepresentative = useCallback((sector: string) => {
@@ -41,9 +50,13 @@ function MainlineBattleMapInner({
   }, [cards]);
 
   const hasData = cards.length > 0;
+  // 只有「accelerating（共振确认/可参与）」才代表当日存在真实确认主线；
+  // 「confirming」含大量主动回流观察族（如 2026-12-08 有 21 组回流但 0 组共振主线），无主线日默认自动压成单行摘要。
+  const confirmedMainlineCount = cardsByStage.get("accelerating")?.length || 0;
+  const isMapExpanded = forceExpanded || (manualExpanded ?? (confirmedMainlineCount > 0));
 
   return (
-    <section id="sector-mainline-radar" className="mainline-battle-map" aria-labelledby="mainline-battle-map-title">
+    <section id={sectionId} className={`mainline-battle-map${hasData && !isMapExpanded ? " is-collapsed" : ""}`} aria-labelledby="mainline-battle-map-title">
       <div className="mainline-battle-head">
         <div>
           <span className="market-heat-overline">家族 × 生命周期</span>
@@ -52,6 +65,16 @@ function MainlineBattleMapInner({
         </div>
         <div className="mainline-battle-health" aria-label="主线作战数据状态">
           <span><small>家族</small><strong>{cards.length}</strong><em>{cards.length > 0 ? "组" : "--"}</em></span>
+          {hasData && (
+            <button
+              type="button"
+              className="mainline-battle-toggle"
+              aria-expanded={isMapExpanded}
+              onClick={() => setManualExpanded(!isMapExpanded)}
+            >
+              {isMapExpanded ? "收起沙盘 ▴" : `展开沙盘（${cards.length}组） ▾`}
+            </button>
+          )}
         </div>
       </div>
 
@@ -62,6 +85,30 @@ function MainlineBattleMapInner({
         <div className="mainline-battle-state" role="alert">主线作战数据暂不可用：{error}</div>
       ) : !loading && !hasData ? (
         <div className="mainline-battle-state">暂无可作战主线，等待判词引擎给出确认方向。</div>
+      ) : !isMapExpanded ? (
+        <div className="mainline-battle-compact" aria-label="无确认主线紧凑摘要">
+          <span className="mainline-battle-compact-note">
+            今日无确认/加速主线，沙盘已自动折叠（{MAINLINE_BATTLE_STAGES
+              .map((s) => ({ label: s.label, n: (cardsByStage.get(s.key) || []).length }))
+              .filter((x) => x.n > 0)
+              .map((x) => `${x.label} ${x.n}`)
+              .join(" · ")}）
+          </span>
+          <div className="mainline-battle-compact-chips">
+            {cards.slice(0, 5).map((item) => (
+              <button
+                key={item.family}
+                type="button"
+                className={`mainline-compact-chip stage-${item.stage}${selectedSector === item.representativeSector ? " selected" : ""}`}
+                onClick={() => selectRepresentative(item.representativeSector)}
+                title={`${item.family}：${item.stateLabel} · ${item.evidence}`}
+              >
+                <b>{item.family}</b>
+                <em>{item.stateLabel}</em>
+              </button>
+            ))}
+          </div>
+        </div>
       ) : (
         <>
           <div className="mainline-battle-lanes" aria-label="主线生命周期沙盘">

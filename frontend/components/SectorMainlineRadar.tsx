@@ -1,13 +1,15 @@
 "use client";
 
-import { Fragment, useCallback, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
 import type { DecisionWorkbenchItem, DirectSectorFundItem, DirectSectorFundSnapshot, LinkageSectorStocksResponse, MarketDataSourceRoute, SectorCamp } from "@/types";
 import type { LinkageBoardContext } from "./linkage/LinkageDrillPanel";
 import { sectorStateClass, scoreWithCeiling } from "./linkage/linkageFundRadarModel";
 import LinkageStockFundTable from "./linkage/LinkageStockFundTable";
 import {
+  anomalyReason,
   buildCanonicalRadarGroups,
   buildRadarHealth,
+  pickUncoveredAnomalies,
   radarEvidence,
   radarItemKey,
   uniqueRadarItems,
@@ -220,7 +222,8 @@ function LinkageStateCell({
 
 function RadarTable({ title, side, items, workbench, actions, flowAccelBaseDate, expansion, stockDrillAvailable }: {
   title: string;
-  side: SectorCamp;
+  /** anomalies = 02 未覆盖异动视图（2026-12-10）：跨阵营单表，复用同一套七列 */
+  side: SectorCamp | "anomalies";
   items: DirectSectorFundItem[];
   flowAccelBaseDate?: string;
   workbench?: Record<string, DecisionWorkbenchItem>;
@@ -306,10 +309,16 @@ export function SectorMainlineRadarDetails({
   stockDrillAvailable = false,
   ...actions
 }: RadarDetailsProps) {
-  const [campFilter, setCampFilter] = useState<SectorCamp | "all">("all");
+  const [campFilter, setCampFilter] = useState<SectorCamp | "all" | "anomalies">("all");
   const [expandedCode, setExpandedCode] = useState("");
   const [stocksByCode, setStocksByCode] = useState<Record<string, StocksState>>({});
   const loadStocks = linkage?.loadStocks;
+  // 02 未覆盖异动（2026-12-10 进化审）：原 03「02 参与向核验」面板下线后并入本抽屉，
+  // 由雷达快照 + 02 判词纯前端派生；useMemo 必须留在提前 return 之前（hook 顺序稳定）
+  const anomalies = useMemo(
+    () => pickUncoveredAnomalies(snapshot?.items ?? [], workbench),
+    [snapshot, workbench],
+  );
   const onToggle = useCallback((boardCode: string) => {
     if (!stockDrillAvailable) return;
     if (!loadStocks) return;
@@ -329,20 +338,42 @@ export function SectorMainlineRadarDetails({
   if (!snapshot || snapshot.items.length === 0) return null;
   const expansion: RowExpansion = { linkage, expandedCode, stocksByCode, onToggle };
   const presentCamps = DIRECT_FUND_CAMPS.filter((camp) => snapshot.items.some((item) => item.side === camp.side));
-  const visibleCamps = campFilter === "all" ? presentCamps : presentCamps.filter((camp) => camp.side === campFilter);
+  const visibleCamps = campFilter === "all" || campFilter === "anomalies"
+    ? presentCamps
+    : presentCamps.filter((camp) => camp.side === campFilter);
+  const showAnomalies = campFilter === "anomalies";
   return (
     <section className="direct-fund-band sector-radar-v3-details" aria-label="板块主线雷达详细数据">
-      {/* 2026-11-04 03 重做（D1）：默认折叠，首屏让给核验矩阵 */}
+      {/* 2026-11-04 03 重做（D1）：默认折叠（2026-12-10 核验矩阵下线后折叠习惯保留，展开才铺全量表） */}
       <details className="sector-radar-detail-drawer">
         <summary>
           <span><strong>板块资金证据 · 可用性自适应</strong><small>主力净额 · 含动态板与暂无判词板</small></span>
-          <b>展开 {snapshot.items.length} 个板块</b>
+          <span className="radar-detail-summary-pills">
+            {anomalies.length > 0 && (
+              <i
+                className="radar-anomaly-pill"
+                title="02 参与向（可攻/试错）之外，分位≥85、当日净流入且连续≥2日或5日为正的板块；展开后在「02 未覆盖异动」页签查看"
+              >
+                含 {anomalies.length} 个02未覆盖异动
+              </i>
+            )}
+            <b>展开 {snapshot.items.length} 个板块</b>
+          </span>
         </summary>
         {header}
         <div className="radar-details-toolbar">
-          <small className="radar-mainline-stats">固定与动态板块、评分分项及数据源；加速度=5日净额截面百分位较{snapshot.flow_accel?.base_date ?? "基期"}变化（观察层不进评分）；六态列来自联动收盘档{stockDrillAvailable ? "，点 ▸ 展开个股资金共振" : "；本档无逐股资金，展开已关闭"}；九类行业看上方风格轮动</small>
+          <small className="radar-mainline-stats">固定与动态板块、评分分项及数据源；加速度=5日净额截面百分位较{snapshot.flow_accel?.base_date ?? "基期"}变化（观察层不进评分）；六态列来自联动收盘档{stockDrillAvailable ? "，点 ▸ 展开个股资金共振" : "；本档无逐股资金，展开已关闭"}；九类行业看上方九类行业资金去向</small>
           <div className="radar-camp-filter" role="tablist" aria-label="按阵营筛选">
             <button type="button" role="tab" aria-selected={campFilter === "all"} className={campFilter === "all" ? "active" : ""} onClick={() => setCampFilter("all")}>全部</button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={showAnomalies}
+              className={`radar-anomaly-tab ${showAnomalies ? "active" : ""}`}
+              onClick={() => setCampFilter("anomalies")}
+            >
+              02 未覆盖异动 ({anomalies.length})
+            </button>
             {presentCamps.map((camp) => (
               <button key={camp.side} type="button" role="tab" aria-selected={campFilter === camp.side} className={campFilter === camp.side ? "active" : ""} onClick={() => setCampFilter(camp.side)}>
                 {camp.title}
@@ -350,13 +381,40 @@ export function SectorMainlineRadarDetails({
             ))}
           </div>
         </div>
-        <div className="direct-fund-grid">
-          {visibleCamps.map((camp) => {
-            const items = uniqueRadarItems(snapshot.items.filter((item) => item.side === camp.side))
-              .sort(radarStrengthOrder);
-            return <RadarTable key={camp.side} title={camp.title} side={camp.side} items={items} workbench={workbench} actions={actions} flowAccelBaseDate={snapshot.flow_accel?.base_date} expansion={expansion} stockDrillAvailable={stockDrillAvailable} />;
-          })}
-        </div>
+        {/* 快捷芯片条：仅在有异动且当前不在异动视角时出现，单行极紧凑；点击回跳 02 查看 */}
+        {anomalies.length > 0 && !showAnomalies && (
+          <div className="radar-anomaly-strip" aria-label="02 未覆盖异动快捷入口">
+            <small>02 未覆盖异动</small>
+            {anomalies.map((item) => (
+              <button
+                key={`anomaly-${radarItemKey(item)}`}
+                type="button"
+                className="radar-anomaly-chip"
+                title={`02 未覆盖异动：${anomalyReason(item)} · 点击回 02 查看`}
+                onClick={() => actions.onSelectSector?.(item.sector)}
+              >
+                {item.sector_display || item.sector}<small>分位 {item.score_pctile}</small>
+              </button>
+            ))}
+          </div>
+        )}
+        {showAnomalies ? (
+          anomalies.length > 0 ? (
+            <div className="direct-fund-grid is-anomalies">
+              <RadarTable title="02 未覆盖异动" side="anomalies" items={anomalies} workbench={workbench} actions={actions} flowAccelBaseDate={snapshot.flow_accel?.base_date} expansion={expansion} stockDrillAvailable={stockDrillAvailable} />
+            </div>
+          ) : (
+            <div className="market-core-loading">今日无 02 未覆盖异动（条件：不在 02 参与向、分位≥85、当日净流入、连续≥2日或5日为正）</div>
+          )
+        ) : (
+          <div className="direct-fund-grid">
+            {visibleCamps.map((camp) => {
+              const items = uniqueRadarItems(snapshot.items.filter((item) => item.side === camp.side))
+                .sort(radarStrengthOrder);
+              return <RadarTable key={camp.side} title={camp.title} side={camp.side} items={items} workbench={workbench} actions={actions} flowAccelBaseDate={snapshot.flow_accel?.base_date} expansion={expansion} stockDrillAvailable={stockDrillAvailable} />;
+            })}
+          </div>
+        )}
         {sourceRouting.length > 0 && (
           <div className="source-routing-band" aria-label="数据源分工">
             {sourceRouting.map((source) => (

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -32,28 +32,58 @@ describe("龙虎榜总览常驻 + 主页视图 /?view=hotmoney（11-04 用户回
     }
   });
 
-  it("总览恢复常挂龙虎榜，并随证据懒加载同一数据链", () => {
+  it("总览保留龙虎榜挂载：默认摊开但受 evidenceActivated 懒加载门控，可随时折叠（2026-12-10）", () => {
     expect(dashboard).toContain("<HotMoneyPanel");
     expect(dashboard).toContain("getHotMoneyOverview(tradeDate, 6)");
     expect(dashboard).toContain('"hot-money", fetchHotMoneyOverview');
-    expect(dashboard).toContain("loadHotMoney(tradeDate)");
+    expect(dashboard).toContain("const [hotMoneyOpen, setHotMoneyOpen] = useState(true);");
+    expect(dashboard).toContain("if (!evidenceActivated || !hotMoneyOpen || !data) return;");
+    expect(dashboard).toContain("loadHotMoney(data.trade_date)");
     expect(dashboard.indexOf("<SectorMainlineRadarDetails")).toBeLessThan(dashboard.indexOf("<HotMoneyPanel"));
+  });
+
+  // 2026-12-10 进化审（方案一）：保留龙虎榜，但抽屉内组件走 embedded 消除双标题套娃，
+  // 选板统一回跳 02 多空制衡 Tab；全部战绩与选股功能 prop 一个不少
+  it("龙虎榜抽屉 embedded 去套娃 + 选板回跳 02，战绩与选股功能完整保留（2026-12-10 进化审）", () => {
+    const panel = read("../components/market-heat/seats/HotMoneyPanel.tsx");
+    expect(dashboard).toContain('id="hot-money"');
+    expect(dashboard).toContain("<h2>游资龙虎榜核验 · 席位战绩与明日清单</h2>");
+    const mount = dashboard.slice(dashboard.indexOf("<HotMoneyPanel"), dashboard.indexOf("/>", dashboard.indexOf("<HotMoneyPanel")));
+    expect(mount).toContain("embedded");
+    for (const prop of [
+      "data={hotMoneyData}", "loading={hotMoneyLoading}", "refreshing={hotMoneyRefreshing}", "error={hotMoneyError}",
+      "mainlinePicks={mainlinePickBySymbol}", "onSelectSector={handleSelectSectorFromEvidence}",
+      "onRefresh={refreshHotMoney}", "reviewDate={data?.trade_date || date}", "onPickStock={onPickStock}",
+    ]) {
+      expect(mount, prop).toContain(prop);
+    }
+    // 组件侧：embedded 时不渲染重复 <h2>，但数据概览（截至/活跃席位/原始记录/战绩窗口）保留为紧凑状态条
+    expect(panel).toContain("embedded?: boolean;");
+    expect(panel).toContain("embedded = false,");
+    expect(panel).toContain('className={embedded ? "hot-money-panel is-embedded" : "market-heat-panel hot-money-panel"}');
+    expect(panel).toContain('<div className="hot-money-embedded-bar">{headline}</div>');
+    expect(panel).toContain('<h2>游资龙虎榜核验</h2>');   // 独立全屏视图 HotMoneyView 仍走默认（非 embedded）标题行
+    for (const kept of ["席位显微镜", "明日清单", "今日合力票", "候选池 · 按超额战绩排名", "陌生席位异动个股", "onRefresh"]) {
+      expect(panel, kept).toContain(kept);
+    }
   });
 });
 
-describe("涨停梯队并入 01 + 页内导航重排（11-04 子任务 5 · D2/R6）", () => {
+describe("梯队收编 02 终端驾驶舱 + 页内导航重排（2026-12-09 Wave 2）", () => {
   const sectionNav = read("../components/market-heat/MarketSectionNav.tsx");
   const strip = read("../components/market-heat/BattlePlanStrip.tsx");
+  const hud = read("../components/market-heat/today/MarketTacticalHud.tsx");
+  const cockpit = read("../components/market-heat/cockpit/OverviewCockpitWorkspace.tsx");
 
-  it("梯队位于 01 情绪罗盘之后、风险抽屉之前，且不再在 03", () => {
-    const ladder = dashboard.indexOf("<MarketCoreLadder");
-    expect(ladder).toBeGreaterThan(dashboard.indexOf('className="od-opening-grid"'));
-    expect(ladder).toBeLessThan(dashboard.indexOf('className="verdict-detail-drawer"'));
-    expect(ladder).toBeLessThan(dashboard.indexOf('id="evidence"'));
+  it("梯队与市场 GPS 收进 02 一屏终端工作区 Tab，位于 03 证据区之前（2026-12-09 Wave 2）", () => {
+    expect(cockpit).toContain("<MarketCoreLadder");
+    expect(cockpit).toContain("<MarketGpsPanel");
+    expect(dashboard.indexOf("<OverviewCockpitWorkspace")).toBeGreaterThan(dashboard.indexOf("<MarketTacticalHud"));
+    expect(dashboard.indexOf("<OverviewCockpitWorkspace")).toBeLessThan(dashboard.indexOf('id="evidence"'));
   });
 
-  it("模块导航按页面顺序：判词 → 涨停梯队 → 主线决策 → 证据 → 龙虎榜（scrollspy 依赖数组序）", () => {
-    const order = ["market-verdict", "market-leaders", "decision-workbench", "evidence", "hot-money"].map((id) => sectionNav.indexOf(`["${id}"`));
+  it("模块导航按页面顺序：大盘HUD → 终端工作区 → 梯队图谱 → 证据 → 龙虎榜（scrollspy 依赖数组序）", () => {
+    const order = ["market-verdict", "decision-workbench", "market-leaders", "evidence", "hot-money"].map((id) => sectionNav.indexOf(`["${id}"`));
     expect(order.every((i) => i > -1)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(sectionNav).toContain('["hot-money", "龙虎榜"]');
@@ -63,12 +93,14 @@ describe("涨停梯队并入 01 + 页内导航重排（11-04 子任务 5 · D2/R
     expect(strip).toContain("onOpenHotMoney");
     expect(strip).toContain('href="/?view=hotmoney"');
     expect(strip).not.toContain('href="#hot-money"');
+    expect(hud).toContain("onOpenHotMoney");
+    expect(hud).toContain('href="/?view=hotmoney"');
     expect(dashboard).toContain("onOpenHotMoney={onOpenHotMoney}");
     expect(page).toContain('onOpenHotMoney={() => changeAppView("hotmoney")}');
   });
 });
 
-describe("03 核验矩阵面板（11-04 子任务 5 · R1/R2）", () => {
+describe("03 核验矩阵面板（11-04 子任务 5 · R1/R2；2026-12-10 起组件保留、总览卸载）", () => {
   const panelSrc = read("../components/market-heat/evidence/VerificationMatrixPanel.tsx");
 
   it("层状态与结论映射为固定文案与色阶 class", async () => {
@@ -95,13 +127,27 @@ describe("03 核验矩阵面板（11-04 子任务 5 · R1/R2）", () => {
     expect(panelSrc).toContain("rule_version");
   });
 
-  it("03 挂载矩阵面板于最前，并随证据懒加载拉取", () => {
-    expect(dashboard).toContain("verificationMatrix.load(tradeDate)");
-    const evidence = dashboard.indexOf('id="evidence"');
-    const panel = dashboard.indexOf("<VerificationMatrixPanel");
-    expect(panel).toBeGreaterThan(evidence);
-    expect(panel).toBeLessThan(dashboard.indexOf("<TechnologyFlowPanel"));
-    expect(panel).toBeLessThan(dashboard.indexOf("<SectorMainlineRadarDetails"));
+  it("2026-12-10 进化审：02 参与向核验面板从 03 卸载，异动发现并入板块资金核验明细抽屉（最小回滚契约）", () => {
+    // 总览不再挂载/声明/请求核验矩阵：VerificationMatrixPanel 与 getVerificationMatrix 一律不出现在 Dashboard
+    expect(dashboard).not.toContain("VerificationMatrixPanel");
+    expect(dashboard).not.toContain("VerificationMatrixResponse");
+    expect(dashboard).not.toContain("getVerificationMatrix");
+    expect(dashboard).not.toContain("verificationMatrix");
+    expect(dashboard).not.toContain("核验矩阵 → 异动发现");
+    // 最小回滚契约：组件文件、API client 与后端模块原样保留
+    expect(existsSync(fileURLToPath(new URL("../components/market-heat/evidence/VerificationMatrixPanel.tsx", import.meta.url)))).toBe(true);
+    expect(read("../lib/api.ts")).toContain("export function getVerificationMatrix");
+    expect(existsSync(fileURLToPath(new URL("../../backend/verification_matrix.py", import.meta.url)))).toBe(true);
+    // 原「异动发现」唯一仍有信息量的部分，改由雷达明细抽屉从快照+判词纯前端派生
+    const radar = read("../components/SectorMainlineRadar.tsx");
+    expect(radar).toContain("pickUncoveredAnomalies(");
+    expect(radar).toContain("02 未覆盖异动 (");
+    expect(dashboard).toMatch(/<em>九类行业去向 → 板块全量明细与异动 → 主力资金 → ETF 份额 → 游资龙虎榜<\/em>/);
+    // 03 区内顺序：九类行业去向 → 主力资金 → ETF 份额 → 板块资金核验 → 龙虎榜
+    const order = ["<TechnologyFlowPanel", "<MainFundFlowPanel", "<EtfShareReviewPanel", "<SectorMainlineRadarDetails", "<HotMoneyPanel"]
+      .map((token) => dashboard.indexOf(token));
+    expect(order.every((index) => index > dashboard.indexOf('id="evidence"'))).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 });
 
@@ -110,21 +156,55 @@ describe("03 折叠与降噪（11-04 子任务 5 · R1-R3）", () => {
   const radar = read("../components/SectorMainlineRadar.tsx");
   const css = read("../app/globals.css");
 
-  it("风格轮动有档默认展开，缺档保持折叠；板块明细仍默认折叠", () => {
-    expect(flowPanel).toContain('open={!error && !loading && data != null}');
-    expect(flowPanel).toContain("有档默认展开；缺档/读取失败保持折叠诚实态");
+  it("03 板块明细保持默认折叠；九类行业去向去壳后改为受控默认摊开（可随时折叠，2026-12-10）", () => {
+    expect(flowPanel).not.toContain('open={!error && !loading && data != null}');
+    expect(flowPanel).toContain("const [open, setOpen] = useState(true);");
+    expect(flowPanel).toContain("onToggle={(event) => setOpen(event.currentTarget.open)}");
+    expect(flowPanel).toContain('id="rotation-monitor"');
+    expect(flowPanel).toContain('className="market-heat-panel tech-flow-panel market-heat-collapsible"');
     expect(radar).toContain('<details className="sector-radar-detail-drawer">');
   });
 
-  it("联动风险条随明细表折叠（其口径属明细表），03 区头只留矩阵健康条", () => {
+  it("联动风险条随明细表折叠（其口径属明细表）", () => {
     expect(radar).toContain("{header}");
     expect(dashboard).toMatch(/header=\{<LinkageEvidenceBar/);
     expect(dashboard).not.toMatch(/\n\s*<LinkageEvidenceBar data=\{linkage\.data\}/);
     expect(dashboard).toContain("stockDrillAvailable={linkageStockDrillAvailable}");
   });
 
-  it("ETF 验证无有效 ETF 时不占位", () => {
-    expect(flowPanel).toContain("basket.valid_etf_count > 0 && (");
+  it("2026-12-10 去壳留核：科技/价值双篮子与 ETF 注记整块卸载，「ETF验证」占位问题随之消失", () => {
+    expect(flowPanel).not.toContain("rotation-baskets");
+    expect(flowPanel).not.toContain("basket.valid_etf_count");
+    expect(flowPanel).not.toContain("ETF验证");
+    expect(flowPanel).not.toContain("rotation-etf-note");
+    expect(flowPanel).not.toContain("technology_basket");
+    expect(flowPanel).not.toContain("defense_basket");
+  });
+
+  it("02 未覆盖异动并入雷达明细抽屉：summary 胶囊 + 筛选页签 + 快捷芯片条 + 异动板块表与样式齐备（2026-12-10 进化审）", () => {
+    expect(radar).toContain("含 {anomalies.length} 个02未覆盖异动");
+    expect(radar).toContain("02 未覆盖异动 ({anomalies.length})");
+    expect(radar).toContain('aria-label="02 未覆盖异动快捷入口"');
+    expect(radar).toContain("{anomalies.length > 0 && !showAnomalies && (");
+    expect(radar).toContain('title={`02 未覆盖异动：${anomalyReason(item)} · 点击回 02 查看`}');
+    expect(radar).toContain("onClick={() => actions.onSelectSector?.(item.sector)}");
+    expect(radar).toContain('<RadarTable title="02 未覆盖异动" side="anomalies" items={anomalies}');
+    // 副注文案随九类行业资金去向改名同步
+    expect(radar).toContain("九类行业看上方九类行业资金去向");
+    expect(radar).not.toContain("九类行业看上方风格轮动");
+    // 七列明细表仍是组件内第一张表（列宽锁 sectorRadarDetailColumns 不受异动表影响）
+    expect(radar.indexOf('<RadarTable title="02 未覆盖异动"')).toBeGreaterThan(radar.indexOf("<thead><tr>"));
+    for (const rule of [
+      ".radar-detail-summary-pills {",
+      ".radar-anomaly-pill {",
+      ".radar-camp-filter button.radar-anomaly-tab.active {",
+      ".radar-anomaly-strip { display: flex; flex-wrap: nowrap;",
+      ".radar-anomaly-chip {",
+      ".direct-fund-grid.is-anomalies { grid-template-columns: minmax(0, 1fr); }",
+      ".direct-fund-side.anomalies {",
+    ]) {
+      expect(css, rule).toContain(rule);
+    }
   });
 
   it("未过审计的描述性标签降为次级样式：六态进攻态 + 加速度", () => {

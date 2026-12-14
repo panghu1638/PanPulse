@@ -41,7 +41,10 @@ describe("盘中节奏 2026-10-01 审查", () => {
   it("keeps clock reads out of the prerendered render path", () => {
     expect(page).toContain('const isToday = date !== "" && date === mountedMaxDate;');
     expect(page).not.toContain("const isToday = date === dayjs().format");
-    expect(page).toContain("today={mountedMaxDate}");
+    // 2026-12-09 瘦身主包：原 today={mountedMaxDate} 的唯一消费方 RoundChangeDigest 挂载下线
+    // （文件保留供单测与回退）；挂载落定日期纪律由 isToday 与日期选择器上限承接
+    expect(page).not.toContain("<RoundChangeDigest");
+    expect(page).toContain("max={mountedMaxDate || undefined}");
     expect(page).not.toContain("today={dayjs().format");
     expect(live).toContain("useIntradayClientSession()");
     expect(live).toContain("currentBucket: clientSession?.currentBucket ?? null");
@@ -60,15 +63,19 @@ describe("盘中节奏 2026-10-01 审查", () => {
     const html = renderToStaticMarkup(createElement(IntradaySentimentPanel, {
       date: "2026-10-01",
       pools: pools(false),
-      sharedPrevPool: null,
     }));
 
     expect(html).toContain("ARCHIVE");
     expect(html).toContain("情绪周期 · 档案");
-    expect(html).toContain("归档对照 · 周期位置 · 题材接力");
+    // 2026-12-09 瘦身主包：右栏「题材聚集 · 接力对照」下线（SectorContinuityBar 已提供概念线
+    // 口径的新旧对照），副标题去掉「题材接力」，单栏铺满
+    expect(html).toContain("归档对照 · 周期位置");
     expect(html).not.toContain(">LIVE<");
-    expect(html).not.toContain("较昨变化 · 周期位置 · 题材接力");
-    expect(sentiment).toContain('今日 {isLiveToday ? "live" : "归档"}聚集');
+    expect(html).not.toContain("较昨变化");
+    expect(html).not.toContain("题材聚集");
+    expect(html).not.toContain("od-rotation-panel");
+    expect(sentiment).not.toContain("od-rotation-panel");
+    expect(sentiment).not.toContain("od-relay");
   });
 
   it("does not duplicate yesterday's closing index strip inside live sentiment panel", () => {

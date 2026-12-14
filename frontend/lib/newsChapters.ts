@@ -58,13 +58,20 @@ function sortByPubDate(items: NewsItem[]): NewsItem[] {
   });
 }
 
+function entitiesOf(item: NewsItem): string[] {
+  return item.canonical_entities && item.canonical_entities.length > 0
+    ? item.canonical_entities
+    : item.matched_entities;
+}
+
 /** 关键字全局频次：实体 +1，信号 +1，重叠再加 1（重叠是更强线索） */
 function keywordFrequency(items: NewsItem[]): Map<string, number> {
   const freq = new Map<string, number>();
   const bump = (keyword: string, delta = 1) => freq.set(keyword, (freq.get(keyword) ?? 0) + delta);
   for (const item of items) {
-    const entitySet = new Set(item.matched_entities);
-    for (const keyword of item.matched_entities) bump(keyword);
+    const entities = entitiesOf(item);
+    const entitySet = new Set(entities);
+    for (const keyword of entities) bump(keyword);
     for (const keyword of item.matched_signals) {
       bump(keyword, entitySet.has(keyword) ? 2 : 1);
     }
@@ -74,11 +81,12 @@ function keywordFrequency(items: NewsItem[]): Map<string, number> {
 
 /** 主归属：重叠层 > 实体层 > 信号层，同层取全局频次更高者 */
 function primaryKeywordOf(item: NewsItem, freq: Map<string, number>): string | null {
-  const overlap = item.matched_entities.filter((keyword) => item.matched_signals.includes(keyword));
+  const entities = entitiesOf(item);
+  const overlap = entities.filter((keyword) => item.matched_signals.includes(keyword));
   const tier = overlap.length > 0
     ? overlap
-    : item.matched_entities.length > 0
-      ? item.matched_entities
+    : entities.length > 0
+      ? entities
       : item.matched_signals;
   if (tier.length === 0) return null;
   return tier.reduce((best, keyword) => ((freq.get(keyword) ?? 0) > (freq.get(best) ?? 0) ? keyword : best));

@@ -43,10 +43,10 @@ describe("market overview component coordination fixes", () => {
   it("invalidates cached market modules before an explicit refresh", () => {
     expect(api).toContain("export function invalidateMarketHeatCache");
     expect(dashboard).toContain("invalidateMarketHeatCache(date)");
-    // 龙虎榜 2026-11-04 恢复总览常驻：换日清数据，刷新经证据防重入标记强制重拉
+    // 龙虎榜 2026-12-09 方案 B 改为折叠抽屉按需拉取：换日清数据，刷新时若抽屉已展开则重拉
     expect(dashboard).toContain("evidenceLoadedDateRef.current = \"\"");
     expect(dashboard).toContain("void loadBoards(true)");
-    expect(dashboard).toContain("loadHotMoney(tradeDate)");
+    expect(dashboard).toContain("if (evidenceActivated && hotMoneyOpen) void loadHotMoney(date)");
   });
 
   it("uses the complete page batch as the export and refresh gate", () => {
@@ -59,11 +59,15 @@ describe("market overview component coordination fixes", () => {
     expect(header.match(/max=\{maxDate \|\| undefined\}/g)).toHaveLength(2);
   });
 
-  it("folds the seven-day evidence trail into the 20-day chart tooltip", () => {
+  it("去壳留核（2026-12-10）：20日风格强度曲线连同其 tooltip 调用一并卸载，七日证据轨不再有落点", () => {
     expect(technologyFlow).not.toContain('className="rotation-trail"');
     expect(technologyFlow).not.toContain("const rotationTrail =");
     expect(globalStyles).not.toContain(".rotation-trail");
-    expect(technologyFlow).toContain("styleScoreTooltip(day, raw, isRecentEvidenceDay)");
+    // 曲线卸载后 TechnologyFlowPanel 不再是 styleScoreTooltip 的消费方；
+    // 纯函数本体仍在 shared.ts（下方 describe 直接单测，不受影响）
+    expect(technologyFlow).not.toContain("20日风格强度曲线");
+    expect(technologyFlow).not.toContain("styleScoreTooltip");
+    expect(technologyFlow).not.toContain("rotation-score-panel");
   });
 });
 

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import ClientErrorBeacon from "@/components/ClientErrorBeacon";
 import DemoModeBanner from "@/components/DemoModeBanner";
+import IntradayBroadcastDock from "@/components/IntradayBroadcastDock";
 import "./globals.css";
 
 const IS_DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === "1";
@@ -50,6 +51,7 @@ export default function RootLayout({
         >
           v{process.env.NEXT_PUBLIC_GIT_SHA ?? "dev"}
         </div>
+        {!IS_DEMO_MODE && <IntradayBroadcastDock />}
         <ClientErrorBeacon />
       </body>
     </html>

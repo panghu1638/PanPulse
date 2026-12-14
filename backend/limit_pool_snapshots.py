@@ -41,7 +41,24 @@ CREATE TABLE IF NOT EXISTS market_limit_snapshots (
 """
 
 
+_ENSURED_DB_PATHS: set[str] = set()
+
+
+def _conn_db_key(conn) -> str:
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+        for r in rows:
+            if str(r[1]) == "main":
+                return str(r[2] or ":memory:")
+    except Exception:
+        pass
+    return ":memory:"
+
+
 def _ensure_table(conn) -> None:
+    db_key = _conn_db_key(conn)
+    if db_key != ":memory:" and db_key in _ENSURED_DB_PATHS:
+        return
     conn.execute(_CREATE_SQL)
     # 2026-08 起桶快照增存封单流水（seals）：旧库 CREATE IF NOT EXISTS 不会补列
     columns = {row[1] for row in conn.execute("PRAGMA table_info(market_limit_snapshots)")}
@@ -52,6 +69,8 @@ def _ensure_table(conn) -> None:
     if "seal_peaks" not in columns:
         conn.execute("ALTER TABLE market_limit_snapshots ADD COLUMN seal_peaks TEXT")
     conn.commit()
+    if db_key != ":memory:":
+        _ENSURED_DB_PATHS.add(db_key)
 
 
 def bucket_of(now: datetime | None = None) -> str:
@@ -389,7 +408,8 @@ def get_seal_decay_view(trade_date_iso: str, size: int = 10) -> dict:
             latest_amount = float((latest_meta or {}).get("a") or 0)
         except (TypeError, ValueError):
             continue
-        if peak_bucket == latest_bucket or peak_amount < SEAL_DECAY_PEAK_MIN_YI:
+        # 2026-12-08 Wave A：放开同 5 分钟桶内急撤单（seal_peaks > latest_amount 时 shrink_pct > 0 自然命中）
+        if peak_amount < SEAL_DECAY_PEAK_MIN_YI:
             continue
         shrink_pct = (peak_amount - latest_amount) / peak_amount * 100
         if shrink_pct <= 0:
@@ -411,4 +431,80 @@ def get_seal_decay_view(trade_date_iso: str, size: int = 10) -> dict:
         "items": items[:size],
         "sealed_count": len(latest_seals),
         "peak_min_yi": SEAL_DECAY_PEAK_MIN_YI,
+    }
+
+
+def get_latest_bucket_pool(
+    trade_date_iso: str,
+    direction: str,
+    limit: int = 1000,
+) -> dict | None:
+    """东财熔断且无收盘归档时，从当日已落库的 5 分钟桶末桶构造降级池（消灭 HTTP 500）。"""
+    if direction not in _DIRECTIONS:
+        return None
+    with closing(get_conn()) as conn:
+        _ensure_table(conn)
+        row = conn.execute(
+            """
+            SELECT bucket_ts, total, symbols, streaks, seals
+            FROM market_limit_snapshots
+            WHERE trade_date = ? AND direction = ?
+            ORDER BY bucket_ts DESC
+            LIMIT 1
+            """,
+            (trade_date_iso, direction),
+        ).fetchone()
+    if not row:
+        return None
+    bucket_ts, total, symbols_json, streaks_json, seals_json = row
+    try:
+        symbols = json.loads(symbols_json or "[]")
+    except (ValueError, TypeError):
+        symbols = []
+    try:
+        streaks = json.loads(streaks_json or "{}")
+    except (ValueError, TypeError):
+        streaks = {}
+    try:
+        seals = json.loads(seals_json or "{}")
+    except (ValueError, TypeError):
+        seals = {}
+
+    stocks: list[dict[str, Any]] = []
+    for raw in symbols[:limit]:
+        ts_code = str(raw or "").strip()
+        if not ts_code:
+            continue
+        code = ts_code.split(".")[0]
+        meta = seals.get(ts_code) if isinstance(seals, dict) else None
+        name = str((meta or {}).get("n") or code)
+        sealed_yi = None
+        if isinstance(meta, dict) and meta.get("a") is not None:
+            try:
+                sealed_yi = round(float(meta["a"]), 2)
+            except (TypeError, ValueError):
+                sealed_yi = None
+        streak_val = streaks.get(ts_code)
+        try:
+            streak_int = int(streak_val) if streak_val is not None else 1
+        except (TypeError, ValueError):
+            streak_int = 1
+        stocks.append({
+            "ts_code": ts_code,
+            "symbol": code,
+            "name": name,
+            "streak": streak_int,
+            "sealed_amount_yi": sealed_yi,
+            "industry": "",
+            "board_display": "",
+            "first_limit_time": "",
+        })
+    return {
+        "trade_date": trade_date_iso,
+        "direction": direction,
+        "total": int(total or len(stocks)),
+        "stocks": stocks,
+        "source": "intraday_bucket_fallback",
+        "degraded": True,
+        "fallback_bucket": str(bucket_ts),
     }

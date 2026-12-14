@@ -152,6 +152,7 @@ _SCAN_KEYS_BY_SCREENER_NAME: dict[str, tuple[str, ...]] = {
     "老周期·前排回捞": ("old_cycle_pullback",),
     "活口·该弱不弱": ("alive_stock",),
     "弱市·止跌吸筹": ("weak_market_accumulation",),
+    "贴线·核心低吸": ("ma5_core",),
 }
 
 # ---------------- 工具函数 ----------------
@@ -327,11 +328,14 @@ def _evaluate_pick(
     idx = eval_engine.find_bar_index(bars, entry_trade_date)
     if idx is not None:
         t1_dates = eval_engine.market_trade_dates_after(entry_trade_date, 1)
-        t1_bar = next((b for b in bars if b.get("date") == t1_dates[0]), None) if t1_dates else None
-        if t1_bar is not None:
-            o, h, l = t1_bar.get("open"), t1_bar.get("high"), t1_bar.get("low")
-            if o and h and l and o == h == l and is_close_limit(symbol, o, bars[idx].get("close") or 0):
-                return ([], None, None, None, [], None, None, None, True, float(o), True)
+        if t1_dates:
+            t1_date = t1_dates[0]
+            t1_bar = next((b for b in bars if b.get("date") == t1_date), None)
+            if t1_bar is not None:
+                o, h, l = t1_bar.get("open"), t1_bar.get("high"), t1_bar.get("low")
+                # 2026-12-08 Wave 3（宪法 §2.2）：开盘即涨停且封死开盘价（一字/T字板）均不可买入
+                if o and h and l and o == h and is_close_limit(symbol, o, bars[idx].get("close") or 0):
+                    return ([], None, None, None, [], None, None, None, True, float(o), True)
     result = eval_engine.evaluate_forward(
         bars, entry_trade_date, hold_days, bench_by_date,
         baseline="t1_open", want_drawdown=False,
@@ -907,11 +911,11 @@ def screener_breadth_switch():
 
 
 def sweep_archived_screener_evals() -> int:
-    """归档器结算清扫（2026-09-16 拍板C 配套）。
+    """全库未结算选股器清扫（2026-09-16 拍板C + 2026-12-08 进化审 Wave 3 扩面）。
 
-    退役器的链上扫描停了、跟踪页默认不显示——但「证据链完整」要求它已有的
-    票照常走 T+2 结算（例：#18 退役当天上午出的 8 只票）。对每个含未结算票
-    的归档器跑一遍惰性评估，夜间自动报告前调用。
+    不仅清扫退役器（archived=1），也覆盖因后续交易日被门控拦截而提前 return
+    跳过 evaluate_in_progress() 的现役器（实锤 #11/#17 滞留未结算），保证全库
+    证据链不因门控停扫而停摆。保留原函数名兼容既有调用方。
     """
     swept = 0
     conn = get_conn()
@@ -919,7 +923,7 @@ def sweep_archived_screener_evals() -> int:
         today_iso = _latest_trade_date_iso()
         rows = conn.execute(
             """SELECT s.id, s.hold_days, s.benchmark FROM screeners s
-               WHERE s.archived=1 AND EXISTS(
+               WHERE EXISTS(
                  SELECT 1 FROM screener_picks p
                  WHERE p.screener_id=s.id AND p.settled=0)""",
         ).fetchall()
@@ -930,10 +934,13 @@ def sweep_archived_screener_evals() -> int:
                     conn, int(row["id"]), int(row["hold_days"]), today_iso, bench)
                 swept += 1
             except Exception:
-                logger.exception("archived_eval_sweep_failed sid=%s", row["id"])
+                logger.exception("pending_eval_sweep_failed sid=%s", row["id"])
         return swept
     finally:
         conn.close()
+
+
+sweep_pending_screener_evals = sweep_archived_screener_evals
 
 
 @router.get("/scan-status")
@@ -1167,6 +1174,13 @@ def scan_weak_market_accumulation_ep(date: Optional[str] = Query(None)):
     return _run_scan_sync("弱市止跌吸筹扫描", weak_market_accumulation_screener.sync_weak_market_accumulation_today, date)
 
 
+@router.post("/scan/ma5-core", dependencies=[Depends(require_local_write)])
+def scan_ma5_core_ep(date: Optional[str] = Query(None)):
+    """手动触发：扫描「贴线·核心低吸」票（涨停聚集线内紧贴 MA5 的未涨停核心标的，退潮期自动转 shadow 轨）。"""
+    import ma5_core_screener
+    return _run_scan_sync("贴线核心低吸扫描", ma5_core_screener.sync_ma5_core_today, date)
+
+
 @router.post("/scan/v-rebound", dependencies=[Depends(require_local_write)])
 def scan_v_rebound_ep(date: Optional[str] = Query(None)):
     """手动触发：扫描「右坡·V形确认」票（深跌+右坡首次确认），自动入库专用选股器。"""
@@ -1202,6 +1216,70 @@ def refresh_dxc_base():
     except Exception:
         logger.exception("dxc_refresh_failed")
         raise HTTPException(status_code=500, detail="打新底仓刷新失败，请稍后重试")
+
+
+# ---- 单源实证法庭与交易可执行性显微镜（2026-12-09 深度重构，纯只读不联网）----
+
+@router.get("/court")
+def get_screener_court(
+    cost: float = Query(0.2, ge=0.0, le=2.0),
+    include_archived: bool = Query(False),
+    stop_loss_pct: float = Query(-5.0, ge=-20.0, le=-0.5),
+):
+    """全家族选股器单源实证法庭（聚类 Bootstrap + 全历史试验空间多重检验校正 + 微观结构损耗）。"""
+    import screener_court
+    conn = get_conn()
+    try:
+        return screener_court.get_cached_court(
+            conn,
+            cost=cost,
+            include_archived=include_archived,
+            stop_loss_pct=stop_loss_pct,
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/court/snapshots")
+def get_screener_court_snapshots(limit: int = Query(20, ge=1, le=100)):
+    """查询不可变前向预注册快照列表。"""
+    import screener_court
+    conn = get_conn()
+    try:
+        return {"items": screener_court.list_court_snapshots(conn, limit=limit)}
+    finally:
+        conn.close()
+
+
+@router.post("/court/snapshot", dependencies=[Depends(require_local_write)])
+def create_screener_court_snapshot(cost: float = Query(0.2, ge=0.0, le=2.0)):
+    """固化一条带版本哈希与 SHA-256 摘要的不可变前向预注册快照。"""
+    import screener_court
+    conn = get_conn()
+    try:
+        return screener_court.record_court_snapshot(conn, cost=cost)
+    finally:
+        conn.close()
+
+
+@router.get("/{screener_id}/court-detail")
+def get_screener_court_detail(
+    screener_id: int,
+    cost: float = Query(0.2, ge=0.0, le=2.0),
+    stop_loss_pct: float = Query(-5.0, ge=-20.0, le=-0.5),
+):
+    """单选股器深度显微镜：损耗瀑布、MFE/MAE、同基线等权反事实、时间衰退与三档成本敏感性。"""
+    import screener_court
+    conn = get_conn()
+    try:
+        detail = screener_court.evaluate_screener_court_detail(
+            conn, screener_id, cost=cost, stop_loss_pct=stop_loss_pct,
+        )
+        if detail is None:
+            raise HTTPException(status_code=404, detail="选股器不存在")
+        return detail
+    finally:
+        conn.close()
 
 
 @router.patch("/{screener_id}", response_model=ScreenerOut, dependencies=[Depends(require_local_write)])

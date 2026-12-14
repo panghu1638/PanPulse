@@ -708,13 +708,16 @@ def sync_review_rules(today_iso: str, conn, watch_codes) -> dict:
 
 
 def internal_outflow_rules(codes) -> list[dict]:
-    """当前自选票的三条内部监控规则（只供评估/同步，不经手动 API 创建）。"""
+    """当前自选票的两条内部监控规则（只供评估/同步，不经手动 API 创建）。
+
+    2026-12-09 撤掉 gap（主力分钟源判不了）自动规则：新加票前 10 分钟无增量基线属常态
+    warm-up 而非源故障，旧规则一加票就推「判不了」打扰；存量 auto:outflow:gap:* 行由
+    sync_outflow_rules 顺手清除。"""
     if isinstance(codes, str):
         codes = [codes]
     specs = (
         ("10m", "10分钟持续主力流出", "important", "outflow_10m_confirmed", 600),
         ("5m", "5分钟主力急撤", "urgent", "outflow_5m_escape", 600),
-        ("gap", "主力分钟源判不了", "important", "outflow_unknown", 0),
     )
     rules: list[dict] = []
     for suffix, name, severity, metric, cooldown_s in specs:
@@ -725,13 +728,13 @@ def internal_outflow_rules(codes) -> list[dict]:
                 "kind": "threshold",
                 "name": name,
                 "severity": severity,
-                "direction": "down" if suffix != "gap" else "warn",
+                "direction": "down",
                 "metric": metric,
                 "op": ">=",
                 "value": 1.0,
                 "regimes": None,
                 "sessions": None,
-                "noise_mode": "first" if suffix == "gap" else "repeat",
+                "noise_mode": "repeat",
                 "cooldown_s": cooldown_s,
                 "sensitivity": 0.0,
                 "enabled": 1,
@@ -764,6 +767,8 @@ def sync_outflow_rules(conn, watch_codes) -> None:
         )
     else:
         conn.execute("DELETE FROM watch_rules WHERE id LIKE 'auto:outflow:%'")
+    # 2026-12-09：gap 规则已撤，存量行随同步清除
+    conn.execute("DELETE FROM watch_rules WHERE id LIKE 'auto:outflow:gap:%'")
     conn.commit()
 
 

@@ -157,4 +157,40 @@ describe("calculatePortfolioRisk", () => {
     expect(result.holdingCount).toBe(1);
     expect(result.exposurePct).toBe(50);
   });
+
+  it("RiskSettings 三条账户级熔断生效（止损风险/当日亏损/周回撤，Wave 2）", () => {
+    // 1) 账户止损风险超上限：投入 10万，成本 10，防守价 9.5 → 止损风险 5000；总资产 10万 → 5% > 2%
+    const r1 = run({
+      reviews: [review({ symbol: "600001", current_position: 100, position_unit_amount: 100000, holding_cost: 10, stop_price: 9.5 })],
+      current: review({ symbol: "600000", position_status: "watch" }),
+      market: { suggested_emotion: "主升期" } as MarketOverview,
+      settings: { account_equity_yuan: 100000, max_portfolio_stop_loss_pct: 2 } as RiskSettings,
+    });
+    expect(r1.blockNewPositions).toBe(true);
+    expect(r1.blockers.some((b) => b.includes("账户止损风险超上限"))).toBe(true);
+
+    // 2) 当日亏损触发熔断
+    const r2 = run({
+      current: review({ symbol: "600000", position_status: "watch" }),
+      settings: {
+        account_equity_yuan: 100000,
+        status_date: "2026-08-20",
+        daily_pnl_yuan: -2500,
+        daily_loss_limit_pct: 2,
+      } as RiskSettings,
+    });
+    expect(r2.blockNewPositions).toBe(true);
+    expect(r2.blockers.some((b) => b.includes("当日亏损触发"))).toBe(true);
+
+    // 3) 周回撤触发熔断
+    const r3 = run({
+      current: review({ symbol: "600000", position_status: "watch" }),
+      settings: {
+        weekly_drawdown_pct: 5.5,
+        weekly_drawdown_limit_pct: 5,
+      } as RiskSettings,
+    });
+    expect(r3.blockNewPositions).toBe(true);
+    expect(r3.blockers.some((b) => b.includes("周回撤"))).toBe(true);
+  });
 });

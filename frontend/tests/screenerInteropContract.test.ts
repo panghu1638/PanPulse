@@ -35,6 +35,11 @@ vi.mock("@/lib/api", () => ({
   getScreenerRegimeFit: vi.fn(),
   // 盘面路由条（10-17）：静默降级=不渲染，不影响本套断言
   getRegimeRoute: vi.fn().mockResolvedValue({ status: "unavailable", recommend: [], rest: [], neutral: [], collecting: [] }),
+  // 单源实证法庭（12-09）：静默降级=空态，不影响本套断言
+  getScreenerCourt: vi.fn().mockRejectedValue(new Error("stub")),
+  getScreenerCourtDetail: vi.fn().mockRejectedValue(new Error("stub")),
+  createScreenerCourtSnapshot: vi.fn().mockRejectedValue(new Error("stub")),
+  listScreenerCourtSnapshots: vi.fn().mockResolvedValue({ items: [] }),
 }));
 
 /* ============ 模型层 fixtures ============ */
@@ -377,8 +382,14 @@ describe("回归·单器票行跨器命中（亦中）", () => {
 /* ============ 四、盘面适配榜（/regime-fit） ============ */
 
 describe("回归·盘面适配榜", () => {
+  const openAuxRegimeFit = async () => {
+    await click(button("辅助观测与实验室"));
+    await click(button("今日盘面 · 器适配"));
+  };
+
   it("渲染今日盘面档位徽标与各器证据卡（强→正→弱排序展示）", async () => {
     await mountWith([]);
+    await openAuxRegimeFit();
     const t = screenText();
     expect(t).toContain("今日盘面 · 器适配");
     expect(t).toContain("普涨档");
@@ -388,6 +399,7 @@ describe("回归·盘面适配榜", () => {
 
   it("点击器行切换当前选股器（「当前」标记随行移动）", async () => {
     await mountWith([]);
+    await openAuxRegimeFit();
     const target = renderer.root
       .findAllByType("button")
       .find((n) => typeof n.props?.title === "string" && n.props.title.startsWith("切换到 #1"))!;
@@ -398,6 +410,7 @@ describe("回归·盘面适配榜", () => {
 
   it("行情档未知时显性降级：「行情档未知（基准缺失）」，不伪造档位", async () => {
     await mountWith([], { date: "2026-10-02", regime_tag: null, bench_pct: null, count: 0, items: [] });
+    await click(button("辅助观测与实验室"));
     expect(screenText()).toContain("行情档未知（基准缺失）");
   });
 
@@ -410,6 +423,7 @@ describe("回归·盘面适配榜", () => {
         chip: "现役·普涨档 n=6 胜55% 中位+0.8（档样本不足）", sort_order: 2,
       }],
     });
+    await openAuxRegimeFit();
     expect(screenText()).toContain("（档样本不足）");
   });
 });

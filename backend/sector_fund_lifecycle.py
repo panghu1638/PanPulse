@@ -486,7 +486,18 @@ def _build(conn, trade_date: str, current: datetime, live: bool, flow_fetcher) -
     d0_counts = ({k: len(v["limit_ups"]) for k, v in map_limit_ups(d0_limits, d0_items).items()}
                  if d0_items is not None and d0_limits is not None else None)
 
-    upto = current.strftime("%H:%M") if live else "15:00"
+    # 2026-12-08 Wave A：午休（11:31-12:59）钳位至 11:30、盘后（>15:00）钳位至 15:00，
+    # 防止非连续交易时段被 20 分钟滞后闸全盘误判为 unknown
+    if live:
+        hhmm_now = current.strftime("%H:%M")
+        if "11:30" < hhmm_now < "13:00":
+            upto = "11:30"
+        elif hhmm_now > "15:00":
+            upto = "15:00"
+        else:
+            upto = hhmm_now
+    else:
+        upto = "15:00"
     series = _day_series(conn, trade_date, f"{trade_date} {upto}")
     payload["as_of_bucket"] = series[-1][0] if series else None
     now_minute = _minutes(upto) or 0

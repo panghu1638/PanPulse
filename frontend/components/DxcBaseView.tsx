@@ -10,8 +10,10 @@ import { sanitizeExportFileName } from "@/components/screenerExport";
 import {
   changeText,
   changeTone,
+  dividendQualityBadge,
   filterDxcRows,
   getIndustryStats,
+  hardEventDetailLabel,
   lotAllocation,
   marketLabel,
   sortDxcRows,
@@ -28,6 +30,22 @@ function fmtPercent(v: number | null | undefined): string {
   return v == null ? "—" : `${v.toFixed(1)}%`;
 }
 
+/** 接口抛的是带后端 detail 的 Error；非 Error（如 fetch TypeError）退回通用文案。 */
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+/** 股息列内的分红质量小角标（P1-6）；无三态标记时渲染 null，单元格不留空位。 */
+function DivQualityBadge({ row }: { row: DxcRow }) {
+  const badge = dividendQualityBadge(row);
+  if (!badge) return null;
+  return (
+    <span className={`dxc-div-badge dxc-div-badge-${badge.tone}`} title={badge.title}>
+      {badge.label}
+    </span>
+  );
+}
+
 function zoneClass(zone: DxcRow["cheap_zone"]): string {
   if (zone === "buy") return "dxc-zone dxc-zone-buy";
   if (zone === "rich") return "dxc-zone dxc-zone-rich";
@@ -42,6 +60,9 @@ export default function DxcBaseView({
 }) {
   const [data, setData] = useState<DxcBaseResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  // P1-4（2026-12-09）错误态拆分：首次加载失败 ≠ 快照未生成；刷新失败保留旧读数。
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [industry, setIndustry] = useState<string | null>(null);
@@ -49,10 +70,14 @@ export default function DxcBaseView({
   const exportRootRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       setData(await getDxcBase());
-    } catch {
+      setLoadError(null);
+    } catch (error) {
+      // 取数失败不等于「快照未生成」：落独立错误态供重试，清掉读数避免半新半旧。
       setData(null);
+      setLoadError(errorMessage(error, "底仓读数接口暂时不可用"));
     } finally {
       setLoading(false);
     }
@@ -67,8 +92,12 @@ export default function DxcBaseView({
     try {
       const result = await refreshDxcBase();
       setData(result.overview);
-    } catch {
-      // 保留旧读数，等待下一日调度自愈。
+      // 刷新成功即拿到全量 overview：同时清掉刷新失败提示与首次加载错误态。
+      setRefreshError(null);
+      setLoadError(null);
+    } catch (error) {
+      // 保留旧读数，等待下一日调度自愈；顶部提示条告知当前是旧读数。
+      setRefreshError(errorMessage(error, "刷新请求未成功"));
     } finally {
       setRefreshing(false);
     }
@@ -135,10 +164,26 @@ export default function DxcBaseView({
         </section>
 
         {loading && <section className="dxc-card"><div className="dxc-empty">底仓读数加载中</div></section>}
-        {!loading && !data?.date && (
+        {!loading && loadError && (
+          <section className="dxc-card dxc-error" role="alert">
+            <div className="dxc-error-title">底仓读数加载失败</div>
+            <p className="dxc-error-msg">{loadError}</p>
+            <button type="button" className="dxc-btn dxc-btn-ghost" onClick={() => void load()} disabled={loading}>
+              <RefreshCw size={13} aria-hidden="true" />
+              重试
+            </button>
+          </section>
+        )}
+        {!loading && !loadError && !data?.date && (
           <section className="dxc-card">
             <div className="dxc-empty">快照未生成。系统会在数据就绪后的半年度首次运行时建池。</div>
           </section>
+        )}
+        {refreshError && (
+          <div className="dxc-card dxc-notice" role="status" data-dxc-no-export="true">
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>{data?.date ? "刷新失败，当前保留旧读数。" : "刷新失败，暂无可用读数。"}{refreshError}</span>
+          </div>
         )}
 
         {data?.date && (
@@ -266,10 +311,13 @@ export default function DxcBaseView({
                           <td><span className="dxc-chip">{marketLabel(row.market)}</span></td>
                           <td className="dxc-num">{fmt(row.pe, 1)} / {fmtPercent(row.pe_pct)}</td>
                           <td className="dxc-num">{fmt(row.pb)} / {fmtPercent(row.pb_pct)}</td>
-                          <td className="dxc-num dxc-strong">{fmt(row.dv, 1)} / {fmtPercent(row.dv_pct)}</td>
+                          <td className="dxc-num dxc-strong">
+                            {fmt(row.dv, 1)} / {fmtPercent(row.dv_pct)}
+                            <DivQualityBadge row={row} />
+                          </td>
                           <td className="dxc-num">{row.spread == null ? "—" : row.spread.toFixed(2)}</td>
                           <td className="dxc-num">{valuationScore(row) == null ? (row.cheap_zone == null ? "数据缺失" : "样本不足") : fmtPercent(valuationScore(row))}</td>
-                          <td className="dxc-num dxc-mut">{Math.round(row.mv_yi)}</td>
+                          <td className="dxc-num dxc-mut">{row.mv_yi == null ? "—" : Math.round(row.mv_yi)}</td>
                         </tr>
                       ))}
                       {visibleRows.length === 0 && (
@@ -300,7 +348,7 @@ export default function DxcBaseView({
                           <tr key={`${change.trade_date}-${change.symbol}-${change.direction}`}>
                             <td className="dxc-code">{change.trade_date}</td>
                             <td><span className={changeTone(change.direction)}>{changeText(change)}</span></td>
-                            <td className="dxc-mut">{change.detail}</td>
+                            <td className="dxc-mut">{hardEventDetailLabel(change.detail)}</td>
                           </tr>
                         ))}
                       </tbody>

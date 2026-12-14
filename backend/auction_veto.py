@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import logging
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from db import get_conn
@@ -101,19 +101,45 @@ def _pool_final(td_iso: str) -> list[dict] | None:
         return None
 
 
-def _news_text_today() -> str:
-    """当日快讯标题+正文拼接（消息驱动对照用；失败返回空串不阻塞）。"""
+def _news_text_for_date(td_iso: str) -> str:
+    """指定交易日的一字潮消息对照文本（2026-12-09 L2 进化审 P0-3）。
+
+    窗口：前一自然日 15:00 至 td_iso 15:05（北京时间），覆盖隔夜催化与当日
+    早盘/盘中，严禁泄入 td_iso 之后的未来新闻；仅拼标题与板块片名，不拼长正文
+    防裸子串把无关题材恒判为 news_driven。
+    """
     try:
         import news_api
 
-        data = news_api.get_news()
-        parts = []
-        for item in (data.get("items") or [])[:200]:
-            parts.append(str(item.get("title") or ""))
-            parts.append(str(item.get("detail") or "")[:120])
+        tz = ZoneInfo("Asia/Shanghai")
+        target_day = datetime.strptime(str(td_iso).strip()[:10], "%Y-%m-%d")
+        cutoff_dt = target_day.replace(hour=15, minute=5, second=0, tzinfo=tz)
+        start_dt = (target_day - timedelta(days=1)).replace(hour=15, minute=0, second=0, tzinfo=tz)
+        cutoff_ms = cutoff_dt.timestamp() * 1000.0
+        start_ms = start_dt.timestamp() * 1000.0
+
+        items = news_api.history_snapshot(before_ms=cutoff_ms)
+        parts: list[str] = []
+        for item in items:
+            ts = float(item.get("timestamp") or 0)
+            if ts < start_ms or ts >= cutoff_ms:
+                continue
+            title = str(item.get("title") or "").strip()
+            if title:
+                parts.append(title)
+            for hit in item.get("board_hits") or []:
+                sector = str((hit or {}).get("sector") or "").strip()
+                if sector:
+                    parts.append(sector)
         return " ".join(parts)
     except Exception:
         return ""
+
+
+def _news_text_today() -> str:
+    """兼容旧调用名的薄包装：按北京时间今日查询。"""
+    today = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%d")
+    return _news_text_for_date(today)
 
 
 def _final_state_ready(td_iso: str) -> bool:
@@ -138,7 +164,7 @@ def build_veto_notes(td_iso: str) -> dict:
         return empty
 
     late = late_rebound_stocks(pool)
-    yizi = yizi_wave_families(pool, _news_text_today())
+    yizi = yizi_wave_families(pool, _news_text_for_date(td_iso))
 
     notes: list[str] = []
     if late:

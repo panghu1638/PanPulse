@@ -44,16 +44,15 @@ VOLUME_RATIO_DOWN = 0.67
 LONELY_PCT = 3.0             # 个股涨 ≥3% 而板块 ≤0 → 孤拉
 SEAL_BROKEN_MIN = 10         # 炸板持续 ≥10 分钟未回封
 SEAL_SHRINK_BAD = 40.0       # 封单较峰值缩水 ≥40%
-SEAL_SHRINK_OK = 20.0
 SEAL_LATE_HHMM = "14:30"
 SEAL_SMALL_YUAN = 0.5e8
-SEAL_EARLY_HHMM = "10:30"
+# 2026-12-14 L2 审计退役 SEAL_SHRINK_OK / SEAL_EARLY_HHMM（seal=+1 实盘反向已降级为中性 0）
 VERDICT_ROUND_TRIP_COST_PCT = 0.3   # 佣金+印花税+滑点（预注册）
 
 # ---- 回落判据预注册阈值（2026-11-11 用户确认开工；改动需另开任务复评）----
 PB_DROP_MIN_PCT = 1.0        # 窗口跌幅 ≥1% 才走回落判据
 PB_FLOW_OUT = 8.0            # Δ主力 / 窗口成交额 ≤ −8% → 出货
-PB_FLOW_HELD = 2.0           # ≥ −2% → 主力基本没走
+PB_FLOW_HELD = 0.0           # 2026-12-14 L2 审计收紧（原 2.0 允许净流出 -2% 投 +1）：≥ 0% 才算主力未出
 PB_VOLUME_QUIET = 1.0        # 下跌分钟量 / 上涨分钟量 ≤1.0 → 跌时缩量
 PB_VOLUME_HEAVY = 1.5        # ≥1.5 → 跌时放量
 PB_RECLAIM_BARS = 10         # 最后 10 根收盘全部高于均价 → 收回均价
@@ -79,7 +78,9 @@ _LABELS = {
     "unknown": ("判不了", "warn"),
     "flat": ("未拉升", "flat"),
     "dump": ("疑似出货", "down"),
-    "washout": ("疑似洗盘", "up"),
+    # 2026-12-14 L2 审计：28 天实盘 washout 股日去重 n=23 T+1=-1.01% 胜率 34.8% 证伪，
+    # 不再新产出，历史行展示由看多 up 降级为中性警示 warn
+    "washout": ("疑似洗盘(已降级)", "warn"),
     "pullback_doubt": ("回落存疑", "warn"),
 }
 ACTIONABLE_VERDICTS = ("real", "trap", "dump")
@@ -197,7 +198,13 @@ def _vote_pb_flow(window: list[dict], flow: list[dict] | None) -> int | None:
 def _vote_pb_vwap(window: list[dict]) -> int | None:
     if any(b.get("avg") is None for b in window):
         return None
-    if all(b["close"] > b["avg"] for b in window[-PB_RECLAIM_BARS:]):
+    # 2026-12-14 L2 审计修复：须在窗口前段真正跌破过均价后再站回均价，
+    # 避免高位急跌尚未砸穿均价的半山腰票被误标「收回均价 +1」
+    reclaimed = (
+        any(b["close"] < b["avg"] for b in window[:-PB_RECLAIM_BARS])
+        and all(b["close"] > b["avg"] for b in window[-PB_RECLAIM_BARS:])
+    )
+    if reclaimed:
         return 1
     below = sum(1 for b in window if b["close"] < b["avg"]) / len(window)
     return -1 if below >= PB_VWAP_BELOW_FRAC else 0
@@ -232,6 +239,10 @@ def _vote_pb_sector(row: dict) -> int | None:
 
 
 def _vote_seal(bars: list[dict], row: dict) -> int:
+    """封板质量票（2026-12-14 L2 审计降级 seal=+1）：
+    保留全部 -1 炸板/大幅缩水/尾盘小封单风控判据（供 sealed trap 与 watch_takeprofit 消费）；
+    28 天实盘验证 seal=+1 反向（leader sealed real n=45 T+1=-1.91% 胜率 28.9%、全库去重 n=81
+    T+1=-0.60% 劣于 seal=0/-1），取消 +1 看多加分，正常封板一律返回 0 中性观测。"""
     limit = row.get("limit_up")
     sealed = [_at_limit(b["close"], limit) for b in bars]
     if not any(sealed):
@@ -253,21 +264,6 @@ def _vote_seal(bars: list[dict], row: dict) -> int:
     if (now_sealed and bars[first_seal]["t"] >= SEAL_LATE_HHMM
             and seal_amount is not None and seal_amount < SEAL_SMALL_YUAN):
         return -1
-    if now_sealed:
-        # 炸板后 ≤10 分钟回封：烂而不弱
-        spells, run = [], 0
-        for s in sealed[first_seal:]:
-            if s:
-                if run:
-                    spells.append(run)
-                run = 0
-            else:
-                run += 1
-        if spells and max(spells) <= SEAL_BROKEN_MIN:
-            return 1
-        if (not spells and bars[first_seal]["t"] <= SEAL_EARLY_HHMM
-                and shrink is not None and shrink < SEAL_SHRINK_OK):
-            return 1
     return 0
 
 
@@ -322,8 +318,9 @@ def compute_verdict(bars: list[dict], flow: list[dict] | None, row: dict) -> dic
 
 
 def _pullback_verdict(out: dict, window: list[dict], flow: list[dict] | None, row: dict) -> dict:
-    """回落判词（2026-11-11 P2）：资金− 且 ≥2 票− → 疑似出货；≥3 票+ 且无− → 疑似洗盘；
-    其余回落存疑；有效票 <3 或资金票缺 → 判不了（fail-closed，与拉升侧对称）。"""
+    """回落判词（2026-11-11 P2；2026-12-14 L2 审计降级 washout）：
+    资金− 且 ≥2 票− → 疑似出货；其余回落统一归回落存疑（28天实盘 washout n=23 股日
+    obs=-1.01% / T+1=-1.01% 证伪，不再产出看多 washout）；有效票 <3 或资金票缺 → 判不了。"""
     out["branch"] = "pullback"
     votes = {"flow": _vote_pb_flow(window, flow), "vwap": _vote_pb_vwap(window),
              "volume": _vote_pb_volume(window), "sector": _vote_pb_sector(row)}
@@ -334,8 +331,6 @@ def _pullback_verdict(out: dict, window: list[dict], flow: list[dict] | None, ro
     negatives = valid.count(-1)
     if votes["flow"] == -1 and negatives >= 2:
         out["verdict"] = "dump"
-    elif valid.count(1) >= 3 and negatives == 0:
-        out["verdict"] = "washout"
     else:
         out["verdict"] = "pullback_doubt"
     return out
@@ -391,33 +386,117 @@ def _secid(code: str) -> str:
     return f"{'1' if code.startswith(('6', '5', '9')) else '0'}.{code}"
 
 
-_minute_cache: dict[tuple[str, str], tuple[float, list]] = {}
+# 2026-12-14 L2 审查修复：失败短负缓存（15s）+ singleflight，消除单次 /watchlist/snapshot
+# 内 pull_trap_verdict / t0_v31_engine / watch_takeprofit 三连调导致的 12× 失败雪崩放大。
+NEGATIVE_CACHE_TTL = 15.0
+_NEG_SENTINEL = object()
+_minute_cache: dict[tuple[str, str], tuple] = {}
+_minute_inflight: dict[tuple[str, str], threading.Event] = {}
 _minute_lock = threading.Lock()
 
 
 def _cached(kind: str, code: str, loader):
     key = (kind, code)
-    with _minute_lock:
-        hit = _minute_cache.get(key)
-        if hit and time.monotonic() - hit[0] < MINUTE_CACHE_TTL:
-            return hit[1]
-    value = loader()
+    while True:
+        with _minute_lock:
+            hit = _minute_cache.get(key)
+            if hit is not None:
+                now_mono = time.monotonic()
+                if len(hit) == 3 and hit[1] is _NEG_SENTINEL:
+                    if now_mono - hit[0] < NEGATIVE_CACHE_TTL:
+                        raise hit[2]
+                elif now_mono - hit[0] < MINUTE_CACHE_TTL:
+                    return hit[1]
+            waiter = _minute_inflight.get(key)
+            if waiter is None:
+                my_event = threading.Event()
+                _minute_inflight[key] = my_event
+                break
+        if not waiter.wait(timeout=15.0):
+            raise TimeoutError(f"minute_cache inflight timeout: {kind}:{code}")
+
+    try:
+        value = loader()
+    except Exception as exc:
+        with _minute_lock:
+            _minute_cache[key] = (time.monotonic(), _NEG_SENTINEL, exc)
+            if _minute_inflight.get(key) is my_event:
+                _minute_inflight.pop(key, None)
+        my_event.set()
+        raise
+    except BaseException:
+        with _minute_lock:
+            if _minute_inflight.get(key) is my_event:
+                _minute_inflight.pop(key, None)
+        my_event.set()
+        raise
+
     with _minute_lock:
         _minute_cache[key] = (time.monotonic(), value)
+        if _minute_inflight.get(key) is my_event:
+            _minute_inflight.pop(key, None)
+    my_event.set()
     return value
 
 
+def _trends_from_tx(code: str) -> list[dict]:
+    """东财 trends2 整族被掐时的腾讯 minute 兜底（2026-12-09，可用源三族铁律）。
+
+    bars 行 = [HH:MM, 收, 高|None, 低|None, 量(手), 额(元)]（minute_archive.parse_tx_minute
+    已把 09:30 竞价并入 09:31、逐分钟差分还原）。腾讯无高低价与均价：高/低缺用收
+    兜底，open 取 close；均价按累计额÷累计量(手)×100 递推，无额则 sum(收×量)/sum(量)，
+    仍为 0 用 close。返回与 parse_trends 同形，调用方无感。
+    """
+    import minute_archive
+
+    _trade_date, bars = minute_archive.fetch_tx(code)
+    if not bars:
+        raise ValueError("empty tx trends")
+    out: list[dict] = []
+    cum_vol = cum_amount = 0.0
+    notional = 0.0
+    for bar in bars:
+        t, close, high, low, vol, amount = list(bar[:6]) + [None] * max(0, 6 - len(bar))
+        c = float(close)
+        v = float(vol or 0.0)
+        a = float(amount or 0.0)
+        cum_vol += v
+        cum_amount += a
+        notional += c * v
+        avg = c
+        if cum_amount > 0 and cum_vol > 0:
+            avg = cum_amount / cum_vol / 100.0
+        elif notional > 0:
+            avg = notional / cum_vol
+        out.append({"t": str(t), "open": c, "close": c,
+                    "high": float(high) if high is not None else c,
+                    "low": float(low) if low is not None else c,
+                    "vol": v, "amount": a, "avg": avg})
+    return out
+
+
 def fetch_trends(code: str) -> list[dict]:
+    """东财 trends2 五域链 → 腾讯 minute 兜底；两族都失败才抛（抛东财原异常）。"""
     import emhttp
 
     def load():
-        payload = emhttp.get_json_first_ok(
-            [f"{h}/api/qt/stock/trends2/get" for h in _EM_HOSTS],
-            params={"secid": _secid(code), "fields1": "f1,f2,f3",
-                    "fields2": "f51,f52,f53,f54,f55,f56,f57,f58", "iscr": "0", "ndays": "1"},
-            timeout=8, validate=parse_trends,
-        )
-        return parse_trends(payload)
+        try:
+            payload = emhttp.get_json_first_ok(
+                [f"{h}/api/qt/stock/trends2/get" for h in _EM_HOSTS],
+                params={"secid": _secid(code), "fields1": "f1,f2,f3",
+                        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58", "iscr": "0", "ndays": "1"},
+                timeout=8, validate=parse_trends,
+            )
+            return parse_trends(payload)
+        except Exception as em_exc:
+            try:
+                bars = _trends_from_tx(code)
+            except Exception as tx_exc:
+                logger.info("verdict_trends_tx_fallback_failed code=%s err=%s: %s",
+                            code, type(tx_exc).__name__, str(tx_exc)[:160])
+                raise em_exc
+            logger.info("verdict_trends_tx_fallback code=%s bars=%d", code, len(bars))
+            return bars
     return _cached("trends", code, load)
 
 
@@ -425,9 +504,11 @@ def fetch_minute_flow(code: str) -> list[dict]:
     import emhttp
 
     def load():
+        # 2026-12-14 L2 审查修复：fflow/kline klt=1 传 lmt=0 实测 100% RemoteDisconnected
+        # 且会在半开期反复重锁 emhttp push2 全局桶；改 250 完整覆盖全日 241 分钟。
         payload = emhttp.get_json_first_ok(
             [f"{h}/api/qt/stock/fflow/kline/get" for h in _EM_HOSTS],
-            params={"secid": _secid(code), "lmt": "0", "klt": "1", "fields1": "f1,f2,f3,f7",
+            params={"secid": _secid(code), "lmt": "250", "klt": "1", "fields1": "f1,f2,f3,f7",
                     "fields2": "f51,f52,f53,f54,f55,f56"},
             timeout=8, validate=parse_minute_flow,
         )
@@ -435,25 +516,102 @@ def fetch_minute_flow(code: str) -> list[dict]:
     return _cached("flow", code, load)
 
 
-def verdict_for_row(row: dict) -> tuple[dict, bool]:
-    """单票判词。返回 (verdict, data_gap)。分时失败 → 判不了；资金失败只置 flow=None。"""
+_LOG_THROTTLE_SECONDS = 60.0
+_log_throttle_lock = threading.Lock()
+_log_throttle_last: dict[str, float] = {}
+
+
+def _is_expected_source_error(exc: BaseException) -> bool:
+    import http.client
+    from urllib.error import URLError
+    import emhttp
+
+    return isinstance(
+        exc,
+        (emhttp.EastmoneyCircuitOpen, URLError, TimeoutError, OSError, http.client.HTTPException),
+    )
+
+
+def _warn_throttled(kind: str, code: str, exc: BaseException) -> None:
+    """东财熔断/断连降级为节流单行日志（2026-12-08 Wave 1 止血 204MB traceback 刷屏）。"""
+    if not _is_expected_source_error(exc):
+        logger.warning("%s code=%s", kind, code, exc_info=True)
+        return
+    now = time.monotonic()
+    with _log_throttle_lock:
+        last = _log_throttle_last.get(kind, 0.0)
+        if now - last < _LOG_THROTTLE_SECONDS:
+            return
+        _log_throttle_last[kind] = now
+    logger.warning("%s code=%s err=%s: %s", kind, code, type(exc).__name__, str(exc)[:160])
+
+
+def _fallback_ths_minute_flow(code: str, trade_date: str | None = None) -> list[dict] | None:
+    """东财 fflow 断供时，复用本地同花顺分钟采样（watch_flow_samples family='ths'）构造同形序列。
+
+    严禁与东财序列混算：仅在东财 fflow 整体失败时启用；每分钟保留最后一个采样点，
+    映射到 HH:MM 供 _flow_at 按窗口差分。无有效样本返回 None（fail-closed）。
+    """
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        import watch_takeprofit
+        import watchlist_monitor as wm
+
+        today_iso = str(trade_date or datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat())
+        samples = wm.get_ths_flow_samples(code, today_iso)
+        if len(samples) < 2:
+            return None
+        by_min: dict[str, float] = {}
+        for ts_sec, val in samples:
+            hhmm = watch_takeprofit.ts_seconds_to_hhmm(float(ts_sec), today_iso)
+            by_min[hhmm] = float(val)
+        if len(by_min) < 2:
+            return None
+        return [
+            {"t": hhmm, "main": by_min[hhmm], "small": None, "mid": None, "large": None, "xlarge": None}
+            for hhmm in sorted(by_min)
+        ]
+    except Exception:
+        logger.debug("verdict_ths_flow_fallback_failed code=%s", code, exc_info=True)
+        return None
+
+
+def verdict_for_row(row: dict, trade_date: str | None = None) -> tuple[dict, bool]:
+    """单票判词。返回 (verdict, data_gap)。分时失败 → 判不了；资金失败先走 THS 采样兜底，仍缺才置 flow=None。"""
     code = str(row["code"])
     try:
         bars = fetch_trends(code)
-    except Exception:
-        logger.warning("verdict_trends_failed code=%s", code, exc_info=True)
+    except Exception as exc:
+        _warn_throttled("verdict_trends_failed", code, exc)
         return compute_verdict([], None, row), True
     gap = False
+    flow_source: str | None = None
     try:
         flow = fetch_minute_flow(code)
-    except Exception:
-        logger.warning("verdict_flow_failed code=%s", code, exc_info=True)
-        flow, gap = None, True
-    return compute_verdict(bars, flow, row), gap
+    except Exception as exc:
+        _warn_throttled("verdict_flow_failed", code, exc)
+        ths_flow = _fallback_ths_minute_flow(code, trade_date)
+        if ths_flow:
+            flow = ths_flow
+            flow_source = "ths_sample"
+            # 检查窗口首尾是否真能对齐，对齐不上仍诚实标 gap=True
+            win = bars[-WINDOW:] if len(bars) >= MIN_BARS else []
+            if not win or _flow_at(flow, win[0]["t"]) is None or _flow_at(flow, win[-1]["t"]) is None:
+                gap = True
+        else:
+            flow, gap = None, True
+    verdict = compute_verdict(bars, flow, row)
+    if flow_source:
+        verdict["flow_source"] = flow_source
+    return verdict, gap
 
 
-def attach_verdicts(stocks: list[dict], payload: dict, source: str, conn_factory) -> None:
-    """快照行附判词 chip（signals[0]）+ 台账。只在交易时段跑；整体异常静默降级。"""
+def attach_verdicts(stocks: list[dict], payload: dict, source: str, conn_factory, *,
+                    emit_signal: bool = True) -> None:
+    """快照行附判词（row.verdict）+ 可选 chip（signals[0]）+ 台账。只在交易时段跑；
+    整体异常静默降级。emit_signal=False（2026-12-09 自选页）：判词只落 row 与台账，
+    不占 signals 行位——自选页信号行位让给做T v3.1 引擎。"""
     if not VERDICT_ENABLED or not payload.get("in_session"):
         return
     from concurrent.futures import ThreadPoolExecutor
@@ -461,15 +619,16 @@ def attach_verdicts(stocks: list[dict], payload: dict, source: str, conn_factory
     active = [r for r in stocks if not r.get("suspended") and r.get("price") is not None]
     if not active:
         return
+    today_iso = str(payload.get("today") or "") or None
     with ThreadPoolExecutor(max_workers=6, thread_name_prefix="verdict") as pool:
-        results = list(pool.map(verdict_for_row, active))
+        results = list(pool.map(lambda r: verdict_for_row(r, today_iso), active))
     entries = []
     any_gap = False
     for row, (verdict, gap) in zip(active, results):
         any_gap = any_gap or gap
         row["verdict"] = verdict
         # 2026-11-10「信号灯要实用」：只有真拉/疑似诱多上行，其余只留 row.verdict 与台账
-        if verdict["verdict"] in ACTIONABLE_VERDICTS:
+        if emit_signal and verdict["verdict"] in ACTIONABLE_VERDICTS:
             row["signals"] = [verdict_signal(verdict)] + list(row.get("signals") or [])
         entries.append({"code": row["code"], "name": row.get("name") or "", "verdict": verdict})
     if any_gap and "minute_data" not in payload.setdefault("source_gaps", []):

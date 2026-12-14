@@ -9,6 +9,7 @@ import asyncio
 import importlib.util
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -319,6 +320,7 @@ def clist_record_success() -> None:
 # 不再每轮扫描每板块刷 WARNING（2026-09-16 审查 P2-1：消费风格/红利股/
 # 东方财富热股等 8 板块，每天 130 条告警全是它们）
 _unservable_boards: set[str] = set()
+_unservable_boards_lock = Lock()
 # 北交所个股（43/83/87/88/92 开头）常挂在沪深行业/概念板块名下，但其涨跌停
 # 幅度与流动性结构和沪深差异大，混入会污染四档资金口径，个股级聚合一律跳过。
 _BEIJING_EXCHANGE_CODE_PREFIXES = ("43", "83", "87", "88", "92")
@@ -1137,6 +1139,16 @@ def _fetch_category_rows(
     }
 
 
+_BOARD_PCT_CACHE: dict[tuple[str, ...], tuple[float, dict[str, float]]] = {}
+
+
+def _board_pct_cache_ttl(now: datetime | None = None) -> float:
+    current = now or datetime.now(ZoneInfo("Asia/Shanghai"))
+    if current.weekday() < 5 and (9 * 60 + 20) <= (current.hour * 60 + current.minute) <= (15 * 60 + 15):
+        return 60.0
+    return 600.0
+
+
 def get_board_pct_by_code(board_codes: list[str]) -> dict[str, float]:
     """按东财板块代码批量取最新交易日涨跌幅（%）。
 
@@ -1146,12 +1158,19 @@ def get_board_pct_by_code(board_codes: list[str]) -> dict[str, float]:
     codes = [str(code) for code in board_codes if code]
     if not codes:
         return {}
+    # 2026-12-09 L2 进化审 P1：盘后重复查 decision-workbench 不必反复外调 41 个板块报价
+    cache_key = tuple(sorted(set(codes)))
+    hit = _BOARD_PCT_CACHE.get(cache_key)
+    if hit and (time.monotonic() - hit[0]) < _board_pct_cache_ttl():
+        return dict(hit[1])
     quotes = _fetch_board_quotes(codes)
     result: dict[str, float] = {}
     for code, row in quotes.items():
         value = row.get("f3")
         if isinstance(value, (int, float)):
             result[str(code)] = float(value)
+    if result:
+        _BOARD_PCT_CACHE[cache_key] = (time.monotonic(), dict(result))
     return result
 
 
@@ -1218,8 +1237,14 @@ def _fetch_board_quotes(
     result: dict[str, dict] = {}
     errors = []
     missing: list[str] = []
+    import emhttp
+
+    circuit_open = False
     for offset in range(0, len(board_codes), 45):
         chunk = board_codes[offset:offset + 45]
+        if circuit_open:
+            missing.extend(chunk)
+            continue
         query = urlencode({
             "fltt": 2,
             "fields": fields,
@@ -1248,6 +1273,13 @@ def _fetch_board_quotes(
                 })
                 chunk_loaded = True
                 break
+            except emhttp.EastmoneyCircuitOpen as exc:
+                # 2026-12-09 L2 进化审 P0-2：push2 全族已熔断时立即短路跳出 4 域与后续分块，
+                # 直接交由下方 bkzj 兜底，消除 4 域×N 分块的重复 WARNING 日志风暴。
+                logger.warning("东方财富板块报价熔断短路，直转 bkzj 兜底: %s", exc)
+                errors.append(f"push2_circuit_open: {str(exc)[:100]}")
+                circuit_open = True
+                break
             except Exception as exc:
                 logger.warning("东方财富板块报价数据源降级(%s): %s", host, exc)
                 errors.append(f"{host.removeprefix('https://')}: {str(exc)[:100]}")
@@ -1255,7 +1287,11 @@ def _fetch_board_quotes(
             missing.extend(chunk)
     if missing:
         try:
-            table = _bkzj_board_table(tuple(_CATEGORY_CODES.values()), _BKZJ_QUOTE_KEYS, deadline)
+            # 2026-12-08 进化审 Wave 1（docs/data-source-stability 已知坑 #7 独立预算铁律）：
+            # 主源 4 域轮询可能已耗尽共享 deadline，替补 bkzj 必须拥有独立预算，绝不 0 预算起步。
+            bkzj_budget = time.monotonic() + 8.0
+            bkzj_deadline = max(deadline, bkzj_budget) if deadline is not None else bkzj_budget
+            table = _bkzj_board_table(tuple(_CATEGORY_CODES.values()), _BKZJ_QUOTE_KEYS, bkzj_deadline)
         except Exception as exc:
             errors.append(f"bkzj: {str(exc)[:100]}")
             raise RuntimeError("东方财富板块报价接口均失败；" + "；".join(errors[-3:])) from exc
@@ -1300,7 +1336,9 @@ def _fetch_board_stock_flows(
     lock = Lock()
 
     def fetch_one(board_code: str, retries: int = _STOCK_LEVEL_REQUEST_RETRIES) -> None:
-        if board_code in _unservable_boards:
+        with _unservable_boards_lock:
+            is_unservable = board_code in _unservable_boards
+        if is_unservable:
             # 与既往「恒失败」同口径进 failed：覆盖率分母语义不变，只是不再发请求
             with lock:
                 failed.append(board_code)
@@ -1326,10 +1364,18 @@ def _fetch_board_stock_flows(
                 except Exception as exc:
                     if isinstance(exc, _EastmoneyResponseError) and str(exc.rc) == "102":
                         # 定版拒答：拉黑到进程结束，只留一条 info 不再刷 WARNING
-                        with lock:
+                        with _unservable_boards_lock:
                             _unservable_boards.add(board_code)
+                        with lock:
                             failed.append(board_code)
                         logger.info("板块成分股资金：clist 不服务该板块(%s)，本轮起跳过", board_code)
+                        return
+                    if isinstance(exc, TimeoutError):
+                        # 2026-12-08 进化审 Wave 1：共享 deadline 耗尽不是东财源级拒连，
+                        # 计入 failed 但绝不计入 connection_fails 误触发 clist_trip 熔断 5~30 分钟。
+                        logger.warning("板块成分股资金抓取预算耗尽(%s): %s", board_code, exc)
+                        with lock:
+                            failed.append(board_code)
                         return
                     if attempt == retries:
                         logger.warning("板块成分股资金抓取降级(%s): %s", board_code, exc)
@@ -1480,7 +1526,7 @@ _THS_QUOTE_FALLBACK_FIELDS = ("pct_chg", "up_ratio", "up_count", "down_count")
 
 
 def _ths_table_rows(trade_date: str) -> list:
-    with db_get_conn() as conn:
+    with closing(db_get_conn()) as conn:
         return conn.execute(
             "SELECT sector_name, pct_chg, up_ratio, up_count, down_count, total_amount "
             "FROM sector_snapshots WHERE trade_date=?",
@@ -2392,7 +2438,11 @@ def get_eastmoney_sector_fund_snapshot(
         and _persist_bucket_key(now) is not None
     )
     force_refresh = (force_refresh and is_live) or catchup_refresh
-    rows = _read_sector_snapshots(trade_date, limit=48)
+    prefetched = _PREFETCHED_SECTOR_ROWS.get()
+    if prefetched is not None and prefetched[0] == trade_date:
+        rows = prefetched[1][:48]
+    else:
+        rows = _read_sector_snapshots(trade_date, limit=48)
     latest_persisted = rows[0]["payload"] if rows else None
     prior_persisted = next((
         row["payload"] for row in rows[1:]
@@ -2658,6 +2708,8 @@ def get_eastmoney_sector_fund_snapshot(
                 market = dict((stock_level_block or {}).get("market") or {})
                 market.update(ths_totals)
                 market["tier_method"] = _THS_MARKET_METHOD
+                if isinstance(stock_level_fallback_ths_block.get("market_breadth"), dict):
+                    market["market_breadth"] = stock_level_fallback_ths_block["market_breadth"]
                 # 东财 clist 同档失败时 market 空壳——构造最小覆盖达标块，
                 # 让 _market_tier_totals 覆盖率门槛通过（四档已由 ths 提供真值）
                 market.setdefault("total_boards", 1)
@@ -3161,6 +3213,25 @@ def _summarize_snapshot(snapshot: dict) -> dict:
                 tier_totals = ths_totals
                 tier_source = _THS_MARKET_METHOD
 
+    if tier_totals is not None:
+        sl = tier_totals.get("super_large_net_yi")
+        lg = tier_totals.get("large_net_yi")
+        md = tier_totals.get("mid_net_yi")
+        sm = tier_totals.get("small_net_yi")
+        main_val = round(float(sl) + float(lg), 2) if (sl is not None and lg is not None) else None
+        retail_val = round(float(md) + float(sm), 2) if (md is not None and sm is not None) else None
+        gap_val = (
+            round(main_val - retail_val, 2)
+            if (main_val is not None and retail_val is not None)
+            else None
+        )
+        tier_totals = {
+            **tier_totals,
+            "main_net_yi": main_val,
+            "retail_net_yi": retail_val,
+            "force_gap_yi": gap_val,
+        }
+
     return {
         "market_state": market_state,
         "market_state_label": market_label,
@@ -3567,6 +3638,10 @@ def _summarize_ths_tier_rows(rows: list[dict], trade_date: str, captured_at: str
     """
     totals = {tier: 0.0 for tier in _TIER_FLOW_KEYS}
     valid = 0
+    pct_values: list[float] = []
+    up_count = 0
+    down_count = 0
+    flat_count = 0
     for row in rows:
         code = str(row.get("股票代码") or "")
         if not (code.endswith(".SH") or code.endswith(".SZ")):
@@ -3581,6 +3656,20 @@ def _summarize_ths_tier_rows(rows: list[dict], trade_date: str, captured_at: str
         valid += 1
         for tier, value in values.items():
             totals[tier] += value
+        raw_pct = row.get("最新涨跌幅")
+        if raw_pct is not None:
+            try:
+                pct = float(raw_pct)
+                if math.isfinite(pct):
+                    pct_values.append(pct)
+                    if pct > 0:
+                        up_count += 1
+                    elif pct < 0:
+                        down_count += 1
+                    else:
+                        flat_count += 1
+            except (TypeError, ValueError):
+                pass
     if valid < _THS_TIER_MIN_ROWS:
         logger.warning(
             "资金分层ths源覆盖不足：%d 有效行（门槛 %d），继续 fail-closed",
@@ -3594,6 +3683,24 @@ def _summarize_ths_tier_rows(rows: list[dict], trade_date: str, captured_at: str
     }
     for tier, total in totals.items():
         block[tier] = round(total / 1e8, 2)
+    if len(pct_values) >= _THS_TIER_MIN_ROWS:
+        pct_values.sort()
+        mid = len(pct_values) // 2
+        median_pct = (
+            pct_values[mid]
+            if len(pct_values) % 2 == 1
+            else (pct_values[mid - 1] + pct_values[mid]) / 2.0
+        )
+        block["market_breadth"] = {
+            "source": "ths_full_market",
+            "up_count": up_count,
+            "down_count": down_count,
+            "flat_count": flat_count,
+            "total_count": len(pct_values),
+            "up_ratio_pct": round(up_count / len(pct_values) * 100.0, 1),
+            "median_pct_chg": round(median_pct, 2),
+            "captured_at": captured_at,
+        }
     return block
 
 
@@ -3954,6 +4061,50 @@ def _build_intraday_rhythm_summary(points: list[dict]) -> str:
     return "；".join(events)
 
 
+def _resolve_intraday_market_breadth(latest_row: dict | None, trade_date: str) -> dict | None:
+    """全市场真实涨跌家数与涨幅中位数（2026-12-08）。
+
+    优先级：
+    1. 最新快照自带的 THS 全市场实时广度（ths_full_market，含中位数）；
+    2. 同日 market_pulse_history 已归档的真实涨跌家数（pulse_archive，无中位数则置 None）；
+    3. 均无则返回 None（不伪造零值）。
+    """
+    payload = (latest_row or {}).get("payload") if isinstance(latest_row, dict) else None
+    if isinstance(payload, dict):
+        market_block = (payload.get("stock_level") or {}).get("market") or {}
+        if isinstance(market_block.get("market_breadth"), dict):
+            return dict(market_block["market_breadth"])
+        ths_fb = payload.get("stock_level_fallback_ths") or {}
+        if isinstance(ths_fb.get("market_breadth"), dict):
+            return dict(ths_fb["market_breadth"])
+    if trade_date:
+        try:
+            with closing(db_get_conn()) as conn:
+                row = conn.execute(
+                    "SELECT up, flat, down FROM market_pulse_history WHERE trade_date=?",
+                    (trade_date,),
+                ).fetchone()
+            if row and (row["up"] is not None or row["down"] is not None):
+                up_c = int(row["up"] or 0)
+                flat_c = int(row["flat"] or 0)
+                down_c = int(row["down"] or 0)
+                tot = up_c + flat_c + down_c
+                if tot > 0:
+                    return {
+                        "source": "pulse_archive",
+                        "up_count": up_c,
+                        "down_count": down_c,
+                        "flat_count": flat_c,
+                        "total_count": tot,
+                        "up_ratio_pct": round(up_c / tot * 100.0, 1),
+                        "median_pct_chg": None,
+                        "captured_at": None,
+                    }
+        except Exception:
+            pass
+    return None
+
+
 def _build_intraday_verdict(
     latest_summary: dict, real_points: list[dict],
     ordered_timeline: list[dict] | None = None,
@@ -4038,18 +4189,15 @@ _amount_cache: tuple[float, str, dict] | None = None  # (抓取时刻, 交易日
 
 
 def _tencent_amount_minutes(code: str) -> tuple[str, dict[str, float]]:
-    """腾讯分时量能兑底（2026-10-22 东财族级封锁现场接入；三族铁律：腾讯=行情兑底）。
+    """腾讯分时量能兑底（2026-10-22 东财族级封锁现场接入；2026-12-14 收口至 emhttp 单源多域）。
 
-    web.ifzq.gtimg.cn minute/query 行格式「HHMM 现价 累计量 累计额(元)」——
+    腾讯 minute/query 行格式「HHMM 现价 累计量 累计额(元)」——
     累计额需行间差分转当分钟额；分钟键统一 HH:mm 与东财 trends2 口径一致。
-    行内无日期，交易日从 qt 快照时间截取（yyyyMMddHHmmss 在 qt[30]）；
     节假日会返回最近交易日，非请求日上抛交由上层校验拦截。
     """
-    import requests
+    import emhttp
 
-    url = f"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={code}"
-    r = requests.get(url, timeout=8, headers={"Referer": "https://gu.qq.com/"})
-    payload = r.json()
+    payload = emhttp.get_tx_minute_json(code, timeout=8)
     node = (payload.get("data") or {}).get(code) or {}
     data_node = node.get("data") or {}
     rows = data_node.get("data") or []
@@ -4088,10 +4236,17 @@ def _fetch_market_amount_minutes(trade_date: str) -> tuple[str, dict[str, float]
             "/api/qt/stock/trends2/get"
             f"?secid={secid}&fields1=f1,f2,f3,f7,f8&fields2=f51,f53,f56,f57,f58&iscr=0&ndays=1"
         )
+        import emhttp
+
         payload = None
         for host in _EASTMONEY_CLIST_HOSTS:
             try:
                 payload = _request_json(host + trends_path, timeout=8)
+                break
+            except emhttp.EastmoneyCircuitOpen as exc:
+                # 2026-12-09 L2 进化审 P0-2：push2 全族熔断期间直接跳出 4 域轮询切腾讯分时，
+                # 消除 4 域×2 市的 8 条重复告警刷屏。
+                logger.warning("market_amount_minutes_circuit_open(%s): %s", market, exc)
                 break
             except Exception as exc:
                 logger.warning("market_amount_minutes_fetch_failed(%s, %s): %s", market, host, exc)
@@ -4248,8 +4403,20 @@ def get_market_amount_pulse(trade_date: str) -> dict | None:
     served from the archived minute file when present.
     """
     global _amount_cache
+    now_dt = datetime.now().astimezone()
+    today_iso = now_dt.date().isoformat()
+    post_close = now_dt.weekday() >= 5 or now_dt.strftime("%H%M") >= "1505"
+    ttl = 3600.0 if post_close else _AMOUNT_TTL_SECONDS
+    if trade_date == today_iso:
+        # 2026-12-08 Wave A：先查内存缓存再读盘上 138KB history JSON，盘后冻结避免每 60s 重复写盘
+        with _amount_cache_lock:
+            if (
+                _amount_cache
+                and _amount_cache[1] == trade_date
+                and time.time() - _amount_cache[0] < ttl
+            ):
+                return _amount_cache[2]
     history = _load_amount_history()
-    today_iso = datetime.now().astimezone().date().isoformat()
     if trade_date != today_iso:
         stored = history.get(trade_date)
         if not stored:
@@ -4261,15 +4428,6 @@ def get_market_amount_pulse(trade_date: str) -> dict | None:
             except (TypeError, ValueError, IndexError):
                 continue
         return compute_amount_pulse(minutes, history, trade_date)
-    # 盘中节奏审查 #3（2026-09-08）：缓存命中与失败回退都必须同日——跨日进程
-    # 里今日源未就绪时回退昨日 ready 会把前日全天量能当今日展示
-    with _amount_cache_lock:
-        if (
-            _amount_cache
-            and _amount_cache[1] == trade_date
-            and time.time() - _amount_cache[0] < _AMOUNT_TTL_SECONDS
-        ):
-            return _amount_cache[2]
     fallback = None
     with _amount_cache_lock:
         if _amount_cache and _amount_cache[1] == trade_date:
@@ -4291,13 +4449,116 @@ def get_market_amount_pulse(trade_date: str) -> dict | None:
         return fallback
 
 
-def get_intraday_sector_monitor(trade_date: str, latest_trade_date: str) -> dict:
-    """Read checkpoint snapshots while preserving legacy-window history."""
+from contextvars import ContextVar
+
+_PREFETCHED_SECTOR_ROWS: ContextVar[tuple[str, list[dict]] | None] = ContextVar(
+    "_PREFETCHED_SECTOR_ROWS", default=None,
+)
+
+
+def _compact_timeline_camp_flows(camp_flows: list[dict] | None) -> list[dict]:
+    """2026-12-08 Wave A：历史时间轴/节奏带节点剥离前端未消费的 members/subgroups，
+    将 /intraday-state 载荷从 ~1.2MB 压至 ~350KB，同时避免 30 分钟锚混入 10 分钟子明细。"""
+    if not camp_flows:
+        return []
+    return [
+        {k: v for k, v in cf.items() if k not in ("members", "subgroups")}
+        for cf in camp_flows
+    ]
+
+
+def _build_board_window_flows(
+    latest_row: dict | None,
+    previous_row: dict | None,
+    *,
+    baseline_zero: bool = False,
+) -> dict:
+    """全板块窗口资金单源（2026-12-11 方案 A 配套，P0-2 同族盲区修复）。
+
+    camp_flows.members 只挂 emerging 阵营的动态概念，其余核心行业板块不在档——
+    前端 boardFundMap 因此拿不到窗口差分，定格组头资金窗与三源串联闸被静默
+    拦截（归入 intersection）。这里按最新留档行的全部板块输出当日累计 + 相邻
+    检查点差分（不剔 parent、不调 _drop_redundant_parents：定格组头候选按东财
+    原名精确查，剔板块会让该组资金档凭空消失）。口径 fail-closed，绝不补零：
+    - 无留档行 → waiting；
+    - 开盘首档（上一档键不存在）→ baseline_zero，窗口=当日累计；
+    - 上一档键存在但行缺失 → gap，全部窗口置 None（绝不跨缺口差分）；
+    - 上一档存在 → ready，同名板块差分；盘中新入选（上档无同名）置 None。
+    sector_display 不在这里填：由 stocks_api 的 sector_alias.decorate_response
+    按列表撞名规则统一装饰。结果进进程 memo 跨请求共享，调用方只读。
+    """
+    if not latest_row:
+        return {"status": "waiting", "from": None, "to": None, "items": []}
+
+    def _factory() -> dict:
+        previous_net: dict[str, float] = {}
+        for item in (previous_row["payload"].get("items", []) if previous_row else []):
+            if not isinstance(item, dict):
+                continue
+            sector = str(item.get("sector") or "").strip()
+            net = _float_or_none(item.get("today_net_yi"))
+            if sector and net is not None and math.isfinite(net):
+                previous_net[sector] = net
+        if previous_row:
+            status = "ready"
+        elif baseline_zero:
+            status = "baseline_zero"
+        else:
+            status = "gap"
+        items = []
+        for item in latest_row["payload"].get("items", []):
+            if not isinstance(item, dict):
+                continue
+            sector = str(item.get("sector") or "").strip()
+            current = _float_or_none(item.get("today_net_yi"))
+            if not sector or current is None or not math.isfinite(current):
+                continue
+            if previous_row:
+                before = previous_net.get(sector)
+                window = round(current - before, 2) if before is not None else None
+            elif baseline_zero:
+                window = round(current, 2)
+            else:
+                window = None
+            items.append({
+                "sector": sector,
+                "today_net_yi": round(current, 2),
+                "window_net_yi": window,
+                "state_label": item.get("state_label") or None,
+                "taxonomy_level": item.get("taxonomy_level") or None,
+                "parent_sector": item.get("parent_sector") or None,
+            })
+        return {
+            "status": status,
+            "from": previous_row["snapshot_key"] if previous_row else None,
+            "to": latest_row["snapshot_key"],
+            "items": items,
+        }
+
+    # 版本键 = snapshot_key + generated_at(=captured_at) + created_at（_row_version
+    # 既有口径）：同桶重采/库内修补都会换版本，不会服务旧差分
+    return _memoized_point(
+        f"bwf:{_row_version(latest_row)}<{_row_version(previous_row)}|zero={baseline_zero}",
+        _factory,
+    )
+
+
+def get_intraday_sector_monitor(
+    trade_date: str, latest_trade_date: str, *, include_band_timeline: bool = False,
+) -> dict:
+    """Read checkpoint snapshots while preserving legacy-window history.
+
+    2026-12-11 方案 A：节奏带已从 /intraday 挂载下线，band_timeline（~112KB/分钟）
+    默认不再计算与返回；仅 include_band_timeline=True 时附带（回退/留档用）。
+    """
+    rows = _read_sector_snapshots(trade_date)
     if trade_date == latest_trade_date:
-        current = get_eastmoney_sector_fund_snapshot(trade_date, latest_trade_date)
-        rows = _read_sector_snapshots(trade_date)
+        token = _PREFETCHED_SECTOR_ROWS.set((trade_date, rows))
+        try:
+            current = get_eastmoney_sector_fund_snapshot(trade_date, latest_trade_date)
+        finally:
+            _PREFETCHED_SECTOR_ROWS.reset(token)
     else:
-        rows = _read_sector_snapshots(trade_date)
         current = rows[0]["payload"] if rows else get_eastmoney_sector_fund_snapshot(
             trade_date, latest_trade_date,
         )
@@ -4332,6 +4593,7 @@ def get_intraday_sector_monitor(trade_date: str, latest_trade_date: str) -> dict
             "market_conclusion": "历史日期继续使用收盘后的7日序列，不用当前盘中接口覆盖。",
             "rhythm_summary": "",
             "camp_flows": [],
+            "board_window_flows": {"status": "waiting", "from": None, "to": None, "items": []},
             "overall_change": None,
             "changes": [],
             "changes_total": 0,
@@ -4453,10 +4715,12 @@ def get_intraday_sector_monitor(trade_date: str, latest_trade_date: str) -> dict
             "market_state_label": summary["market_state_label"],
             "leader_camps": list(summary.get("leader_camps") or []),
             "laggard_camps": list(summary.get("laggard_camps") or []),
-            "camp_flows": _attach_window_flows(
-                summary["camp_flows"],
-                prev_summary["camp_flows"] if prev_summary else None,
-                baseline_zero=baseline_zero,
+            "camp_flows": _compact_timeline_camp_flows(
+                _attach_window_flows(
+                    summary["camp_flows"],
+                    prev_summary["camp_flows"] if prev_summary else None,
+                    baseline_zero=baseline_zero,
+                )
             ),
             "tier_totals": summary.get("tier_totals"),
             "tier_source": summary.get("tier_source"),
@@ -4495,6 +4759,14 @@ def get_intraday_sector_monitor(trade_date: str, latest_trade_date: str) -> dict
             and _previous_intraday_bucket_key(latest_row["snapshot_key"], mode, grid) is None
         ),
     )
+    # 全板块窗口资金与 latest_camp_flows 同一基线判定（开盘首档=基线为零口径）
+    board_window_flows = _build_board_window_flows(
+        latest_row, previous_row,
+        baseline_zero=(
+            latest_row is not None
+            and _previous_intraday_bucket_key(latest_row["snapshot_key"], mode, grid) is None
+        ),
+    )
     missing_count = sum(1 for point in timeline if point.get("gap_kind") == "gap")
     # 时点计数只算固定 checkpoint：竞价快照是独立卡片、有自己的状态展示，
     # 混进分母会在竞价失败时出现「9/10 缺0」这种对不上的账
@@ -4507,6 +4779,14 @@ def get_intraday_sector_monitor(trade_date: str, latest_trade_date: str) -> dict
         latest_summary, real_points, timeline,
     )
     rhythm_summary = _build_intraday_rhythm_summary(timeline)
+    market_breadth = _resolve_intraday_market_breadth(latest_row, trade_date)
+    fund_shift = None
+    try:
+        import sector_balance_timeline as sbt
+
+        fund_shift = sbt.get_intraday_fund_shift(trade_date)
+    except Exception:
+        logger.debug("intraday_state_fund_shift_failed", exc_info=True)
     return {
         "status": "ready" if latest_row else "waiting",
         "status_label": (
@@ -4529,14 +4809,21 @@ def get_intraday_sector_monitor(trade_date: str, latest_trade_date: str) -> dict
         "market_conclusion": conclusion,
         "rhythm_summary": rhythm_summary,
         "camp_flows": latest_camp_flows,
+        "board_window_flows": board_window_flows,
         "overall_change": overall_change,
         "changes": changes[:12],
         "changes_total": changes_total,
         "timeline": timeline,
-        "band_timeline": _build_band_timeline(timeline, mode, rows_by_key=rows_by_key, grid=grid),
+        # 2026-12-11 方案 A：节奏带下线后默认省略 band_timeline（省 ~112KB/分钟）
+        **(
+            {"band_timeline": _build_band_timeline(timeline, mode, rows_by_key=rows_by_key, grid=grid)}
+            if include_band_timeline else {}
+        ),
         "timeline_mode": mode,
         "auction_snapshot": auction_snapshot,
         "market_amount": market_amount,
+        "market_breadth": market_breadth,
+        "fund_shift": fund_shift,
         "source_routing": routing,
         "is_intraday_session": is_intraday_display,
         "refresh_interval_minutes": _INTRADAY_INTERVAL_MINUTES,
@@ -4572,16 +4859,25 @@ def _intraday_capture_due(
     return None
 
 
-def _is_calendar_trading_day(now: datetime) -> bool:
-    """Ask the trade calendar whether today is an open session; weekday fallback."""
+def _lookup_calendar_trading_day(now: datetime) -> tuple[bool, bool]:
+    """查询交易日历判断今日是否交易日，返回 (is_trading, authoritative)。
+
+    2026-12-08 进化审 Wave 1：区分「日历权威结果」与「异常回退工作日」，
+    调度循环仅在 authoritative=True 时缓存整日，防法定节假日遇网络抖动锁死全天误跑。
+    """
     try:
         import tushare_client as tc
 
         today_iso = now.date().isoformat()
-        return tc.resolve_calendar_trade_date(today_iso) == today_iso.replace("-", "")
+        return tc.resolve_calendar_trade_date(today_iso) == today_iso.replace("-", ""), True
     except Exception:
         logger.warning("intraday_trading_day_lookup_failed", exc_info=True)
-        return now.weekday() < 5
+        return now.weekday() < 5, False
+
+
+def _is_calendar_trading_day(now: datetime) -> bool:
+    """Ask the trade calendar whether today is an open session; weekday fallback."""
+    return _lookup_calendar_trading_day(now)[0]
 
 
 _INTRADAY_SCHEDULER_TICK_SECONDS = 5
@@ -4660,9 +4956,10 @@ async def run_intraday_snapshot_scheduler(stop_event: asyncio.Event) -> None:
                 and (tgb_sync_task is None or tgb_sync_task.done())
             ):
                 if holiday_checked_date != today_iso:
-                    holiday_cached = await asyncio.to_thread(
-                        _is_calendar_trading_day, now)
-                    holiday_checked_date = today_iso
+                    holiday_cached, authoritative = await asyncio.to_thread(
+                        _lookup_calendar_trading_day, now)
+                    if authoritative:
+                        holiday_checked_date = today_iso
                 if holiday_cached:
                     last_tgb_sync_at = time.monotonic()
                     tgb_sync_task = asyncio.create_task(asyncio.to_thread(
@@ -4693,8 +4990,9 @@ async def run_intraday_snapshot_scheduler(stop_event: asyncio.Event) -> None:
             )
             if auction_due:
                 if holiday_checked_date != today_iso:
-                    holiday_cached = await asyncio.to_thread(_is_calendar_trading_day, now)
-                    holiday_checked_date = today_iso
+                    holiday_cached, authoritative = await asyncio.to_thread(_lookup_calendar_trading_day, now)
+                    if authoritative:
+                        holiday_checked_date = today_iso
                 if holiday_cached:
                     refresh_auction = now.hour * 60 + now.minute <= _AUCTION_CHECKPOINT_MINUTE + 2
                     auction = await asyncio.to_thread(
@@ -4723,9 +5021,11 @@ async def run_intraday_snapshot_scheduler(stop_event: asyncio.Event) -> None:
                 and due not in captured
                 and time.monotonic() - last_failure_at >= _INTRADAY_FAILURE_BACKOFF_SECONDS
             ):
+                due_capture_failed = False
                 if holiday_checked_date != today_iso:
-                    holiday_cached = await asyncio.to_thread(_is_calendar_trading_day, now)
-                    holiday_checked_date = today_iso
+                    holiday_cached, authoritative = await asyncio.to_thread(_lookup_calendar_trading_day, now)
+                    if authoritative:
+                        holiday_checked_date = today_iso
                 if holiday_cached:
                     snapshot = await asyncio.to_thread(
                         get_eastmoney_sector_fund_snapshot, today_iso, today_iso, True,
@@ -4852,9 +5152,20 @@ async def run_intraday_snapshot_scheduler(stop_event: asyncio.Event) -> None:
                             "intraday_snapshot_pending_or_unavailable bucket=%s status=%s fresh=%s detail=%s",
                             due, snapshot.get("status"), fresh, snapshot.get("detail"),
                         )
+                        # 2026-12-08 进化审 Wave 1：消灭假健康——主动采集未达标/unavailable 记 failure，绝不记 success 清零连败
+                        await asyncio.to_thread(
+                            scheduler_health.record_failure,
+                            "intraday_snapshot",
+                            RuntimeError(
+                                f"intraday_snapshot_unavailable bucket={due} status={snapshot.get('status')} "
+                                f"fresh={fresh} detail={str(snapshot.get('detail') or '')[:120]}"
+                            ),
+                        )
+                        due_capture_failed = True
                 else:
                     captured.add(due)
-                scheduler_health.record_success("intraday_snapshot")
+                if not due_capture_failed:
+                    await asyncio.to_thread(scheduler_health.record_success, "intraday_snapshot")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -4863,10 +5174,11 @@ async def run_intraday_snapshot_scheduler(stop_event: asyncio.Event) -> None:
             await asyncio.to_thread(scheduler_health.record_failure, "intraday_snapshot", exc)
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=_INTRADAY_SCHEDULER_TICK_SECONDS)
-            if alert_retry_task is not None and not alert_retry_task.done():
-                alert_retry_task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await alert_retry_task
+            for bg_task in (alert_retry_task, tgb_sync_task):
+                if bg_task is not None and not bg_task.done():
+                    bg_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await bg_task
             return
         except asyncio.TimeoutError:
             continue
@@ -5032,18 +5344,27 @@ async def run_limit_pool_self_capture_scheduler(stop_event: asyncio.Event) -> No
 
     holiday_checked_date = ""
     holiday_cached = False
+    # 2026-12-08 复盘修复：同一 5 分钟桶内 30s 重试最多计 1 次 record_failure，
+    # 防止单桶短暂抖动（<90s，下轮即自愈）触发 3 次假连败轰炸飞书；
+    # 真正连续 3 个不同 5 分钟桶（15 分钟）采空仍稳定触发告警。
+    failed_recorded_buckets: set[str] = set()
     while not stop_event.is_set():
         try:
             now = datetime.now().astimezone()
             today_iso = now.date().isoformat()
             if holiday_checked_date != today_iso:
-                holiday_cached = await asyncio.to_thread(_is_calendar_trading_day, now)
-                holiday_checked_date = today_iso
+                holiday_cached, authoritative = await asyncio.to_thread(_lookup_calendar_trading_day, now)
+                if authoritative:
+                    holiday_checked_date = today_iso
             if _limit_pool_self_capture_due(now, holiday_cached):
+                current_bucket = bucket_of(now)
                 bucket_age = (now.minute % bucket_minutes) * 60 + now.second
                 missing = await asyncio.to_thread(_limit_snapshot_bucket_missing, now)
+                capture_failed = False
                 if missing and bucket_age <= _LIMIT_POOL_SELF_CAPTURE_MAX_LAG_SECONDS:
-                    await asyncio.to_thread(_capture_limit_pool_snapshots_once)
+                    up_ready = await asyncio.to_thread(_capture_limit_pool_snapshots_once)
+                    if not up_ready:
+                        capture_failed = True
                 elif not missing:
                     # 前端轮询可能已先落当前桶 up；即使服务端跳过自采，
                     # 也必须给告警 hook 一次检测机会。
@@ -5053,7 +5374,7 @@ async def run_limit_pool_self_capture_scheduler(stop_event: asyncio.Event) -> No
                         await asyncio.to_thread(
                             intraday_alerts.on_limit_pool_bucket,
                             today_iso,
-                            bucket_of(now),
+                            current_bucket,
                         )
                     except Exception:
                         logger.warning("intraday_alert_hook_failed", exc_info=True)
@@ -5063,11 +5384,27 @@ async def run_limit_pool_self_capture_scheduler(stop_event: asyncio.Event) -> No
                         await asyncio.to_thread(
                             reversal_warning.on_market_bucket,
                             today_iso,
-                            bucket_of(now),
+                            current_bucket,
                         )
                     except Exception:
                         logger.warning("reversal_warning_hook_failed", exc_info=True)
-                scheduler_health.record_success("limit_pool_self_capture")
+                if capture_failed:
+                    # 2026-12-08 进化审 Wave 1 + 同桶去重：每个 5 分钟桶仅计 1 次 failure
+                    if current_bucket not in failed_recorded_buckets:
+                        failed_recorded_buckets.add(current_bucket)
+                        failed_recorded_buckets = {
+                            b for b in failed_recorded_buckets if b.startswith(today_iso)
+                        }
+                        await asyncio.to_thread(
+                            scheduler_health.record_failure,
+                            "limit_pool_self_capture",
+                            RuntimeError(f"limit_pool_self_capture_empty bucket={current_bucket}"),
+                        )
+                else:
+                    failed_recorded_buckets.clear()
+                    await asyncio.to_thread(
+                        scheduler_health.record_success, "limit_pool_self_capture",
+                    )
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -5198,8 +5535,13 @@ def _build_band_timeline(
             "leader_camps": (anchor_point.get("leader_camps") or []) if anchor_point else [],
             "laggard_camps": (anchor_point.get("laggard_camps") or []) if anchor_point else [],
             "camp_flows": (
-                [{**cf, "window_flow_yi": round(camp_sums.get(str(cf.get("camp") or ""), 0.0), 2)}
-                 for cf in (anchor_point.get("camp_flows") or [])]
+                [
+                    {
+                        **{k: v for k, v in cf.items() if k not in ("members", "subgroups")},
+                        "window_flow_yi": round(camp_sums.get(str(cf.get("camp") or ""), 0.0), 2),
+                    }
+                    for cf in (anchor_point.get("camp_flows") or [])
+                ]
                 if anchor_point else []
             ),
             "tier_totals": anchor_point.get("tier_totals") if anchor_point else None,

@@ -132,8 +132,8 @@ describe("MarketCommandPanel 次日交易建议卡", () => {
     expect(panel).not.toContain("默认次日(T+1)兑现");
   });
 
-  it("双核左栏窄容器收两列：容器查询锚点+窄形态（防建议卡溢出被右栏盖住复发）", () => {
-    expect(workbench).toContain("market-gate-scope");
+  it("保留窄容器两列查询样式以兼容 MarketCommandPanel 独立挂载（2026-12-09 拍板：复盘页已迁至 ReviewDisciplineHud）", () => {
+    expect(workbench).toContain("<ReviewDisciplineHud");
     expect(globalStyles).toContain(".market-gate-scope { container-type: inline-size; }");
     expect(globalStyles).toContain("@container (max-width: 960px)");
     expect(globalStyles).toContain(".market-command-risk { grid-column: 1 / -1;");

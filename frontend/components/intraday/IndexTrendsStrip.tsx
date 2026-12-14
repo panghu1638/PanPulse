@@ -80,10 +80,11 @@ function IndexTrendCell({ item }: { item: IndexTrend }) {
   const geo = indexSparklineGeometry(prices, item.prev_close);
   const up = item.pct_chg >= 0;
   const span = `${item.points[0]?.t ?? ""}–${item.points[item.points.length - 1]?.t ?? ""}`;
+  const avgNote = item.avg != null ? ` · 均线 ${item.avg.toFixed(2)}${item.last >= item.avg ? "(站上)" : "(跌破)"}` : "";
   return (
     <div
       className="idx-cell"
-      title={`${item.name} 昨收 ${item.prev_close.toFixed(2)} · ${item.points.length} 分钟点 · ${span}`}
+      title={`${item.name} 昨收 ${item.prev_close.toFixed(2)}${avgNote} · ${item.points.length} 分钟点 · ${span}`}
     >
       <span className="idx-cell-name">{item.name}</span>
       {geo && (
@@ -144,17 +145,45 @@ export default function IndexTrendsStrip({
   useIntradayMinutePolling(() => void load(), { date, todayIsTradingDay });
 
   const session = data?.session ?? null;
+  const isDegraded = Boolean(data?.degraded);
   const sourceLabel = sourceLabelOf(data?.source);
+  const spread = data?.style_spread ?? null;
 
   return (
     <section className="index-trends-strip" aria-label="指数分时">
       <div className="idx-strip-head">
         <b>指数分时</b>
-        {session && (
-          <span className={`idx-session ${session}`}>{INDEX_SESSION_LABELS[session]}</span>
+        {isDegraded ? (
+          <span className="idx-session degraded">源降级</span>
+        ) : (
+          session && (
+            <span className={`idx-session ${session}`}>{INDEX_SESSION_LABELS[session]}</span>
+          )
         )}
-        <small title={data?.source_note || sourceLabel}>
-          {sourceLabel}{data && data.trade_date ? ` · ${data.trade_date}` : ""}
+        {spread && !isDegraded && (
+          <span
+            className={`shrink-0 whitespace-nowrap px-2 py-0.5 rounded text-[11px] font-mono font-bold ${
+              spread.regime === "small_lead"
+                ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                : spread.regime === "large_lead"
+                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                  : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+            }`}
+            title={`大小盘风格剪刀差 = 中证1000(${signed(spread.small_pct)}) − 上证50(${signed(spread.large_pct)})；正值=小盘题材占优，负值=权重压小盘`}
+          >
+            {spread.label} {signed(spread.spread_pct)}
+          </span>
+        )}
+        <small
+          title={
+            isDegraded
+              ? data?.degraded?.detail || data?.degraded?.note || data?.source_note || sourceLabel
+              : data?.source_note || sourceLabel
+          }
+        >
+          {isDegraded
+            ? "数据源：暂不可用"
+            : `${sourceLabel}${data && data.trade_date ? ` · ${data.trade_date}` : ""}`}
         </small>
       </div>
 

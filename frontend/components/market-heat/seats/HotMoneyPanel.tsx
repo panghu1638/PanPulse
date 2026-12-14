@@ -98,6 +98,8 @@ function HotMoneyPanel({
   onRefresh,
   reviewDate,
   onPickStock,
+  sectionId = "hot-money",
+  embedded = false,
 }: {
   data: HotMoneyOverview | null;
   loading: boolean;
@@ -109,6 +111,11 @@ function HotMoneyPanel({
   reviewDate?: string;
   /** ↗ 直达个股复盘（明日清单/合力票/席位活动/陌生席位异动行内；不传零视觉变化） */
   onPickStock?: (symbol: string, name: string) => void;
+  /** 嵌入折叠抽屉时可传 undefined，由外层 <details id="hot-money"> 承接锚点防双 ID */
+  sectionId?: string;
+  /** 嵌入 03 折叠抽屉（2026-12-10 进化审）：不画外框、不重复 <h2>/副标题，数据概览收成紧凑顶部状态条；
+   *  席位显微镜/明日清单/合力票/刷新等功能全量保留 */
+  embedded?: boolean;
 }) {
   const [selectedKey, setSelectedKey] = useState("");
   const detailRef = useRef<HTMLDivElement | null>(null);
@@ -192,23 +199,33 @@ function HotMoneyPanel({
     return "quiet";
   };
 
-  return (
-    <section id="hot-money" className="market-heat-panel hot-money-panel">
-      <div className="market-heat-panel-head compact">
-        <div>
+  // 数据概览（截至日期/今日活跃席位/原始记录/战绩窗口）：独立视图放标题行右侧，抽屉内嵌时收成紧凑状态条
+  const headline = data ? (
+    <div className="hot-money-headline" aria-label="游资龙虎榜数据概览">
+      <span>{captureView?.showTodayMetrics ? "截至" : "已落库"} <b>{captureView?.showTodayMetrics ? data.trade_date : data.capture.latest_captured_date || "--"}</b></span>
+      {captureView?.showTodayMetrics && <span>今日活跃 <b>{data.today_active_seat_count}/{data.seats.length}</b></span>}
+      {captureView?.showTodayMetrics && <span>原始记录 <b>{data.today_record_count}</b></span>}
+      {data.stats_window_sessions != null && <span>战绩窗口 <b>{data.stats_window_sessions}</b> 日</span>}
+    </div>
+  ) : null;
 
-          <h2>游资龙虎榜核验</h2>
-          <p>原始席位明细 + 超额口径战绩：看谁在买、跟他有没有用，并输出明日清单。</p>
-        </div>
-        {data && (
-          <div className="hot-money-headline" aria-label="游资龙虎榜数据概览">
-            <span>{captureView?.showTodayMetrics ? "截至" : "已落库"} <b>{captureView?.showTodayMetrics ? data.trade_date : data.capture.latest_captured_date || "--"}</b></span>
-            {captureView?.showTodayMetrics && <span>今日活跃 <b>{data.today_active_seat_count}/{data.seats.length}</b></span>}
-            {captureView?.showTodayMetrics && <span>原始记录 <b>{data.today_record_count}</b></span>}
-            {data.stats_window_sessions != null && <span>战绩窗口 <b>{data.stats_window_sessions}</b> 日</span>}
+  return (
+    <section
+      id={sectionId}
+      className={embedded ? "hot-money-panel is-embedded" : "market-heat-panel hot-money-panel"}
+    >
+      {embedded ? (
+        headline && <div className="hot-money-embedded-bar">{headline}</div>
+      ) : (
+        <div className="market-heat-panel-head compact">
+          <div>
+
+            <h2>游资龙虎榜核验</h2>
+            <p>原始席位明细 + 超额口径战绩：看谁在买、跟他有没有用，并输出明日清单。</p>
           </div>
-        )}
-      </div>
+          {headline}
+        </div>
+      )}
       <div className="hot-money-scope-bar">
         <TrackedSeatsStrip
           seats={trackedSeats.data?.seats ?? []}

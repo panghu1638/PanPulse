@@ -691,6 +691,12 @@ def build_skyeye_feed(date_iso: str | None = None, kinds_raw: str | None = None)
     """
     kinds = parse_kinds(kinds_raw)
     requested = (date_iso or "").strip() or None
+    kinds_key = ",".join(kinds)
+    fast_key = f"req:{requested or '-'}|{kinds_key}"
+    with _feed_cache_lock:
+        fast_cached = _feed_cache.get(fast_key)
+    if fast_cached and time.monotonic() - fast_cached[0] < SKYEYE_CACHE_TTL_SECONDS:
+        return fast_cached[1]
 
     dates: set[str] = set()
     dates |= _distinct_dates("market_limit_snapshots", "trade_date")
@@ -702,7 +708,7 @@ def build_skyeye_feed(date_iso: str | None = None, kinds_raw: str | None = None)
         if older:
             resolved = older[-1]
 
-    cache_key = f"{requested or '-'}|{resolved}|{','.join(kinds)}"
+    cache_key = f"{requested or '-'}|{resolved}|{kinds_key}"
     with _feed_cache_lock:
         cached = _feed_cache.get(cache_key)
     if cached and time.monotonic() - cached[0] < SKYEYE_CACHE_TTL_SECONDS:
@@ -815,8 +821,13 @@ def build_skyeye_feed(date_iso: str | None = None, kinds_raw: str | None = None)
         "degraded": degraded,
         "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
+    now_mono = time.monotonic()
     with _feed_cache_lock:
-        _feed_cache[cache_key] = (time.monotonic(), payload)
+        _feed_cache[cache_key] = (now_mono, payload)
+        _feed_cache[fast_key] = (now_mono, payload)
+        while len(_feed_cache) > 64:
+            oldest_key = next(iter(_feed_cache))
+            _feed_cache.pop(oldest_key, None)
     return payload
 
 

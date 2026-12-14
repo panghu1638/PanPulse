@@ -27,12 +27,13 @@ describe("market heat date and export consistency", () => {
   it("awaits deferred evidence modules before exporting PNG", () => {
     expect(dashboard).toContain("const loadEvidence = useCallback");
     expect(dashboard).toContain("loadBoards()");
-    // 龙虎榜 2026-11-04 恢复总览常驻；03 核验矩阵同随证据懒加载
-    expect(dashboard).toContain("verificationMatrix.load(tradeDate)");
-    expect(dashboard).toContain("loadHotMoney(tradeDate)");
-    expect(dashboard).toContain("lowEtf.load(tradeDate)");
+    // 2026-12-10：03 证据懒加载收敛为「板块列表 + technology-flow」两项；龙虎榜默认摊开但受 evidenceActivated 门控，导出 PNG 并发等待
     expect(dashboard).toContain("loadTechnologyFlow(tradeDate)");
-    expect(dashboard).toContain("await loadEvidence(date, true)");
+    expect(dashboard).toContain("loadHotMoney(data.trade_date)");
+    expect(dashboard).toContain("loadEvidence(date, true)");
+    // 核验矩阵随 02 参与向核验面板下线、修复雷达停拉：两条懒加载分支不得残留
+    expect(dashboard).not.toContain("verificationMatrix.load");
+    expect(dashboard).not.toContain("lowEtf.load");
   });
 
   it("labels deferred evidence instead of pretending it is loading", () => {

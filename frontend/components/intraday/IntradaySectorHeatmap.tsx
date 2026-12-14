@@ -7,8 +7,15 @@ import type { IntradayStateMonitor, IntradayStatePoint } from "@/types";
  *  行=当日累计|today_net_yi| top10 板块动态排序；格=该板块该档 window_net_yi，
  *  正值橙红浅→深/负值冷绿/量级按全矩阵 max|值| 归一；未进cue榜=灰70%+斜线纹理；
  *  数据缺失/未来档=骨白空占位。纯 CSS grid + 原生 title tooltip + CSS 渐变纹理。
- *  落位：节奏带之后、资金分层之前（模块序=定格/天梯/天眼/节奏带/热力/资金/情绪）。
- *  60s 轮询同节奏带（共用同一条 intraday-state 数据管道，零额外请求）。 */
+ *  落位：天眼之后、情绪之前（深钻区，数字键与锚点序由 STAGE_TABS 同步；2026-12-11
+ *  方案 A 节奏带下线后 chip「热力」/数字键 7）。
+ *  60s 轮询与页面同管道（共用同一条 intraday-state 数据，零额外请求）。
+ *  2026-12-10 用户拍板：多空制衡盘中特别版独立为「制衡」模块（紧跟资金分层常驻），
+ *  本面板回归纯热力矩阵——同页不再出现两份制衡雷达，也不再带视图切换与本地存储偏好。
+ *  2026-12-11 方案 A（节奏带从 /intraday 下线）承接两项唯一资产：
+ *  ① rhythm_summary 一句话「全天节奏」导读——与下方 10m 网格热力矩阵同吃 data.timeline，
+ *     100% 对齐（早盘矩阵尚空时导读条仍可先出）；
+ *  ② 行名点击下钻判词工作台（onSelect 可选；未传退化纯文本，深链形态与制衡雷达同形）。 */
 
 const GRID_COLS_LABELS = new Set([
   "09:30", "09:35", "10:00", "10:30", "11:00", "11:30",
@@ -20,24 +27,43 @@ interface HeatCell {
   value: number | null | undefined;
 }
 
+export interface HeatRow {
+  /** 东财原名（下钻深链的 sector 参数） */
+  sector: string;
+  /** 行名显示：sector_display 优先，缺省回退原名 */
+  displayName: string;
+  /** 主题家族（首个非空 cue.family）：下钻落地时按家族回退到判词宇宙里的代表板 */
+  family: string | null;
+  rank: number;
+}
+
 export function buildHeatMatrix(
   timeline: IntradayStatePoint[],
   topN: number = 10,
-): { rows: Array<{ sector: string; rank: number }>; cols: string[]; matrix: Map<string, HeatCell[]> } {
-  // 收集所有 sector 及其当日 |today_net_yi| 最大值
+): { rows: HeatRow[]; cols: string[]; matrix: Map<string, HeatCell[]> } {
+  // 收集所有 sector 及其当日 |today_net_yi| 最大值（顺带记首个非空显示名/家族）
   const sectorMaxToday = new Map<string, number>();
+  const displayNameOf = new Map<string, string>();
+  const familyOf = new Map<string, string>();
   for (const point of timeline) {
     if (point.missing) continue;
     for (const cue of [...(point.rising || []), ...(point.falling || [])]) {
       const abs = Math.abs(cue.today_net_yi ?? 0);
       sectorMaxToday.set(cue.sector, Math.max(sectorMaxToday.get(cue.sector) ?? 0, abs));
+      if (!displayNameOf.has(cue.sector) && cue.sector_display) displayNameOf.set(cue.sector, cue.sector_display);
+      if (!familyOf.has(cue.sector) && cue.family) familyOf.set(cue.sector, cue.family);
     }
   }
   // top N 排序
   const ranked = [...sectorMaxToday.entries()]
     .sort((a, b) => b[1] - a[1])
     .slice(0, topN);
-  const rows = ranked.map(([sector], i) => ({ sector, rank: i + 1 }));
+  const rows = ranked.map(([sector], i) => ({
+    sector,
+    displayName: displayNameOf.get(sector) || sector,
+    family: familyOf.get(sector) || null,
+    rank: i + 1,
+  }));
 
   // 列=实档时点（去 missing）
   const cols = timeline.map((p) => p.snapshot_at.slice(11, 16));
@@ -80,9 +106,12 @@ function signedYi(value: number): string {
 function IntradaySectorHeatmap({
   data,
   loading,
+  onSelect,
 }: {
   data: IntradayStateMonitor | null;
   loading: boolean;
+  /** 行名点击下钻：(sector 原名, 主题家族)；未传时行名为纯文本 */
+  onSelect?: (sector: string, family?: string) => void;
 }) {
   const timeline = useMemo(() => data?.timeline ?? [], [data]);
   const heat = useMemo(() => buildHeatMatrix(timeline), [timeline]);
@@ -95,6 +124,15 @@ function IntradaySectorHeatmap({
     }
     return max;
   }, [heat]);
+  // 「全天节奏」一句话导读（2026-12-11 自节奏带迁入）：与热力矩阵同吃 timeline，
+  // 早盘矩阵尚空时也能先给出定调；不加 role="status"（只读导读，不做实时播报区）
+  const rhythmSummary = data?.rhythm_summary?.trim() || null;
+  const rhythmBar = rhythmSummary ? (
+    <div className="intraday-rhythm-summary" aria-label="全天节奏">
+      <span>全天节奏</span>
+      <strong>{rhythmSummary}</strong>
+    </div>
+  ) : null;
 
   if (loading && !data) {
     return (
@@ -119,6 +157,7 @@ function IntradaySectorHeatmap({
             <p>当日累计|净额| top10 板块 × 10分钟档 window_net_yi 热力矩阵</p>
           </div>
         </div>
+        {rhythmBar}
         <div className="intraday-heatmap-empty">暂无板块轮动数据</div>
       </section>
     );
@@ -137,9 +176,11 @@ function IntradaySectorHeatmap({
             当日累计|净额| top{heat.rows.length} 板块 × {heat.cols.length} 档 10 分钟窗口净额。
             橙红=净流入（深=量大）· 冷绿=净流出 · 灰斜线=该档未进榜 · 骨白=数据缺失/未来档。
             行序按当日累计量级动态排序，排名变化即轮动信号。
+            {onSelect ? "点击行名进入判词工作台。" : ""}
           </p>
         </div>
       </div>
+      {rhythmBar}
       <div className="intraday-heatmap-scroll" style={{ overflowX: "auto" }}>
         <div
           className="intraday-heatmap-grid"
@@ -147,7 +188,7 @@ function IntradaySectorHeatmap({
         >
           {/* 列标签行 */}
           <div style={{ fontSize: 9, color: "#75808a", display: "flex", alignItems: "center", paddingLeft: 4 }}>
-            板块
+            板块{onSelect ? "（可点）" : ""}
           </div>
           {heat.cols.map((time) => (
             <div
@@ -164,17 +205,29 @@ function IntradaySectorHeatmap({
             </div>
           ))}
           {/* 数据行 */}
-          {heat.rows.map(({ sector, rank }) => (
-              <div key={`label-${sector}`} style={{ fontSize: 10, color: "#2d3943", display: "flex", alignItems: "center", paddingLeft: 4, gap: 3, whiteSpace: "nowrap", overflow: "hidden" }}>
-                <span style={{ color: "#94a3ad", fontSize: 9, minWidth: 16 }}>{rank}</span>
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{sector}</span>
-              </div>
-            )).flatMap((labelEl, rowIdx) => {
+          {heat.rows.map(({ sector, displayName, family, rank }) => (
+            <div key={`label-${sector}`} style={{ fontSize: 10, color: "#2d3943", display: "flex", alignItems: "center", paddingLeft: 4, gap: 3, whiteSpace: "nowrap", overflow: "hidden" }}>
+              <span style={{ color: "#94a3ad", fontSize: 9, minWidth: 16 }}>{rank}</span>
+              {onSelect ? (
+                <button
+                  type="button"
+                  className="min-w-0 p-0 border-0 bg-transparent text-left cursor-pointer hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline"
+                  style={{ font: "inherit", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                  title="点击进入判词工作台"
+                  onClick={() => onSelect(sector, family ?? undefined)}
+                >
+                  {displayName}
+                </button>
+              ) : (
+                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{displayName}</span>
+              )}
+            </div>
+          )).flatMap((labelEl, rowIdx) => {
             const { sector } = heat.rows[rowIdx];
             const cells = heat.matrix.get(sector) || [];
             const cellEls = cells.map((cell, colIdx) => {
               const time = heat.cols[colIdx];
-              if (cell.value == null) {
+              if (cell.value === null) {
                 // 数据缺失/未来档 → 骨白
                 return (
                   <div

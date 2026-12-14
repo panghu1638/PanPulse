@@ -1,7 +1,7 @@
 "use client";
 
 import { memo, useEffect, useState } from "react";
-import { Download, LoaderCircle } from "lucide-react";
+import { Check, Copy, Download, LoaderCircle } from "lucide-react";
 import dayjs from "dayjs";
 
 function MarketHeatHeader({
@@ -10,8 +10,11 @@ function MarketHeatHeader({
   onDateChange,
   onRefresh,
   onExport,
+  onCopy,
   exporting,
+  exportMode = "download",
   exportStatus,
+  exportHint = "",
   embedded = false,
 }: {
   date: string;
@@ -19,8 +22,11 @@ function MarketHeatHeader({
   onDateChange: (value: string) => void;
   onRefresh: () => void;
   onExport: () => void;
+  onCopy?: () => void;
   exporting: boolean;
-  exportStatus: "idle" | "done" | "error";
+  exportMode?: "download" | "copy";
+  exportStatus: "idle" | "done" | "copied" | "error";
+  exportHint?: string;
   embedded?: boolean;
 }) {
   // 渲染期读钟=烧构建时刻：React 不修补属性差异，max 会钉死在构建日
@@ -31,6 +37,63 @@ function MarketHeatHeader({
   }, []);
   // 盘中时刻标签随总览全收盘口径退出（2026-11-03）：日期即收盘交易日
   const dateLabel = "交易日";
+  const isDownloading = exporting && exportMode === "download";
+  const isCopying = exporting && exportMode === "copy";
+  const downloadLabel = isDownloading
+    ? "生成中"
+    : exportStatus === "done"
+      ? "已导出"
+      : exportStatus === "error" && exportMode === "download"
+        ? "导出失败"
+        : "导出 PNG";
+  const copyLabel = isCopying
+    ? "复制中"
+    : exportStatus === "copied"
+      ? "已复制"
+      : exportStatus === "error" && exportMode === "copy"
+        ? "复制失败"
+        : "复制图片";
+  const exportButtons = (
+    <>
+      <button type="button" className="btn btn-light market-heat-export" onClick={onExport} disabled={loading || exporting}>
+        {isDownloading ? (
+          <LoaderCircle aria-hidden="true" className="market-heat-export-spinner" />
+        ) : exportStatus === "done" ? (
+          <Check aria-hidden="true" className="market-heat-export-check" />
+        ) : (
+          <Download aria-hidden="true" />
+        )}
+        {downloadLabel}
+      </button>
+      {onCopy && (
+        <button
+          type="button"
+          className="btn btn-light market-heat-export"
+          onClick={onCopy}
+          disabled={loading || exporting}
+          title="复制盘面总览 PNG 到剪贴板，可直接到微信 ⌘V 粘贴"
+        >
+          {isCopying ? (
+            <LoaderCircle aria-hidden="true" className="market-heat-export-spinner" />
+          ) : exportStatus === "copied" ? (
+            <Check aria-hidden="true" className="market-heat-export-check" />
+          ) : (
+            <Copy aria-hidden="true" />
+          )}
+          {copyLabel}
+        </button>
+      )}
+      {exportHint && (
+        <span
+          className={`market-heat-export-hint${exportStatus === "error" ? " is-error" : ""}`}
+          role={exportStatus === "error" ? "alert" : "status"}
+          aria-live="polite"
+        >
+          {exportHint}
+        </span>
+      )}
+    </>
+  );
   if (embedded) {
     return (
       <div className="market-heat-shell market-heat-embedded-toolbar">
@@ -65,10 +128,7 @@ function MarketHeatHeader({
           <button type="button" className="btn btn-light" onClick={onRefresh} disabled={loading}>
             {loading ? "刷新中" : "刷新数据"}
           </button>
-          <button type="button" className="btn btn-light market-heat-export" onClick={onExport} disabled={loading || exporting}>
-            {exporting ? <LoaderCircle aria-hidden="true" className="market-heat-export-spinner" /> : <Download aria-hidden="true" />}
-            {exporting ? "生成中" : exportStatus === "done" ? "已导出" : exportStatus === "error" ? "导出失败" : "导出 PNG"}
-          </button>
+          {exportButtons}
         </div>
       </div>
     );
@@ -96,10 +156,7 @@ function MarketHeatHeader({
           <button type="button" className="btn btn-light" onClick={onRefresh} disabled={loading}>
             {loading ? "刷新中" : "刷新数据"}
           </button>
-          <button type="button" className="btn btn-light market-heat-export" onClick={onExport} disabled={loading || exporting}>
-            {exporting ? <LoaderCircle aria-hidden="true" className="market-heat-export-spinner" /> : <Download aria-hidden="true" />}
-            {exporting ? "生成中" : exportStatus === "done" ? "已导出" : exportStatus === "error" ? "导出失败" : "导出 PNG"}
-          </button>
+          {exportButtons}
         </div>
       </div>
     </header>

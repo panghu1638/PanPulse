@@ -14,6 +14,9 @@ const ReactECharts = dynamic(
 
 const RANGES = [["近3月", 60], ["近6月", 120], ["近1年", 250]] as const;
 
+/** 份额来源（2026-12-10 进化审：写清 Tushare fund_share 与沪深交易所官网两源口径） */
+const SOURCE_NOTE = "Tushare fund_share / 沪深交易所官网口径";
+
 function ThemeList({ rows, empty }: { rows: EtfShareThemeRow[]; empty: string }) {
   if (rows.length === 0) return <p className="etf-share-empty">{empty}</p>;
   return (
@@ -48,8 +51,18 @@ function ThemeList({ rows, empty }: { rows: EtfShareThemeRow[]; empty: string })
   );
 }
 
-/** ETF 份额复盘（2026-11-05 P1）：只展示，不参与任何闸值；口径见后端 etf_share_review.py。 */
-function EtfShareReviewPanel({ date }: { date: string }) {
+/** ETF 份额复盘（2026-11-05 P1）：只展示，不参与任何闸值；口径见后端 etf_share_review.py。
+ *  embedded（2026-12-10 进化审）：嵌入 03 折叠抽屉时不再自画 .market-heat-panel 外框与 <h2> 标题行
+ *  （标题由外层 <summary> 统一承接），只留一行紧凑口径元信息，消除展开后的双标题/双边框套娃。 */
+function EtfShareReviewPanel({
+  date,
+  embedded = false,
+  onSettled,
+}: {
+  date: string;
+  embedded?: boolean;
+  onSettled?: (date: string) => void;
+}) {
   const [data, setData] = useState<EtfShareReviewResponse | null>(null);
   const [error, setError] = useState(false);
   const [range, setRange] = useState<number>(250);
@@ -59,10 +72,20 @@ function EtfShareReviewPanel({ date }: { date: string }) {
     let alive = true;
     setError(false);
     getEtfShareReview(date || undefined)
-      .then((resp) => { if (alive) setData(resp); })
-      .catch(() => { if (alive) setError(true); });
+      .then((resp) => {
+        if (alive) {
+          setData(resp);
+          onSettled?.(date);
+        }
+      })
+      .catch(() => {
+        if (alive) {
+          setError(true);
+          onSettled?.(date);
+        }
+      });
     return () => { alive = false; };
-  }, [date]);
+  }, [date, onSettled]);
 
   const chartOption = useMemo(() => {
     if (!data?.huijin) return null;
@@ -88,16 +111,16 @@ function EtfShareReviewPanel({ date }: { date: string }) {
 
   const banner = data ? reviewBanner(data) : null;
   const board = data?.themes?.[themeWindow] ?? null;
-  const summary = data?.huijin ? huijinSummary(data.huijin) : null;
+  // 2026-12-10 进化审 P0：指数/份额/金额三个读数对齐到同一有效锚点（锚定 data.trade_date），
+  // stale 回落时不再出现「指数有值、份额却缺档」的自相矛盾；芯片标注各自读数所属日期
+  const summary = data?.huijin ? huijinSummary(data.huijin, data.trade_date) : null;
+  const meta = `T+1 份额（${SOURCE_NOTE}）· ${fmtDate(data?.trade_date)} · 只展示，不入闸`;
+  // 2026-12-10 进化审 P1：剔除条数分「当日」与「区间累计」两个口径（count/today_count 与 items 同口径）
+  const excludedToday = data?.excluded?.today_count ?? data?.excluded?.count ?? 0;
+  const excludedTotal = data?.excluded?.total_count;
 
-  return (
-    <section id="etf-share-review" className="market-heat-panel etf-share-panel" aria-label="ETF份额复盘">
-      <div className="market-heat-panel-head compact">
-        <div>
-          <h2>ETF 份额复盘 · 按跟踪指数归并</h2>
-          <p>T+1 份额（Tushare fund_share，交易所口径）· {fmtDate(data?.trade_date)} · 只展示，不入闸</p>
-        </div>
-      </div>
+  const content = (
+    <>
       {error && <p className="etf-share-banner warn">ETF份额复盘读取失败</p>}
       {!data && !error && <p className="etf-share-empty">正在读取 ETF 份额...</p>}
       {banner && <p className={`etf-share-banner ${banner.tone}`}>{banner.text}</p>}
@@ -106,17 +129,19 @@ function EtfShareReviewPanel({ date }: { date: string }) {
           {data.huijin && summary && (
             <div className="etf-share-block">
               <div className="etf-share-block-head">
-                <h3>国家队宽基 · 汇金{data.huijin.as_of}名单（20只）</h3>
+                {/* 2026-12-10 进化审：去锚定改名——不再以「国家队/汇金」命名区块，如实描述为代表篮子 */}
+                <h3>核心宽基 ETF 份额 · 20只代表篮子</h3>
                 <div className="etf-share-toggle">
                   {RANGES.map(([label, n]) => (
                     <button key={n} type="button" className={range === n ? "active" : ""} onClick={() => setRange(n)}>{label}</button>
                   ))}
                 </div>
               </div>
+              <p className="etf-share-note etf-share-basket-note">篮子沿用 {data.huijin.as_of} 样本，为全市场投资者合计申赎，不代表单一机构交易。</p>
               <div className="etf-share-chips">
-                <span>加仓指数 <strong>{summary.level}</strong></span>
-                <span>当日份额 <strong>{summary.lastFlow}</strong></span>
-                <span>当日金额 <strong>{summary.lastAmt}</strong></span>
+                <span>{summary.levelAsOfDate ? `${summary.levelAsOfDate} ` : ""}加仓指数 <strong>{summary.level}</strong></span>
+                <span>{summary.asOfDate ? `${summary.asOfDate} ` : ""}份额变化 <strong>{summary.lastFlow}</strong></span>
+                <span>{summary.asOfDate ? `${summary.asOfDate} ` : ""}净申赎金额 <strong>{summary.lastAmt}</strong></span>
               </div>
               {chartOption && (
                 <ReactECharts echarts={echartsCore} theme={CHART_THEME} option={chartOption} style={{ height: 260, width: "100%" }} notMerge lazyUpdate />
@@ -176,14 +201,34 @@ function EtfShareReviewPanel({ date }: { date: string }) {
 
           <details className="etf-share-method">
             <summary>
-              口径 · 指数映射覆盖 {data.coverage?.mapped_amount_pct ?? "--"}%（按成交额）· 未映射 {data.coverage?.unmapped_count ?? "--"} 只 · 剔除 {data.excluded?.count ?? 0} 条假跳变
+              口径 · 指数映射覆盖 {data.coverage?.mapped_amount_pct ?? "--"}%（按成交额）· 未映射 {data.coverage?.unmapped_count ?? "--"} 只 · 当日剔除 {excludedToday} 条假跳变{excludedTotal != null ? ` · 区间累计 ${excludedTotal} 条` : ""}
             </summary>
-            <p>份额 = Tushare fund_share（与沪深交易所官方报表逐只核对一致）；金额 = 日度份额变化 × 当日收盘价，逐日累加。</p>
-            <p>剔除：上市首日（募集份额不算申购）、份额折算（份额比 ≈ 价格反比）。跨缺档日不拼接，窗口含缺档即不计数。</p>
+            <p>份额 = Tushare fund_share / 沪深交易所官网口径（两源逐只核对一致；Tushare 当日未就绪时回退交易所官网直连）；金额 = 日度份额变化 × 当日收盘价，逐日累加。</p>
+            <p>剔除：上市首日（募集份额不算申购）、份额折算（份额比 ≈ 价格反比）。「当日剔除」只计最新完整交易日，「区间累计」为回填区间内的全部剔除。跨缺档日不拼接，窗口含缺档即不计数。</p>
             <p>份额变化是所有投资者申赎的合计，名单只是 2025 年报的历史标签，不能证明任何机构当日交易。仅供内部复盘。</p>
           </details>
         </div>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return (
+      <section id="etf-share-review" className="etf-share-panel is-embedded" aria-label="ETF份额复盘">
+        <p className="etf-share-meta">{meta}</p>
+        {content}
+      </section>
+    );
+  }
+  return (
+    <section id="etf-share-review" className="market-heat-panel etf-share-panel" aria-label="ETF份额复盘">
+      <div className="market-heat-panel-head compact">
+        <div>
+          <h2>ETF 份额复盘 · 按跟踪指数归并</h2>
+          <p>{meta}</p>
+        </div>
+      </div>
+      {content}
     </section>
   );
 }

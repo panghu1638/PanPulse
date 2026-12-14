@@ -33,6 +33,8 @@ export interface LiveLimitPools {
    * 新旧对照条的锚点——9:25 切日池归属跳变时它保持稳定 */
   prevTradeDate: string;
   fetchedAt: string | null;
+  /** 单调递增拉取序号（同分钟双刷仍可驱动依赖副作用） */
+  fetchSeq?: number;
   loading: boolean;
   error: string;
   /** 池真属今天且在交易窗口：桶徽章/定格 live 口径的开关 */
@@ -95,6 +97,7 @@ export function useLiveLimitPools(
         poolTradeDate: bundle.trade_date || "",
         prevTradeDate: bundle.prev_trade_date || "",
         fetchedAt: dayjs().format("HH:mm"),
+        fetchSeq: generation,
         loading: false,
         error: "",
         isLiveToday: false,

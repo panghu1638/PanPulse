@@ -58,13 +58,17 @@ export interface LinkageBoardContext {
   onOpenStock: (symbol: string, name: string) => void;
 }
 
-export function useLinkageFundRadar(date: string) {
+export function useLinkageFundRadar(date: string, enabled = true) {
   const [data, setData] = useState<LinkageFundRadarResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState("");
   const requestedDateRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (!enabled || !date) {
+      setLoading(false);
+      return;
+    }
     let alive = true;
     setLoading(true);
     setError("");
@@ -85,7 +89,7 @@ export function useLinkageFundRadar(date: string) {
     return () => {
       alive = false;
     };
-  }, [date]);
+  }, [date, enabled]);
 
   // 行内展开个股三层：requestedDate 对齐主请求，个股层闸门 fail-closed 在后端不变
   const loadStocks = useCallback(

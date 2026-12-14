@@ -125,6 +125,20 @@ export async function resolveDemoGet<T>(rawUrl: string): Promise<T> {
     return resolveHit<T>(hit);
   }
 
+  // 2b. 多空制衡力场按 mode 区分 full / intraday_delta 快照键
+  if (pathname === "/api/stocks/market/sector-balance-timeline") {
+    const mode = searchParams.get("mode");
+    if (mode === "intraday_delta") {
+      const deltaKey = `${pathname}?mode=intraday_delta`;
+      if (Object.prototype.hasOwnProperty.call(routes, deltaKey)) {
+        return resolveHit<T>(routes[deltaKey]);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(routes, pathname)) {
+      return resolveHit<T>(routes[pathname]);
+    }
+  }
+
   // 3. 特殊动态查询过滤：复盘列表按 symbol 筛选
   if (pathname === "/api/reviews" && Object.prototype.hasOwnProperty.call(routes, "/api/reviews")) {
     const symbol = (searchParams.get("symbol") || "").trim();
@@ -158,6 +172,11 @@ export async function resolveDemoGet<T>(rawUrl: string): Promise<T> {
   const picksMatch = pathname.match(/^\/api\/screeners\/(\d+)\/picks$/);
   if (picksMatch && !Object.prototype.hasOwnProperty.call(routes, pathname)) {
     return [] as T;
+  }
+
+  // 5b. 选股器实证法庭快照列表缺失时安全空列表兜底
+  if (pathname === "/api/screeners/court/snapshots" && !Object.prototype.hasOwnProperty.call(routes, pathname)) {
+    return { items: [] } as T;
   }
 
   // 6. 去掉 date / days / limit 等查询参数后的纯路径匹配
