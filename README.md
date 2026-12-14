@@ -1,5 +1,5 @@
 <p align="center">
-  <img width="1200" alt="PanPulse（盘脉）· A 股复盘与交易决策工作台" src="docs/assets/readme/banner.png" />
+  <img width="1200" alt="PanPulse · A 股复盘与交易决策工作台" src="docs/assets/readme/banner.png" />
 </p>
 
 <p align="left">
@@ -14,7 +14,7 @@
 
 ## 项目简介
 
-**PanPulse（盘脉 · A 股复盘与交易决策工作台）** 是一套本地优先的 A 股盘面研究、盘中观察与盘后复盘系统。它将完整的交易决策闭环收敛到一个 Web 工作台中：
+**PanPulse（A 股复盘与交易决策工作台）** 是一套本地优先的 A 股盘面研究、盘中观察与盘后复盘系统。它将完整的交易决策闭环收敛到一个 Web 工作台中：
 
 **市场环境与涨跌宽度 → 盘面判词与主线强弱 → 盘中节奏与自选盯单 → 个股分时 / 日K / 量价 → 交易逻辑与反证 → IF-THEN 预案与风控纪律。**
 
