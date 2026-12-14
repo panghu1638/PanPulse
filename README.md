@@ -34,73 +34,47 @@
 
 点击下方任意截图或动图，即可直接打开对应的在线演示页面交互体验。
 
+> **数据说明**：以下预览基于配置 `TUSHARE_TOKEN` 后的完整行情与历史归档数据采集（个人持仓、复盘池与账户风控均为虚构脱敏示例）；未配置 Token 同样可开箱使用免费公开行情、盘中节奏、个股复盘与财经快讯核心能力。
+
 ### 工作台全景导览（交互动图）
 
 <p align="center">
   <a href="https://panghu1638.github.io/PanPulse/">
-    <img width="1200" alt="工作台全景交互演示：在盘面总览、个股复盘与财经快讯之间切换浏览" src="docs/assets/readme/workbench-tour.gif" />
+    <img width="1200" alt="工作台全景交互演示：在盘面总览、盘中节奏、个股复盘与财经快讯四大核心模块之间切换浏览" src="docs/assets/readme/workbench-tour.gif" />
   </a>
 </p>
 
-<p align="center"><sub>一套统一导航串联盘面总览、盘中节奏、盘中盯单、个股复盘、选股跟踪、打新底仓与财经快讯七大模块。</sub></p>
+<p align="center"><sub>一套统一导航串联盘面总览、盘中节奏、个股复盘与财经快讯等核心工作区，形成盘前—盘中—盘后完整决策闭环。</sub></p>
 
-### 盘面总览与大盘判词
+### 盘面总览 · 大盘战术 HUD 与多空制衡回放（交互动图）
 
 <p align="center">
   <a href="https://panghu1638.github.io/PanPulse/">
-    <img width="1200" alt="盘面总览与大盘判词界面：展示情绪相位判词、仓位门槛、今日作战单与盘面数据" src="docs/assets/readme/market-overview.png" />
+    <img width="1200" alt="盘面总览与多空制衡回放动图：顶部大盘战术 HUD 下拉至完整多空制衡气泡力场，点击播放回放 09:30 至 15:00 板块资金演变" src="docs/assets/readme/market-overview.gif" />
   </a>
 </p>
 
-<p align="center"><sub>汇总市场情绪相位、仓位门槛、做/不做纪律清单、涨停梯队、主线决策与龙虎榜入口，帮助盘后先定大势再看个股。</sub></p>
+<p align="center"><sub>顶部大盘战术 HUD 汇总情绪相位、仓位闸门、风险锚点与作战单；下方多空制衡力场支持 26 档分时回放，动态观察板块资金拉锯、峰值回落环与右侧成分股量比。</sub></p>
 
-### 个股复盘 · 分时 / 日 K 与交易纪律
-
-<p align="center">
-  <a href="https://panghu1638.github.io/PanPulse/?view=today&symbol=300750">
-    <img width="1200" alt="个股复盘工作区：分时红绿量能图、日K主图、交易纪律校验与持仓风控四件事" src="docs/assets/readme/stock-kline.png" />
-  </a>
-</p>
-
-<p align="center"><sub>同屏联动分时博弈曲线、日 K 量价结构与交易纪律卡，自动测算单票仓位上限、防守价与预计止损金额。</sub></p>
-
-<p align="center">
-  <a href="https://panghu1638.github.io/PanPulse/?view=today&symbol=300750">
-    <img width="1200" alt="个股复盘多标的切换动图：在复盘池示例标的间切换查看K线与决策预案" src="docs/assets/readme/stock-review-flow.gif" />
-  </a>
-</p>
-
-<p align="center"><sub>支持复盘池标的快速切换，联动展示逻辑依据、反证条件、强/平/弱三态 IF-THEN 次日预案。</sub></p>
-
-### 市场风控状态与每日备忘
-
-<p align="center">
-  <a href="https://panghu1638.github.io/PanPulse/?view=today">
-    <img width="1200" alt="市场风控状态、今日备忘录与次日交易建议驾驶舱" src="docs/assets/readme/stock-review.png" />
-  </a>
-</p>
-
-<p align="center"><sub>将市场阶段风控、今日复盘备忘与次日行动清单并排呈现，新开仓受纪律闸门统一约束。</sub></p>
-
-### 盘中盯单与板块龙头雷达
-
-<p align="center">
-  <a href="https://panghu1638.github.io/PanPulse/watch/">
-    <img width="1200" alt="盘中盯单界面：自选股实时量比委比主力净流入与当日板块龙头封单排行" src="docs/assets/readme/watchlist-monitor.png" />
-  </a>
-</p>
-
-<p align="center"><sub>监控自选标的的涨幅、均差、量比、委比、主力净流入与信号灯，并同步聚合当日领涨板块龙头与封单强度。</sub></p>
-
-### 盘中节奏全景
+### 盘中节奏全景 · 副屏精简浏览（交互动图）
 
 <p align="center">
   <a href="https://panghu1638.github.io/PanPulse/intraday/">
-    <img width="1200" alt="盘中节奏全景：三大指数分时微缩曲线、涨跌停炸板率、连板高度与盘中纪律" src="docs/assets/readme/intraday-rhythm.png" />
+    <img width="1200" alt="盘中节奏全景副屏精简全页浏览动图：五大指数分时、09:25 竞价留档、全天情绪心跳、板块涨停定格、全天资金分层曲线与盘中多空制衡" src="docs/assets/readme/intraday-rhythm.gif" />
   </a>
 </p>
 
-<p align="center"><sub>集中追踪上证/深证/创业板分时走势、涨停/炸板/跌停情绪温度、连板梯队与盘中操作纪律。</sub></p>
+<p align="center"><sub>一屏依次涵盖五大指数分时、09:25 竞价留档、全天情绪心跳柱图、板块涨停/炸板/跌停定格、全天资金分层曲线与盘中多空制衡特别版。</sub></p>
+
+### 个股复盘 · 日 K 量价结构与交易纪律
+
+<p align="center">
+  <a href="https://panghu1638.github.io/PanPulse/?view=today&symbol=300750">
+    <img width="1200" alt="个股复盘工作区：待审复盘池、日K波段风控主图与交易纪律闸门自动校验" src="docs/assets/readme/stock-kline.png" />
+  </a>
+</p>
+
+<p align="center"><sub>三栏同屏联动复盘池、日 K 量价波段风控主图与交易纪律卡，结合服务端情绪仓位闸自动校验单票仓位上限、防守价与预计止损金额。</sub></p>
 
 ### 财经快讯与今日线索
 
@@ -110,7 +84,7 @@
   </a>
 </p>
 
-<p align="center"><sub>按主题线索聚合重点电报快讯，支持按时间窗、故事章节 / 电报流视图切换与关键词即时检索。</sub></p>
+<p align="center"><sub>按主题线索聚合多源重点财经电报，支持按时间窗、故事章节 / 电报流视图切换与关键词即时检索。</sub></p>
 
 ---
 
