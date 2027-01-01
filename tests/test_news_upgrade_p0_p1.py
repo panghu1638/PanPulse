@@ -620,3 +620,40 @@ def test_incremental_pagination_keeps_shared_t0_seq_group_intact(isolated_upgrad
     assert len(parent_ids) == 3
     assert page["latest_seq"] == t0_seq
 
+    # Round-2 Codex P1 回归：快照形成后再并发写入更新的 T0 公告（id > snap_seq），
+    # 沿用旧快照调用 get_news 时 attach_t0_filings 不得跨过 snap_seq 抬高游标越界
+    news_api.ingest_news_items(
+        [
+            {
+                "source": "巨潮公告",
+                "source_item_id": "cninfo-tie-future-after-snap",
+                "title": "[科德教育] 补充进展公告",
+                "detail": "科德教育补充重大合同进展",
+                "url": "https://static.cninfo.com.cn/finalpage/tie2.PDF",
+                "pub_date": f"{today_iso} 09:58:00",
+                "timestamp": t0 + 1080_000,
+                "importance_level": 1,
+                "source_tier": "T0",
+                "stock_hits": [{"ts_code": "300192.SZ", "name": "科德教育"}],
+            }
+        ],
+        now_ms=t0 + 1081_000,
+    )
+    newer_t0_seq = news_api._current_db_max_seq()
+    assert newer_t0_seq > snap_seq
+    with mock.patch.object(news_api, "_get_full_pool_snapshot", return_value={
+        "items": snap_items,
+        "sources": ["财联社电报", "巨潮公告"],
+        "errors": [],
+        "updated_at": f"{today_iso} 09:55:00",
+        "latest_seq": snap_seq,
+        "latest_t0_seq": snap_t0,
+        "source_health": {},
+    }):
+        bounded_page = news_api.get_news(range_key="today", since_seq=cursor0, limit=2, enrich_quotes=False)
+    assert bounded_page["latest_seq"] == snap_seq
+    assert all(
+        all(int(f["id"]) <= snap_seq for f in (it.get("t0_filings") or []))
+        for it in bounded_page["items"]
+    )
+

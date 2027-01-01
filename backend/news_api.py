@@ -2590,6 +2590,7 @@ def attach_t0_filings(
     items: list[dict],
     *,
     upper_ms: float | None = None,
+    max_id: int | None = None,
     max_per_item: int = 2,
 ) -> list[dict]:
     """2026-12-20 P0：将巨潮 T0 法定公告单次批量挂载到对应个股电报/故事卡片下（零 N+1）。
@@ -2634,13 +2635,17 @@ def attach_t0_filings(
                         " AND (CASE WHEN ni.first_seen > 0 THEN ni.first_seen ELSE ni.timestamp END) <= ?"
                     )
                     params.extend([float(upper_ms), float(upper_ms)])
+                max_id_clause = ""
+                if max_id is not None and max_id > 0:
+                    max_id_clause = " AND ni.id <= ?"
+                    params.append(int(max_id))
                 rows = conn.execute(
                     f"""SELECT l.symbol, l.name AS link_name, ni.*
                         FROM news_stock_links l
                         JOIN news_items ni ON ni.id = l.news_id
                         WHERE ni.source_tier = 'T0'
                           AND l.symbol IN ({placeholders})
-                          AND ni.timestamp >= ?{upper_clause}
+                          AND ni.timestamp >= ?{upper_clause}{max_id_clause}
                         ORDER BY ni.importance_level DESC, ni.timestamp DESC, ni.id DESC""",
                     params,
                 ).fetchall()
@@ -2885,8 +2890,12 @@ def get_news(
             latest_t0_seq = int(snapshot.get("latest_t0_seq") or 0)
         else:
             latest_t0_seq = 0 if _use_legacy_history_store() else _current_db_max_t0_seq()
+        t0_bound = latest_seq if latest_seq > 0 else None
         if latest_t0_seq > cursor:
-            all_candidates = attach_t0_filings(attach_stock_hits([dict(item) for item in filtered]))
+            all_candidates = attach_t0_filings(
+                attach_stock_hits([dict(item) for item in filtered]),
+                max_id=t0_bound,
+            )
             delta_all = [
                 it for it in all_candidates
                 if int(it.get("seq") or it.get("id") or 0) > cursor
@@ -2896,7 +2905,7 @@ def get_news(
                 dict(item) for item in filtered
                 if int(item.get("seq") or item.get("id") or 0) > cursor
             ]
-            delta_all = attach_t0_filings(attach_stock_hits(raw_delta))
+            delta_all = attach_t0_filings(attach_stock_hits(raw_delta), max_id=t0_bound)
 
         # 若增量条数超 cap，按 seq 升序取最早 cap 条并完整带上边界同 seq 组
         # （同一条 T0 公告挂多张父卡时共享同一 seq，不可在组内腰斩导致下一页 seq > cursor 永久跳过）
@@ -2918,7 +2927,10 @@ def get_news(
             resp_latest_seq = max(latest_seq, cursor)
     else:
         candidates = [dict(item) for item in filtered[:cap]]
-        page_items = attach_t0_filings(attach_stock_hits(candidates))
+        page_items = attach_t0_filings(
+            attach_stock_hits(candidates),
+            max_id=latest_seq if latest_seq > 0 else None,
+        )
 
     enriched = attach_canonical_entities(attach_board_hits(page_items))
     quote_date = ""
