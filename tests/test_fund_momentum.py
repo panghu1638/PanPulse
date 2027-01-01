@@ -178,6 +178,10 @@ class ClassifyFundMomentumTest(unittest.TestCase):
         ]
         result = fm.classify_fund_momentum(series, WEAK_1100, now=at("10:20"))
         self.assertEqual(result["stage"], "outflow")
+        # 2026-12-16 回归：由正转负不再输出 >100% 畸变回吐百分比，改报回落亿元（与飞书/前端一致）
+        self.assertIsNone(result["giveback_pct"])
+        self.assertTrue(any("峰值至今回落 60.0亿" in r for r in result["reasons"]))
+        self.assertFalse(any("自峰值回吐" in r for r in result["reasons"]))
         self.assertEqual(result["trigger_bucket"], "10:20")
 
     def test_asof_excludes_future_buckets(self):

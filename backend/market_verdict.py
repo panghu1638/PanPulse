@@ -30,6 +30,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from cache_utils import SingleFlight, post_close_ttl
 from config import DB_PATH
 from db import get_conn as db_get_conn
 import scheduler_health  # P0-4：调度链健康账本（静默失败可观测）
@@ -71,6 +72,7 @@ _EXTRA_PULSE_COLUMNS = {
 
 _verdict_cache: dict[str, tuple[float, dict]] = {}
 _verdict_cache_lock = threading.Lock()
+_verdict_flight = SingleFlight()
 
 
 def invalidate_verdict_cache(trade_date: str | None = None) -> None:
@@ -964,16 +966,55 @@ def persist_live_verdict(overview: dict) -> dict | None:
 
 # ---------------- 对外 API ----------------
 
+def _verdict_cache_get(
+    cache_key: str, trade_date: str, in_intraday_window: bool, now_sh: datetime,
+) -> dict | None:
+    with _verdict_cache_lock:
+        cached = _verdict_cache.get(cache_key)
+    if not cached:
+        return None
+    ts, payload = cached
+    ttl = post_close_ttl(
+        trade_date,
+        live_ttl=_VERDICT_CACHE_TTL_SECONDS,
+        archive_ready=(not in_intraday_window and not bool(payload.get("is_preview"))),
+        now=now_sh,
+    )
+    if time.monotonic() - ts < ttl:
+        return payload
+    return None
+
+
 def get_market_verdict(date_iso: str | None = None) -> dict:
     """大盘判词总览：两层判词 + 解锁条件 + 姿态战绩 + 相位迁移统计。"""
     import tushare_client as tc
 
     compact = tc.resolve_trade_date(date_iso)
     trade_date = tc._format_date(compact)
-    with _verdict_cache_lock:
-        cached = _verdict_cache.get(trade_date)
-    if cached and time.monotonic() - cached[0] < _VERDICT_CACHE_TTL_SECONDS:
-        return cached[1]
+    now_sh = datetime.now(ZoneInfo("Asia/Shanghai"))
+    in_intraday_window = (
+        trade_date == now_sh.date().isoformat()
+        and 9 * 60 + 15 <= (now_sh.hour * 60 + now_sh.minute) < 15 * 60 + 15
+    )
+    hit = _verdict_cache_get(trade_date, trade_date, in_intraday_window, now_sh)
+    if hit is not None:
+        return hit
+
+    return _verdict_flight.do(
+        trade_date,
+        lambda: _build_market_verdict_cached(date_iso, trade_date, in_intraday_window),
+    )
+
+
+def _build_market_verdict_cached(
+    date_iso: str | None, trade_date: str, in_intraday_window: bool,
+) -> dict:
+    import tushare_client as tc
+
+    now_sh = datetime.now(ZoneInfo("Asia/Shanghai"))
+    hit = _verdict_cache_get(trade_date, trade_date, in_intraday_window, now_sh)
+    if hit is not None:
+        return hit
 
     overview = tc.get_market_overview_resilient(date_iso)
     verdict = persist_live_verdict(overview)

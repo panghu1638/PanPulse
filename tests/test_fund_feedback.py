@@ -309,6 +309,16 @@ class ClassifyFundFeedbackTest(unittest.TestCase):
         self.assertEqual(result["stage"], "unavailable")
         self.assertTrue(result["gaps"])
 
+    def test_small_peak_outflow_giveback_pct_is_none(self):
+        # 2026-12-16 实盘：09:30 微脉冲 +19.31 → 10:30 -150.04 不得返回 giveback_pct=877.0
+        result = ff.classify_fund_feedback(
+            [("09:30", 19.31), ("09:40", -26.75), ("10:30", -150.04)],
+            indexes(),
+            now=at("10:30"),
+        )
+        self.assertEqual(result["stage"], "none")
+        self.assertIsNone(result["giveback_pct"])
+
     def test_single_point_series_does_not_crash(self):
         result = ff.classify_fund_feedback(
             [("10:20", 80.0)],

@@ -3,15 +3,16 @@
 import { memo, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { getStockIntraday } from "@/lib/api";
-import { buildTickerItems, isFlashItem, tickerTime } from "@/lib/newsTicker";
-import type { NewsItem, NewsStockHit, NewsBoardHit, StockIntraday } from "@/types";
-
-const SOURCE_COLORS: Record<string, string> = {
-  "财联社电报": "#c0392b",
-  "金十数据": "#d4a017",
-  "华尔街见闻": "#2980b9",
-  "东方财富": "#7d3c98",
-};
+import {
+  buildTickerItems,
+  formatCorroborationBadge,
+  formatStockChipMeta,
+  isBreakingItem,
+  isFlashItem,
+  sourceColorOf,
+  tickerTime,
+} from "@/lib/newsTicker";
+import type { NewsItem, NewsStockHit, NewsBoardHit, NewsT0Filing, StockIntraday } from "@/types";
 
 /** 悬浮分时微图：250ms 防抖懒加载，数据按标的缓存一次（微图只看形状，不追秒级新鲜度） */
 const trendCache = new Map<string, StockIntraday>();
@@ -25,15 +26,19 @@ function trendSummary(trend: StockIntraday): { pct: number | null; up: boolean }
 
 function TickerStockTag({
   hit,
+  referenceDate,
   onPickStock,
 }: {
   hit: NewsStockHit;
+  referenceDate?: string;
   onPickStock?: (tsCode: string, name: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [trend, setTrend] = useState<StockIntraday | null>(null);
   const [loadError, setLoadError] = useState(false);
   const hoverTimer = useRef<number | null>(null);
+
+  const meta = formatStockChipMeta(hit, referenceDate);
 
   const onEnter = () => {
     if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
@@ -81,6 +86,13 @@ function TickerStockTag({
       .join(" ");
   }
 
+  const chipTitle = [
+    `${hit.name}（${hit.ts_code}）`,
+    meta.pctText ? `涨跌 ${meta.pctText}${meta.staleDateLabel ? `（${meta.staleDateLabel}收盘）` : ""}` : "",
+    meta.streakLabel ? `身位 ${meta.streakLabel}` : "",
+    "点击进个股复盘 · 悬停看分时",
+  ].filter(Boolean).join(" · ");
+
   return (
     <span className="ticker-stock-wrap">
       <button
@@ -92,9 +104,16 @@ function TickerStockTag({
           event.stopPropagation();
           onPickStock?.(hit.ts_code, hit.name);
         }}
-        title={`${hit.name}（${hit.ts_code}）· 点击进个股复盘 · 悬停看分时`}
+        title={chipTitle}
       >
-        {hit.name} ↗
+        <span>{hit.name}</span>
+        {meta.pctText && (
+          <span className={`news-stock-pct is-${meta.pctTone}`}>{meta.pctText}</span>
+        )}
+        {meta.streakLabel && (
+          <span className="news-stock-streak">{meta.streakLabel}</span>
+        )}
+        <span>↗</span>
       </button>
       {open && (
         <span className="news-trend-pop" role="tooltip">
@@ -125,44 +144,113 @@ function TickerStockTag({
   );
 }
 
+function TickerT0Filings({ filings }: { filings: NewsT0Filing[] }) {
+  return (
+    <div className="news-t0-filings news-t0-filings-ticker" aria-label="关联巨潮法定公告">
+      {filings.map((filing) => (
+        <div key={filing.id} className="news-t0-row">
+          <span className="news-t0-badge">T0公告实锤</span>
+          <span className="news-t0-time">{filing.pub_date ? filing.pub_date.slice(5, 16) : ""}</span>
+          {(filing.risk_tags?.length ?? 0) > 0 && (
+            <span className="news-t0-risk">{filing.risk_tags![0]}</span>
+          )}
+          <span className="news-t0-title" title={filing.detail || filing.title}>{filing.title}</span>
+          {filing.url && (
+            <a
+              href={filing.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="news-t0-link"
+              onClick={(e) => e.stopPropagation()}
+            >
+              公告 PDF ↗
+            </a>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function NewsTickerViewInner({
   items,
   sources,
+  referenceDate,
   onPickStock,
   onPickSector,
 }: {
   items: NewsItem[];
   sources: string[];
+  referenceDate?: string;
   onPickStock?: (tsCode: string, name: string) => void;
   /** 板块片点击：主页同页直达判词工作台（选中板块并滚到 #decision-workbench） */
   onPickSector?: (sector: string, family?: string | null) => void;
 }) {
   const [sourceFilter, setSourceFilter] = useState<string | null>(null);
   const [flashOnly, setFlashOnly] = useState(false);
+  const [t0Only, setT0Only] = useState(false);
+  const [corroboratedOnly, setCorroboratedOnly] = useState(false);
+  const [stocksOnly, setStocksOnly] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(250);
+  const [expandedRows, setExpandedRows] = useState<Record<string, boolean>>({});
 
   const rows = useMemo(
-    () => buildTickerItems(items, sourceFilter, flashOnly),
-    [items, sourceFilter, flashOnly],
+    () => buildTickerItems(items, sourceFilter, flashOnly, { t0Only, corroboratedOnly, stocksOnly }),
+    [items, sourceFilter, flashOnly, t0Only, corroboratedOnly, stocksOnly],
   );
   const visibleRows = useMemo(
     () => rows.slice(0, visibleLimit),
     [rows, visibleLimit],
   );
   const hiddenCount = rows.length - visibleRows.length;
+  const hasAnyQuickFilter = Boolean(sourceFilter || flashOnly || t0Only || corroboratedOnly || stocksOnly);
+
+  const toggleRow = (rowKey: string) => {
+    setExpandedRows((prev) => ({ ...prev, [rowKey]: !prev[rowKey] }));
+  };
 
   return (
     <div className="news-ticker">
       <div className="news-ticker-toolbar">
-        <button
-          type="button"
-          className={`news-ticker-chip ${flashOnly ? "active" : ""}`}
-          aria-pressed={flashOnly}
-          onClick={() => setFlashOnly((v) => !v)}
-          title="只看命中强信号词（降息/关税/涨停等）的红字电报"
-        >
-          只看红字
-        </button>
+        <span className="news-ticker-quick" role="group" aria-label="实战快筛">
+          <button
+            type="button"
+            className={`news-ticker-chip ${flashOnly ? "active" : ""}`}
+            aria-pressed={flashOnly}
+            onClick={() => setFlashOnly((v) => !v)}
+            title="只看原生红标重要快讯或命中强信号词的电报"
+          >
+            只看红字
+          </button>
+          <button
+            type="button"
+            className={`news-ticker-chip ${t0Only ? "active" : ""}`}
+            aria-pressed={t0Only}
+            onClick={() => setT0Only((v) => !v)}
+            title="只看巨潮法定公告及已挂载 T0 实锤的快讯"
+          >
+            仅看T0公告
+          </button>
+          <button
+            type="button"
+            className={`news-ticker-chip ${corroboratedOnly ? "active" : ""}`}
+            aria-pressed={corroboratedOnly}
+            onClick={() => setCorroboratedOnly((v) => !v)}
+            title="只看 2 家及以上独立信源交叉印证的事件"
+          >
+            仅看多源印证
+          </button>
+          <button
+            type="button"
+            className={`news-ticker-chip ${stocksOnly ? "active" : ""}`}
+            aria-pressed={stocksOnly}
+            onClick={() => setStocksOnly((v) => !v)}
+            title="只看直接点名 A 股标的的快讯"
+          >
+            仅看关联个股
+          </button>
+        </span>
+        <span className="news-ticker-divider" aria-hidden="true" />
         <span className="news-ticker-sources" role="group" aria-label="按来源筛选">
           <button
             type="button"
@@ -182,27 +270,70 @@ function NewsTickerViewInner({
             </button>
           ))}
         </span>
+        {hasAnyQuickFilter && (
+          <span className="news-ticker-match-count">
+            {rows.length} / {items.length} 条
+          </span>
+        )}
       </div>
       <div className="news-ticker-list">
+        {visibleRows.length === 0 && (
+          <div className="news-empty">当前筛选条件下暂无电报</div>
+        )}
         {visibleRows.map((item) => {
+          const rowKey = `${item.id ?? ""}-${item.source}-${item.timestamp}-${item.title}`;
           const flash = isFlashItem(item);
-          const color = SOURCE_COLORS[item.source] || "#666";
+          const breaking = isBreakingItem(item);
+          const color = sourceColorOf(item.source);
+          const corr = formatCorroborationBadge(item);
+          const displayDetail = item.detail || item.provenance || "";
+          const canExpand = Boolean(displayDetail || item.url || (item.corroborating_sources?.length ?? 0) >= 2);
+          const isExpanded = Boolean(expandedRows[rowKey]);
+          const riskTag = item.risk_tags?.[0];
           return (
-            <article key={`${item.source}-${item.timestamp}-${item.title}`} className={`news-ticker-row ${flash ? "is-flash" : ""}`}>
+            <article
+              key={rowKey}
+              className={`news-ticker-row ${flash ? "is-flash" : ""} ${canExpand ? "is-expandable" : ""} ${isExpanded ? "is-expanded" : ""}`}
+              onClick={() => canExpand && toggleRow(rowKey)}
+            >
               <time className="news-ticker-time">{tickerTime(item.pub_date)}</time>
               <span className="news-ticker-source">
                 <i className="news-dot" style={{ background: color }} />
                 {item.source}
               </span>
-              {(item.corroborating_sources?.length ?? 0) >= 2 && (
-                <span
-                  className="news-corroborate-badge"
-                  title={`多源印证：${item.corroborating_sources!.join(" / ")}`}
-                >
-                  {item.corroborating_sources!.length}源印证
+              {item.source_tier === "T0" && (
+                <span className="news-t0-badge">T0实锤</span>
+              )}
+              {breaking && (
+                <span className="news-breaking-badge">特级突发</span>
+              )}
+              {riskTag && (
+                <span className="news-t0-risk" title={`风险标签：${item.risk_tags!.join(" / ")}`}>
+                  {riskTag}
                 </span>
               )}
-              <p className={`news-ticker-title ${flash ? "is-flash" : ""}`}>{item.title}</p>
+              {corr && (
+                <span className="news-corroborate-badge" title={corr.title}>
+                  {corr.label}
+                </span>
+              )}
+              <p className={`news-ticker-title ${flash ? "is-flash" : ""}`}>
+                {item.title}
+                {displayDetail && !isExpanded && (
+                  <span className="news-ticker-more-hint" aria-hidden="true"> · 详情</span>
+                )}
+                {item.source_tier === "T0" && item.url && (
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="news-t0-link news-t0-inline-link"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    公告 PDF ↗
+                  </a>
+                )}
+              </p>
               {(item.board_hits?.length ?? 0) > 0 && (
                 <span className="news-ticker-hits">
                   {(item.board_hits ?? []).map((hit: NewsBoardHit) => (
@@ -227,9 +358,35 @@ function NewsTickerViewInner({
               {(item.stock_hits?.length ?? 0) > 0 && (
                 <span className="news-ticker-hits">
                   {(item.stock_hits ?? []).map((hit: NewsStockHit) => (
-                    <TickerStockTag key={hit.ts_code} hit={hit} onPickStock={onPickStock} />
+                    <TickerStockTag key={hit.ts_code} hit={hit} referenceDate={referenceDate} onPickStock={onPickStock} />
                   ))}
                 </span>
+              )}
+              {isExpanded && (
+                <div className="news-ticker-expand" onClick={(e) => e.stopPropagation()}>
+                  {displayDetail && <p className="news-ticker-expand-body">{displayDetail}</p>}
+                  <div className="news-ticker-expand-meta">
+                    <span className="news-category-tag">{item.category}</span>
+                    {(item.corroborating_sources?.length ?? 0) >= 2 && (
+                      <span className="news-ticker-expand-sources">
+                        印证信源：{item.corroborating_sources!.join(" / ")}
+                      </span>
+                    )}
+                    {item.url && (
+                      <a
+                        href={item.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="news-t0-link"
+                      >
+                        {item.source_tier === "T0" ? "打开公告 PDF ↗" : "查看原文 ↗"}
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+              {(item.t0_filings?.length ?? 0) > 0 && (
+                <TickerT0Filings filings={item.t0_filings!} />
               )}
             </article>
           );

@@ -158,3 +158,45 @@ describe("双替补链（2026-10-20 拍板：bkzj + thsdk wencai 全市场四档
     expect(source).toContain("跨源台阶属口径差非资金异动");
   });
 });
+
+describe("反转五闸峰值回撤胶囊（2026-12-16 实盘防 877% 回归）", () => {
+  it("有效正峰回撤显示 0–100%，有效正峰翻负显示峰→转负，微峰或 >100% 畸变值隐藏", async () => {
+    const mod = await import("@/components/intraday/IntradayTierCurve");
+    const fmt = (
+      mod as unknown as {
+        formatReversalGivebackBadge: (m: {
+          giveback_pct?: number | null;
+          peak_net_yi?: number | null;
+          main_net_yi?: number | null;
+        }) => string | null;
+      }
+    ).formatReversalGivebackBadge;
+    expect(fmt({ giveback_pct: 18.4, peak_net_yi: 200, main_net_yi: 163.2 })).toBe("峰值回撤 18.4%");
+    expect(fmt({ giveback_pct: null, peak_net_yi: 143.4, main_net_yi: -1002.5 })).toBe("峰+143亿→转负-1003亿");
+    expect(fmt({ giveback_pct: null, peak_net_yi: 164.5, main_net_yi: -0.3 })).toBe("峰+165亿→转负-0.3亿");
+    // 2026-12-16 实盘：微弱正脉冲 +19.31 → -150.04（即使老缓存带 877.0 也拦截）
+    expect(fmt({ giveback_pct: 877.0, peak_net_yi: 19.31, main_net_yi: -150.04 })).toBeNull();
+    expect(fmt({ giveback_pct: null, peak_net_yi: 19.31, main_net_yi: -150.04 })).toBeNull();
+    expect(fmt({ giveback_pct: null, peak_net_yi: -17.4, main_net_yi: -935.9 })).toBeNull();
+  });
+});
+
+describe("THS 主源断供显性披露（2026-12-18 进化审）", () => {
+  it("读取 source_routing 的 thsdk 健康态与已落库缺档数，渲染断供横幅", () => {
+    expect(source).toContain('item.key === "thsdk"');
+    expect(source).toContain('thsdkRoute?.status === "unavailable"');
+    expect(source).toContain("missingTierRecorded");
+    expect(source).toContain("同花顺主源");
+    expect(source).toContain('role="status"');
+  });
+
+  it("独立容灾轨登记 bkzj/新浪，追加在 SERIES 之后且不跨源连线", async () => {
+    const mod = await import("@/components/intraday/IntradayTierCurve");
+    const fn = (mod as unknown as { isFallbackTierSource: (s: string | null | undefined) => boolean }).isFallbackTierSource;
+    expect(fn("sina_moneyflow_v1")).toBe(true);
+    expect(source).toContain("FALLBACK_TRACK_META");
+    expect(source).toContain("fallback_tier_totals");
+    expect(source).toContain("已自动切入");
+    expect(source).toContain("独立虚线不与 THS 连线");
+  });
+});

@@ -27,6 +27,15 @@ SEAL_DECAY_PEAK_MIN_YI = 0.5
 
 _DIRECTIONS = ("up", "down", "broken")
 
+
+def is_complete_bucket(bucket: dict[str, Any] | None) -> bool:
+    """三池方向（up / down / broken）均已落库才视为完整桶。
+
+    2026-12-22 线上复盘：三池按 direction 分三次事务写入，新桶开启瞬间若只落了 up，
+    读端把缺行 coerce 为 0 会造出「炸板归零/跌停归零」假象并触发假证伪与假解盘。
+    """
+    return isinstance(bucket, dict) and all(d in bucket for d in _DIRECTIONS)
+
 _CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS market_limit_snapshots (
   trade_date TEXT NOT NULL,

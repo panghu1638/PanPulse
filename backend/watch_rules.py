@@ -557,28 +557,33 @@ def build_rule_section(rules, rows, state, conn, ctx):
         logger.warning("watch_rule_persist_failed", exc_info=True)
 
     # feed 读落账（非本轮内存事件）：跨轮累积、id 供前端 lastMaxId 差分出声
-    names = {str(r.get("code") or ""): str(r.get("name") or "") for r in rows or []}
+    # 2026-12-21 进化审 Shape A：仅返回当前仍在自选(rows)内的事件，已移出自选的票不再留残影，
+    # 底层 rule_events 落账表保持完整供审计接口查询。
+    names = {str(r.get("code") or ""): str(r.get("name") or "") for r in rows or [] if r.get("code")}
+    active_codes = sorted(names.keys())
     feed: list[dict] = []
-    try:
-        for r in conn.execute(
-            "SELECT id, ts, code, rule_id, severity, fired_kind, detail "
-            "FROM rule_events WHERE trade_date = ? AND cooldown_state = 'fired' "
-            "ORDER BY id DESC LIMIT ?",
-            (trade_date, RULE_EVENTS_FEED_CAP),
-        ):
-            rule = rules_by_id.get(str(r["rule_id"])) or {}
-            feed.append({
-                "id": int(r["id"]), "ts": str(r["ts"]), "code": str(r["code"]),
-                "name": names.get(str(r["code"]), ""),
-                "rule_id": str(r["rule_id"]),
-                "rule_name": str(rule.get("name") or ""),
-                "severity": str(r["severity"]),
-                "direction": str(rule.get("direction") or "warn"),
-                "fired_kind": str(r["fired_kind"]),
-                "detail": str(r["detail"] or ""),
-            })
-    except Exception:
-        logger.warning("watch_rule_feed_read_failed", exc_info=True)
+    if active_codes:
+        try:
+            marks = ",".join("?" for _ in active_codes)
+            for r in conn.execute(
+                "SELECT id, ts, code, rule_id, severity, fired_kind, detail "
+                f"FROM rule_events WHERE trade_date = ? AND cooldown_state = 'fired' AND code IN ({marks}) "
+                "ORDER BY id DESC LIMIT ?",
+                (trade_date, *active_codes, RULE_EVENTS_FEED_CAP),
+            ):
+                rule = rules_by_id.get(str(r["rule_id"])) or {}
+                feed.append({
+                    "id": int(r["id"]), "ts": str(r["ts"]), "code": str(r["code"]),
+                    "name": names.get(str(r["code"]), ""),
+                    "rule_id": str(r["rule_id"]),
+                    "rule_name": str(rule.get("name") or ""),
+                    "severity": str(r["severity"]),
+                    "direction": str(rule.get("direction") or "warn"),
+                    "fired_kind": str(r["fired_kind"]),
+                    "detail": str(r["detail"] or ""),
+                })
+        except Exception:
+            logger.warning("watch_rule_feed_read_failed", exc_info=True)
 
     fired_today = suppressed_today = 0
     try:

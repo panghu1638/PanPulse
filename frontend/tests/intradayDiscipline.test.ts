@@ -99,11 +99,16 @@ describe("intraday discipline card", () => {
     expect(card).toContain('tone: "rose", always: true }');
   });
 
-  it("mounts above the auction preview window in the intraday page", () => {
+  it("mounts right below ConsoleHeaderStrip and above ticker/auction blocks in the intraday page", () => {
     expect(page).toContain('<IntradayDisciplineCard auction={data?.auction_snapshot} pageDate={date} />');
-    // 竞价窗渲染块必须在纪律卡之后（竞价时段纪律先入眼）
-    expect(page.indexOf("<IntradayDisciplineCard")).toBeLessThan(
-      page.indexOf("<AuctionPreviewPanel"),
-    );
+    const headerStripAt = page.indexOf("<ConsoleHeaderStrip");
+    const disciplineAt = page.indexOf("<IntradayDisciplineCard");
+    const tickerAt = page.indexOf("<IntradayLiveTickerBar");
+    const auctionAt = page.indexOf("<AuctionPreviewPanel");
+    // 2026-12-23 拍板方案 A：紧跟常驻条下方、总令条/竞价窗之前，防止再被挤到首屏底
+    expect(headerStripAt).toBeGreaterThan(-1);
+    expect(disciplineAt).toBeGreaterThan(headerStripAt);
+    expect(disciplineAt).toBeLessThan(tickerAt);
+    expect(disciplineAt).toBeLessThan(auctionAt);
   });
 });

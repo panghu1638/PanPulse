@@ -36,7 +36,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime, time as dt_time
+from datetime import datetime, time as dt_time, timedelta
 from zoneinfo import ZoneInfo
 
 import emhttp
@@ -55,6 +55,11 @@ _BUILD_LOCK_TIMEOUT = 10.0  # singleflight 等锁上限：超时回退占位/旧
 SPEED_THRESHOLD = 1.0       # 5分钟涨速 ±1% → 急拉/跳水
 SEAL_DECAY_THRESHOLD = 40.0    # 封单较当日峰值缩水 ≥40% → 封单衰减预警
 SEAL_PEAK_MIN_YI = 0.5         # 峰值 ≥0.5亿 才盯（对齐盘中节奏衰减榜门槛，小封单噪声不入榜）
+# 2026-12-15 拍板：首次炸板 0 延迟快报；二炸及以后须持续 ≥10s（10–20s 轮询窗）
+# 才出信号（单帧急砸距板 ≥1.5% 或破均价走核按钮快轨直出）；封单衰减同步走 ≥10s 持续确认
+ZHA_BAN_REPEAT_CONFIRM_SECONDS = 10.0
+ZHA_BAN_FAST_DROP_PCT = 1.5
+SEAL_DECAY_CONFIRM_SECONDS = 10.0
 
 _CODE_RE = re.compile(r"^\d{6}$")
 # 北交所代码前缀（43/83/87/88/920 段）：30% 涨跌幅与资金流/封单口径异于沪深，
@@ -116,6 +121,16 @@ _SEAL_PEAK_TRACK_CAP = 200
 # 当日涨跌停价（2026-11-08）：日内不变，盘口单帧失败时沿用，封板/炸板/跌停灯不抖
 _limit_prices: dict[str, dict] = {}   # code → {"limit_up": x, "limit_down": y}
 _limit_day: str = ""
+
+# 2026-12-15 拍板：分次炸板与封单衰减确认状态机（进程内共享，跨日清零；
+# 冷启动时由 hydrate_broken_episodes 从当日 market_limit_snapshots.direction='broken' 水化）
+_limit_alert_state: dict[str, dict] = {}
+_limit_alert_day: str = ""
+_limit_alert_hydrated_day: str = ""
+
+
+def _limit_alert_now() -> float:
+    return time.monotonic()
 
 # 盯单规则层会话内状态（2026-10-02 规则化 v1）：对齐 _seal_peaks 惯例——模块级
 # 单例、进程内共享；跨日整体重置由 reduce 的 state.day != trade_date 分支自清。
@@ -538,6 +553,202 @@ def record_limits(
         if limit_down is not None:
             known["limit_down"] = limit_down
         return dict(known)
+
+
+def reset_limit_alert_state() -> None:
+    """清空分次炸板与封单衰减状态机（供单测隔离使用）。"""
+    global _limit_alert_day, _limit_alert_hydrated_day
+    with _samples_lock:
+        _limit_alert_state.clear()
+        _limit_alert_day = ""
+        _limit_alert_hydrated_day = ""
+
+
+def hydrate_broken_episodes(today_iso: str) -> None:
+    """冷启动水化当日已炸板集合（2026-12-15 拍板）：盘中重启不把二炸失忆成首炸。"""
+    global _limit_alert_day, _limit_alert_hydrated_day
+    with _samples_lock:
+        if _limit_alert_hydrated_day == today_iso:
+            return
+    broken_codes: set[str] = set()
+    try:
+        with closing(get_conn()) as conn:
+            rows = conn.execute(
+                "SELECT symbols FROM market_limit_snapshots"
+                " WHERE trade_date=? AND direction='broken' AND symbols IS NOT NULL",
+                (today_iso,),
+            ).fetchall()
+        for (raw_symbols,) in rows:
+            try:
+                parsed = json.loads(raw_symbols or "[]")
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(parsed, list):
+                continue
+            for sym in parsed:
+                digits = re.sub(r"\D", "", str(sym or ""))
+                if len(digits) >= 6:
+                    broken_codes.add(digits[-6:])
+    except Exception:
+        logger.debug("hydrate_broken_episodes_failed day=%s", today_iso, exc_info=True)
+    with _samples_lock:
+        if _limit_alert_day != today_iso:
+            _limit_alert_day = today_iso
+            _limit_alert_state.clear()
+        for c in broken_codes:
+            st = _limit_alert_state.setdefault(c, {
+                "broken_episodes": 0,
+                "in_zha_ban": False,
+                "zha_ban_pending_since": None,
+                "seal_decay_pending_since": None,
+            })
+            if st["broken_episodes"] < 1:
+                st["broken_episodes"] = 1
+        _limit_alert_hydrated_day = today_iso
+
+
+def _is_book_sealed(
+    price: float | None, limit_up: float | None, book: dict | None,
+) -> bool:
+    """盘口同帧真封板机械硬闸（2026-12-15 拍板）：
+    除行情现价 >= 涨停价外，盘口自带 bid1_price / ask_vol / book_price 时须同时满足：
+    买一价在涨停价、卖五档无委卖、盘口同帧现价亦在涨停价——消灭 quotes 与 orderbook
+    跨秒撕裂把普通买一挂单冒充涨停封单误报 seal_decay。"""
+    if price is None or limit_up is None or price < limit_up - 1e-4:
+        return False
+    if not book:
+        return True
+    bid1 = _f(book.get("bid1_price"))
+    if bid1 is not None and bid1 < limit_up - 1e-4:
+        return False
+    ask_vol = _f(book.get("ask_vol"))
+    if ask_vol is not None and ask_vol > 0:
+        return False
+    book_price = _f(book.get("book_price"))
+    if book_price is not None and book_price < limit_up - 1e-4:
+        return False
+    return True
+
+
+def _is_book_already_resealed(limit_up: float | None, book: dict | None) -> bool:
+    """quotes 拍到开板价但数秒后盘口已真回封（买一=涨停价、卖量=0、盘口现价=涨停价）。"""
+    if limit_up is None or not book:
+        return False
+    bid1 = _f(book.get("bid1_price"))
+    ask_vol = _f(book.get("ask_vol"))
+    book_price = _f(book.get("book_price"))
+    return bool(
+        bid1 is not None and bid1 >= limit_up - 1e-4
+        and ask_vol is not None and ask_vol == 0
+        and book_price is not None and book_price >= limit_up - 1e-4
+    )
+
+
+def evaluate_limit_alert_state(
+    code: str,
+    today_iso: str,
+    *,
+    is_sealed: bool,
+    is_zha_ban: bool,
+    price: float | None,
+    limit_up: float | None,
+    avg_dev_pct: float | None,
+    seal_shrink_pct: float | None,
+    now_mono: float | None = None,
+) -> dict:
+    """推进单票涨停炸板/封单衰减确认状态机（2026-12-15 拍板）：
+    - 第 1 次炸板（broken_episodes == 0）：0 延迟立即确认；
+    - 第 2 次及以后炸板：须持续 ≥10s（10–20s 轮询窗）仍开板才确认；单帧距板回撤 ≥1.5%
+      或直接跌破分时均价（avg_dev_pct < 0）走快轨直出，防核按钮漏报；
+    - 封单衰减（seal_shrink_pct >= 40%）：持续 ≥10s 仍缩水才确认，滤掉回封爬坡与瞬时撤挂。
+    """
+    global _limit_alert_day
+    now = _limit_alert_now() if now_mono is None else float(now_mono)
+    with _samples_lock:
+        if _limit_alert_day != today_iso:
+            _limit_alert_day = today_iso
+            _limit_alert_state.clear()
+        st = _limit_alert_state.setdefault(code, {
+            "broken_episodes": 0,
+            "in_zha_ban": False,
+            "zha_ban_pending_since": None,
+            "seal_decay_pending_since": None,
+        })
+
+        zha_ban_confirmed = False
+        if is_zha_ban:
+            if st["in_zha_ban"]:
+                st["zha_ban_pending_since"] = None
+                zha_ban_confirmed = True
+            elif st["broken_episodes"] == 0:
+                st["broken_episodes"] = 1
+                st["in_zha_ban"] = True
+                st["zha_ban_pending_since"] = None
+                zha_ban_confirmed = True
+            else:
+                drop_pct = (
+                    (limit_up - price) / limit_up * 100.0
+                    if (limit_up is not None and price is not None and limit_up > 0)
+                    else 0.0
+                )
+                fast_track = (
+                    drop_pct >= ZHA_BAN_FAST_DROP_PCT
+                    or (avg_dev_pct is not None and avg_dev_pct < 0)
+                )
+                if fast_track:
+                    st["broken_episodes"] += 1
+                    st["in_zha_ban"] = True
+                    st["zha_ban_pending_since"] = None
+                    zha_ban_confirmed = True
+                elif st["zha_ban_pending_since"] is None:
+                    st["zha_ban_pending_since"] = now
+                    logger.info(
+                        "watch_zha_ban_repeat_pending code=%s next_episode=%d price=%.2f drop_pct=%.2f",
+                        code, st["broken_episodes"] + 1, price or 0.0, drop_pct,
+                    )
+                elif now - st["zha_ban_pending_since"] >= ZHA_BAN_REPEAT_CONFIRM_SECONDS:
+                    st["broken_episodes"] += 1
+                    st["in_zha_ban"] = True
+                    st["zha_ban_pending_since"] = None
+                    zha_ban_confirmed = True
+        else:
+            if st["zha_ban_pending_since"] is not None:
+                logger.info(
+                    "watch_zha_ban_repeat_filtered code=%s elapsed=%.1fs",
+                    code, now - st["zha_ban_pending_since"],
+                )
+                st["zha_ban_pending_since"] = None
+            if is_sealed and st["in_zha_ban"]:
+                st["in_zha_ban"] = False
+
+        raw_decay = bool(
+            is_sealed
+            and seal_shrink_pct is not None
+            and seal_shrink_pct >= SEAL_DECAY_THRESHOLD
+        )
+        seal_decay_confirmed = False
+        if raw_decay:
+            if st["seal_decay_pending_since"] is None:
+                st["seal_decay_pending_since"] = now
+                logger.info(
+                    "watch_seal_decay_pending code=%s shrink_pct=%.1f",
+                    code, seal_shrink_pct,
+                )
+            elif now - st["seal_decay_pending_since"] >= SEAL_DECAY_CONFIRM_SECONDS:
+                seal_decay_confirmed = True
+        else:
+            if st["seal_decay_pending_since"] is not None:
+                logger.info(
+                    "watch_seal_decay_filtered code=%s elapsed=%.1fs",
+                    code, now - st["seal_decay_pending_since"],
+                )
+                st["seal_decay_pending_since"] = None
+
+        return {
+            "zha_ban_confirmed": zha_ban_confirmed,
+            "zha_ban_episode": st["broken_episodes"],
+            "seal_decay_confirmed": seal_decay_confirmed,
+        }
 
 
 def _parse_bkzj_rows(payload: dict) -> list[dict]:
@@ -1215,14 +1426,36 @@ def list_watchlist() -> list[dict]:
 # 同步失败静默（记日志）——镜像不阻断自选主流程。
 
 _POOL_PRIORITY = "watch"
+_POOL_SYNC_START_MINUTE = 15 * 60 + 10   # 15:10 起（收盘定格后）
 
 
-def _pool_trade_date() -> str:
-    """复盘池记账日：≤ 今天的最近交易日（非交易日加自选入上一交易日池）。"""
+def _cleanup_auto_watch_rules(conn, code: str) -> None:
+    """移出自选时同事务清理该票自动盯单规则（流出规则 + 复盘同步规则），杜绝下轮快照前继续触发。"""
+    if not code or not _table_exists(conn, "watch_rules"):
+        return
+    conn.execute(
+        "DELETE FROM watch_rules WHERE code = ? AND (id LIKE 'auto:outflow:%' OR origin = 'review_sync')",
+        (code,),
+    )
+
+
+def _pool_trade_date(now: datetime | None = None) -> str:
+    """复盘池记账日：最近已收盘交易日（非交易日与交易日 15:10 前均回落上一收盘日）。
+
+    2026-12-21 进化审 Shape A：与个股复盘（按已发布收盘日）同源对齐；交易日 00:00–08:59
+    补跑窗与盘中尚未收盘，禁止把未开盘当日提前写入 review_pool。
+    """
     import tushare_client as tc
 
-    return tc._format_date(tc.resolve_calendar_trade_date(
-        datetime.now().astimezone().date().isoformat()))
+    cn_tz = ZoneInfo("Asia/Shanghai")
+    current = now if now is not None else datetime.now(cn_tz)
+    current = current.replace(tzinfo=cn_tz) if current.tzinfo is None else current.astimezone(cn_tz)
+    today_iso = current.date().isoformat()
+    latest_iso = tc._format_date(tc.resolve_calendar_trade_date(today_iso))
+    if latest_iso == today_iso and (current.hour * 60 + current.minute) < _POOL_SYNC_START_MINUTE:
+        prev_day_iso = (current.date() - timedelta(days=1)).isoformat()
+        latest_iso = tc._format_date(tc.resolve_calendar_trade_date(prev_day_iso))
+    return latest_iso
 
 
 def _mirror_to_pool_add(code: str, name: str) -> None:
@@ -1308,7 +1541,7 @@ def _mirror_to_pool_remove(code: str, *, include_in_progress: bool = False) -> i
             if not _table_exists(conn, "review_pool"):
                 return 0
             cursor = conn.execute(
-                f"DELETE FROM review_pool WHERE review_date=? AND symbol IN ({placeholders}) AND status IN {statuses}",
+                f"DELETE FROM review_pool WHERE review_date>=? AND symbol IN ({placeholders}) AND status IN {statuses}",
                 (date, *variants),
             )
             conn.commit()
@@ -1329,7 +1562,7 @@ def exit_holding_and_clean_pool(code: str, reason: str = "盘中盯单同步清�
     exited_count = 0
     removed_pool = 0
     removed_watch = False
-    with closing(get_conn()) as conn:
+    with _watch_write_lock, closing(get_conn()) as conn:
         _ensure_table(conn)
         holdings = _active_holding_rows(conn, clean_code)
         for h in holdings:
@@ -1373,10 +1606,11 @@ def exit_holding_and_clean_pool(code: str, reason: str = "盘中盯单同步清�
             )
             removed_pool = int(cur_p.rowcount or 0)
         cur_w = conn.execute("DELETE FROM watchlist_stocks WHERE code = ?", (clean_code,))
+        _cleanup_auto_watch_rules(conn, clean_code)
         removed_watch = bool(cur_w.rowcount and cur_w.rowcount > 0)
         conn.commit()
     with _snapshot_lock:
-        _snapshot_cache["at"] = 0.0
+        _snapshot_cache.update(at=0.0, payload=None)
     return {
         "ok": True,
         "code": clean_code,
@@ -1531,16 +1765,18 @@ def remove_watchlist_with_sync(
 ) -> dict | None:
     """移出盘中盯单并返回与个股复盘池/持仓的同步结果。"""
     clean_code = str(code or "").strip()
-    with closing(get_conn()) as conn:
+    with _watch_write_lock, closing(get_conn()) as conn:
         _ensure_table(conn)
         cursor = conn.execute("DELETE FROM watchlist_stocks WHERE code = ?", (clean_code,))
-        conn.commit()
         removed = cursor.rowcount > 0
+        if removed:
+            _cleanup_auto_watch_rules(conn, clean_code)
+        conn.commit()
         active_holdings = _active_holding_rows(conn, clean_code) if removed else []
     if not removed:
         return None
     with _snapshot_lock:
-        _snapshot_cache["at"] = 0.0
+        _snapshot_cache.update(at=0.0, payload=None)
     if exit_holding:
         res = exit_holding_and_clean_pool(clean_code)
         res["still_holding_in_reviews"] = False
@@ -1563,19 +1799,19 @@ def remove_watchlist_with_sync(
 
 
 def remove_watchlist(code: str) -> bool:
-    conn = get_conn()
-    _ensure_table(conn)
-    try:
-        cursor = conn.execute("DELETE FROM watchlist_stocks WHERE code = ?", (code,))
-        conn.commit()
+    clean_code = str(code or "").strip()
+    with _watch_write_lock, closing(get_conn()) as conn:
+        _ensure_table(conn)
+        cursor = conn.execute("DELETE FROM watchlist_stocks WHERE code = ?", (clean_code,))
         removed = cursor.rowcount > 0
-    finally:
-        conn.close()
+        if removed:
+            _cleanup_auto_watch_rules(conn, clean_code)
+        conn.commit()
     if removed:
         # 复盘池镜像（2026-10-09）：删自选同步删当日池 pending 镜像行
-        _mirror_to_pool_remove(code)
+        _mirror_to_pool_remove(clean_code)
         with _snapshot_lock:
-            _snapshot_cache["at"] = 0.0
+            _snapshot_cache.update(at=0.0, payload=None)
     return removed
 
 
@@ -1607,8 +1843,14 @@ def _quotes_fund_gap(quotes: dict[str, dict], codes: list[str]) -> bool:
 # ths wencai 逐股主力兜底缓存（2026-10-22「主力今不见了」根治）：60s TTL +
 # 按日失效——快照 5s TTL 不得每轮重打游客会话池（50ms 限频+失效重建成本）
 _THS_MAINNET_TTL = 60.0
-_ths_mainnet_cache: dict = {"at": 0.0, "day": "", "map": None}
+_THS_MAINNET_NEG_TTL = 30.0
+_ths_mainnet_cache: dict = {"at": 0.0, "neg_at": 0.0, "day": "", "map": None}
 _ths_mainnet_lock = threading.Lock()
+
+
+def _set_ths_mainnet_negative(today_iso: str) -> None:
+    with _ths_mainnet_lock:
+        _ths_mainnet_cache.update({"at": 0.0, "day": today_iso, "map": None, "neg_at": time.time()})
 
 
 def _ths_mainnet_map(today_iso: str) -> dict[str, float] | None:
@@ -1623,14 +1865,14 @@ def _ths_mainnet_map(today_iso: str) -> dict[str, float] | None:
 
     if _ilu.find_spec("thsdk") is None:
         return None
+    now_ts = time.time()
     with _ths_mainnet_lock:
         cached = _ths_mainnet_cache
-        if (
-            cached["day"] == today_iso
-            and cached["map"] is not None
-            and time.time() - cached["at"] < _THS_MAINNET_TTL
-        ):
-            return cached["map"]
+        if cached["day"] == today_iso:
+            if cached["map"] is not None and now_ts - cached["at"] < _THS_MAINNET_TTL:
+                return cached["map"]
+            if cached["map"] is None and now_ts - float(cached.get("neg_at") or 0.0) < _THS_MAINNET_NEG_TTL:
+                return None
     try:
         from ths_session import ths_query
         from market_sources import (
@@ -1640,6 +1882,7 @@ def _ths_mainnet_map(today_iso: str) -> dict[str, float] | None:
         rows = ths_query("wencai_nlp", _THS_TIER_QUERY)
         if not isinstance(rows, list):
             logger.warning("盯单ths主力兜底：wencai 无有效返回")
+            _set_ths_mainnet_negative(today_iso)
             return None
         mapping: dict[str, float] = {}
         for item in rows:
@@ -1658,13 +1901,15 @@ def _ths_mainnet_map(today_iso: str) -> dict[str, float] | None:
             mapping[code.split(".")[0]] = super_large + large
         if not mapping:
             logger.warning("盯单ths主力兜底：有效行 0")
+            _set_ths_mainnet_negative(today_iso)
             return None
         with _ths_mainnet_lock:
-            _ths_mainnet_cache.update({"at": time.time(), "day": today_iso, "map": mapping})
+            _ths_mainnet_cache.update({"at": time.time(), "neg_at": 0.0, "day": today_iso, "map": mapping})
         return mapping
     except Exception:
         # 会话竞争/失效靠本层吞并（联审 2026-10-20 口径），不炸快照主链
         logger.warning("watchlist_ths_mainnet_fallback_failed", exc_info=True)
+        _set_ths_mainnet_negative(today_iso)
         return None
 
 
@@ -1858,6 +2103,9 @@ def _batch_quotes_tencent(codes: list[str]) -> dict[str, dict]:
                     # 东财专有：主力净/净占比/5分钟速度/行业名——腾讯无，缺省
                     "f62": None, "f184": None, "f11": None, "f100": None,
                     "quote_source": "tencent",
+                    # 2026-12-15 拍板：同一次腾讯行情响应已自带完整五档/内外盘/均价/涨跌停，
+                    # 直接顺手解析并附着，消除东财熔断期对 qt.gtimg 二次请求与跨秒撕裂
+                    "_tx_book": _parse_tencent_book_fields(f),
                 }
             except (ValueError, IndexError):
                 continue
@@ -1880,6 +2128,37 @@ def _tx_num(v: str) -> float | None:
         return float(s) if s and s != "-" else None
     except ValueError:
         return None
+
+
+def _parse_tencent_book_fields(f: list[str]) -> dict:
+    """从 qt.gtimg 已按 '~' 切分的字段数组提取盘口字典（批量行情与单股盘口唯一真源）。"""
+    bid_prices = [_tx_num(f[9 + i * 2]) for i in range(5)]
+    bid_vols = [_tx_num(f[10 + i * 2]) for i in range(5)]
+    ask_vols = [_tx_num(f[20 + i * 2]) for i in range(5)]
+    bid_vol = sum(v for v in bid_vols if v)
+    ask_vol = sum(v for v in ask_vols if v)
+    bid1_price, bid1_vol = bid_prices[0], bid_vols[0]
+    seal_amount = bid1_price * bid1_vol * 100 if bid1_price and bid1_vol else None
+    # 均价：位 35 现价/总量(手)/总额(元) → 元/股
+    avg_price = None
+    tick = str(f[35] or "").split("/")
+    if len(tick) == 3:
+        total_vol, total_amt = _tx_num(tick[1]), _tx_num(tick[2])
+        if total_vol and total_amt:
+            avg_price = round(total_amt / total_vol / 100, 2)
+    return {
+        "bid_vol": bid_vol,
+        "ask_vol": ask_vol,
+        "bid1_price": bid1_price,
+        "book_price": _tx_num(f[3]),
+        "outer": _tx_num(f[7]),
+        "inner": _tx_num(f[8]),
+        "limit_up": _tx_num(f[47]),
+        "limit_down": _tx_num(f[48]),
+        "avg_price": avg_price,
+        "seal_amount": seal_amount,
+        "quote_source": "tencent",
+    }
 
 
 def _order_book_tencent(code: str, timeout: float = 8.0) -> dict:
@@ -1909,32 +2188,7 @@ def _order_book_tencent(code: str, timeout: float = 8.0) -> dict:
     f = body.split("~")
     if len(f) < 49 or not f[2]:
         raise RuntimeError(f"腾讯盘口响应残缺: {code}")
-    bid_prices = [_tx_num(f[9 + i * 2]) for i in range(5)]
-    bid_vols = [_tx_num(f[10 + i * 2]) for i in range(5)]
-    ask_prices = [_tx_num(f[19 + i * 2]) for i in range(5)]
-    ask_vols = [_tx_num(f[20 + i * 2]) for i in range(5)]
-    bid_vol = sum(v for v in bid_vols if v)
-    ask_vol = sum(v for v in ask_vols if v)
-    bid1_price, bid1_vol = bid_prices[0], bid_vols[0]
-    seal_amount = bid1_price * bid1_vol * 100 if bid1_price and bid1_vol else None
-    # 均价：位 35 现价/总量(手)/总额(元) → 元/股
-    avg_price = None
-    tick = str(f[35] or "").split("/")
-    if len(tick) == 3:
-        total_vol, total_amt = _tx_num(tick[1]), _tx_num(tick[2])
-        if total_vol and total_amt:
-            avg_price = round(total_amt / total_vol / 100, 2)
-    return {
-        "bid_vol": bid_vol,
-        "ask_vol": ask_vol,
-        "outer": _tx_num(f[7]),
-        "inner": _tx_num(f[8]),
-        "limit_up": _tx_num(f[47]),
-        "limit_down": _tx_num(f[48]),
-        "avg_price": avg_price,
-        "seal_amount": seal_amount,
-        "quote_source": "tencent",
-    }
+    return _parse_tencent_book_fields(f)
 
 
 def fetch_order_book(code: str, timeout: float = 8.0) -> dict | None:
@@ -1972,6 +2226,8 @@ def fetch_order_book(code: str, timeout: float = 8.0) -> dict | None:
     book = {
         "bid_vol": bid_vol,       # 五档委买总量（手）
         "ask_vol": ask_vol,       # 五档委卖总量（手）
+        "bid1_price": bid1_price,
+        "book_price": _f(data.get("f43")),
         "outer": _f(data.get("f49")),   # 外盘（手）
         "inner": _f(data.get("f161")),  # 内盘（手）
         "limit_up": _f(data.get("f51")),
@@ -1990,12 +2246,13 @@ def fetch_order_book(code: str, timeout: float = 8.0) -> dict | None:
             book.update({
                 "bid_vol": tx.get("bid_vol"),
                 "ask_vol": tx.get("ask_vol"),
+                "bid1_price": tx.get("bid1_price"),
                 "seal_amount": tx.get("seal_amount"),
                 "levels_source": "tencent",
             })
         except Exception:
             logger.debug("watchlist_orderbook_levels_tencent_down code=%s", code, exc_info=True)
-            book.update({"bid_vol": None, "ask_vol": None, "seal_amount": None})
+            book.update({"bid_vol": None, "ask_vol": None, "bid1_price": None, "seal_amount": None})
     return book
 
 
@@ -2117,25 +2374,46 @@ def compute_signals(row: dict) -> list[dict]:
     limit_down = row.get("limit_down")
 
     # 硬状态优先：封板 / 炸板回落 / 跌停
-    if price is not None and limit_up is not None and price >= limit_up:
+    if price is not None and limit_up is not None and price >= limit_up - 1e-4:
         seal = row.get("seal_amount")
         signals.append({
             "key": "seal_up", "label": "封板", "level": "up",
             "detail": f"封单{seal / 1e8:.1f}亿" if seal else "",
         })
-    elif high is not None and limit_up is not None and high >= limit_up and price is not None and price < limit_up:
-        signals.append({"key": "zha_ban", "label": "炸板回落", "level": "warn", "detail": ""})
-    if price is not None and limit_down is not None and price <= limit_down:
+    elif (
+        high is not None and limit_up is not None and high >= limit_up - 1e-4
+        and price is not None and price < limit_up - 1e-4
+        and row.get("zha_ban_confirmed", True)
+    ):
+        drop_pct = (limit_up - price) / limit_up * 100.0 if limit_up > 0 else 0.0
+        ep = row.get("zha_ban_episode")
+        ep_prefix = f"第{int(ep)}次 · " if isinstance(ep, (int, float)) and int(ep) >= 2 else ""
+        signals.append({
+            "key": "zha_ban", "label": "炸板回落", "level": "warn",
+            "detail": f"{ep_prefix}现价{price:.2f} 距板-{drop_pct:.1f}%",
+        })
+    if price is not None and limit_down is not None and price <= limit_down + 1e-4:
         signals.append({"key": "seal_down", "label": "跌停", "level": "down", "detail": ""})
 
-    # 封单衰减（2026-09-17 盯防档）：仍在封板但较当日峰值明显缩水——炸板前兆。
-    # 字段由 record_seal 只在封板时写入（未封板/峰值不足槛为 None，自然不响）
+    # 封单衰减（2026-09-17 盯防档；2026-12-15 拍板：需连续 ≥10s 确认防回封爬坡/毛刺）：
+    # 仍在封板但较当日峰值明显缩水——炸板前兆。
     shrink = row.get("seal_shrink_pct")
-    if shrink is not None and shrink >= SEAL_DECAY_THRESHOLD:
+    if (
+        shrink is not None
+        and shrink >= SEAL_DECAY_THRESHOLD
+        and row.get("seal_decay_confirmed", True)
+    ):
         peak = row.get("seal_peak_yi")
+        seal_now = row.get("seal_amount")
+        if peak is not None and seal_now is not None and seal_now > 0:
+            decay_detail = f"峰值{peak:.1f}亿→{seal_now / 1e8:.1f}亿(-{shrink:.0f}%)"
+        elif peak is not None:
+            decay_detail = f"较峰值{peak}亿缩{shrink:.0f}%"
+        else:
+            decay_detail = f"缩{shrink:.0f}%"
         signals.append({
             "key": "seal_decay", "label": "封单衰减", "level": "warn",
-            "detail": f"较峰值{peak}亿缩{shrink:.0f}%" if peak is not None else f"缩{shrink:.0f}%",
+            "detail": decay_detail,
         })
 
     speed = row.get("speed_5m")
@@ -2256,8 +2534,10 @@ def _fill_missing_industries(watch: list[dict]) -> list[dict]:
     return filled
 
 
-def _assemble_rows(watch: list[dict], payload: dict, today_iso: str,
-                   today_compact: str) -> tuple[list[str], list[dict]]:
+def _assemble_rows(
+    watch: list[dict], payload: dict, today_iso: str, today_compact: str,
+    *, track_limit_alerts: bool = False,
+) -> tuple[list[str], list[dict]]:
     """代码列表 → 快照行（行情/盘口/资金/板块对照/信号/主线徽标）。
 
     2026-11-03 自 _build_snapshot 原样抽出，供板块龙头区（watch_leaders）复用；
@@ -2299,9 +2579,17 @@ def _assemble_rows(watch: list[dict], payload: dict, today_iso: str,
     books: dict[str, dict | None] = {}
     minute_flows: dict[str, dict] = {}
     if active:
+        need_book: list[str] = []
+        for code in active:
+            tx_book = (quotes.get(code) or {}).get("_tx_book")
+            if isinstance(tx_book, dict):
+                books[code] = tx_book
+            else:
+                need_book.append(code)
         with ThreadPoolExecutor(max_workers=6, thread_name_prefix="watch-ob") as pool:
-            for code, book in zip(active, pool.map(_safe_order_book, active)):
-                books[code] = book
+            if need_book:
+                for code, book in zip(need_book, pool.map(_safe_order_book, need_book)):
+                    books[code] = book
             flows = pool.map(lambda c: minute_flow_for(c, today_iso), active)
             minute_flows = dict(zip(active, flows))
         if any(books.get(code) is None for code in active):
@@ -2390,13 +2678,39 @@ def _assemble_rows(watch: list[dict], payload: dict, today_iso: str,
                 "avg_price": avg_price,
                 "avg_dev_pct": round((price / avg_price - 1) * 100, 2) if avg_price else None,
             })
-            # 封单峰值盯防：只在封板时采样（未封板 record_seal 自己返回空）
-            limit_up = row.get("limit_up")
-            row.update(record_seal(
-                code, row.get("seal_amount"),
-                limit_up is not None and price >= limit_up, today_iso,
-            ))
         row.update(record_limits(code, row.get("limit_up"), row.get("limit_down"), today_iso))
+        limit_up = row.get("limit_up")
+        high = row.get("high")
+        book_sealed = _is_book_sealed(price, limit_up, book)
+        # 2026-12-15 拍板：盘口明确未真封死（买一 < 涨停价或仍有卖盘或盘口同帧价 < 涨停价）
+        # 时不得把普通买一挂单当作涨停封单送入 record_seal 与封板标签
+        if book and limit_up is not None and price >= limit_up - 1e-4 and not book_sealed:
+            row["seal_amount"] = None
+        if book:
+            # 封单峰值盯防：只在真封板时采样（未封板 record_seal 自己返回空）
+            row.update(record_seal(code, row.get("seal_amount"), book_sealed, today_iso))
+        torn_already_resealed = (
+            limit_up is not None and price < limit_up - 1e-4
+            and _is_book_already_resealed(limit_up, book)
+        )
+        if track_limit_alerts:
+            raw_zha_ban = bool(
+                high is not None and limit_up is not None
+                and high >= limit_up - 1e-4 and price < limit_up - 1e-4
+                and not torn_already_resealed
+            )
+            row.update(evaluate_limit_alert_state(
+                code,
+                today_iso,
+                is_sealed=book_sealed,
+                is_zha_ban=raw_zha_ban,
+                price=price,
+                limit_up=limit_up,
+                avg_dev_pct=row.get("avg_dev_pct"),
+                seal_shrink_pct=row.get("seal_shrink_pct"),
+            ))
+        elif torn_already_resealed:
+            row["zha_ban_confirmed"] = False
         # 资金增量 warm-up（2026-12-09）：新加票距今 <10 分钟且尚无任何分钟增量基线，
         # 这是采样还没攒够的常态而非源故障——标 flow_warming_up，不按 outage 判「判不了」
         no_deltas = row.get("main_delta_5m") is None and row.get("main_delta_10m") is None
@@ -2471,7 +2785,10 @@ def _build_snapshot() -> dict:
     # 之后每轮按 code 直查——名字体系差异彻底无关
     watch = _fill_board_codes(watch)
     hydrate_flow_samples(today_iso)
-    codes, stocks = _assemble_rows(watch, payload, today_iso, today_compact)
+    hydrate_broken_episodes(today_iso)
+    codes, stocks = _assemble_rows(
+        watch, payload, today_iso, today_compact, track_limit_alerts=True,
+    )
     flush_flow_samples()
     payload["stocks"] = stocks
     # 盘中判词（2026-11-03）：真拉/存疑/疑似诱多/判不了 → row.verdict 并入台账；
@@ -2604,7 +2921,6 @@ def get_watchlist_snapshot() -> dict:
 
 # ---------------- 收盘自选→复盘池全量同步调度（2026-10-09 方案A） ----------------
 
-_POOL_SYNC_START_MINUTE = 15 * 60 + 10   # 15:10 起（收盘定格后）
 _POOL_SYNC_INTERVAL_SECONDS = 300.0      # 空转检查间隔（同存档调度家族）
 _pool_sync_last_date = ""
 

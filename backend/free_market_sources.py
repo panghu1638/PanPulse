@@ -254,17 +254,12 @@ def _fetch_eastmoney_clist(fs: str, fields: str) -> list[dict]:
 
 
 def _fetch_thsdk_a_share_frame() -> pd.DataFrame | None:
-    """使用同花顺游客 SDK 一次性获取全市场 A 股简称、行业、最新价、涨跌幅、成交额。"""
+    """使用同花顺 SDK（经 ths_session 单点适配器）获取全市场 A 股简称、行业、最新价、涨跌幅、成交额。"""
     try:
-        import thsdk  # noqa: WPS433 - 可选运行时依赖
+        from ths_session import ths_query
 
-        client = thsdk.THS()
-        conn = client.connect()
-        if not getattr(conn, "success", False):
-            return None
-        resp = client.wencai_nlp("A股今日涨跌幅，成交额，所属同花顺行业")
-        data = getattr(resp, "data", None) or []
-        if not data:
+        data = ths_query("wencai_nlp", "A股今日涨跌幅，成交额，所属同花顺行业")
+        if not isinstance(data, list) or not data:
             return None
         records = []
         for item in data:

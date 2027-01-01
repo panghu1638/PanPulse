@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from contextlib import closing
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
@@ -41,6 +42,9 @@ SSE50_CODE = "000016.SH"
 BROAD_INDEX_CODES = ("000001.SH", "399001.SZ", "399006.SZ")
 
 TRIAL_CAP_PCT = 16.7                # 1/6 轻仓试错仓位上限（%）
+AUCTION_START_HHMM = "09:25"        # 09:25 起集合竞价涨跌停生态应就绪
+PRE_CONTINUOUS_HHMM = "09:30"       # 09:30 前连续竞价未开，盘中曲线/分时尚未产生
+INDEX_HIGH_START_HHMM = "09:45"     # 对齐 reversal_warning.INDEX_HIGH_START_HHMM：09:45 前过滤开盘指数噪声
 FIRST_UNLOCK_HHMM = "10:15"         # 10:15 前过滤早盘假脉冲，禁止首次放行
 
 # 闸 1：双锚分工（2026-12-08 实测校准：上证指数看涨 + 上证50看止跌企稳不砸盘）
@@ -99,17 +103,21 @@ def _now_cn(now: datetime | None = None) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=CN_TZ)
 
 
+_HHMM_RE = re.compile(r"^(?:\d{4}-\d{2}-\d{2}[ T])?([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$")
+
+
+def _normalize_hhmm(value: str | None) -> str | None:
+    m = _HHMM_RE.match(str(value or "").strip())
+    if not m:
+        return None
+    return f"{m.group(1)}:{m.group(2)}"
+
+
 def _minutes(value: str | None) -> int | None:
-    text = str(value or "").strip()
-    if " " in text:
-        text = text.split(" ")[-1]
-    try:
-        hour, minute = (int(part) for part in text[-5:].split(":"))
-    except (TypeError, ValueError):
+    m = _HHMM_RE.match(str(value or "").strip())
+    if not m:
         return None
-    if not (0 <= hour <= 23 and 0 <= minute <= 59):
-        return None
-    return hour * 60 + minute
+    return int(m.group(1)) * 60 + int(m.group(2))
 
 
 def _num(value) -> float | None:
@@ -219,9 +227,11 @@ def analyze_tier_curve(
     peak_row = max(cleaned, key=lambda row: row["main"])
     peak_val = peak_row["main"]
     cur_val = latest["main"]
+    # 2026-12-16 拍板：仅当曾达有效正峰值（≥50亿）且当前仍 ≥0 时回撤比例落在 [0, 100]；
+    # 早盘微脉冲（如 +19.3亿→-150亿）或已翻负时置 None，避免产出 877.0% 畸变回撤。
     giveback_pct = (
         round(max(peak_val - cur_val, 0.0) / peak_val * 100.0, 1)
-        if peak_val > 0
+        if (peak_val >= REVOKE_MIN_PEAK_YI and cur_val >= 0.0)
         else None
     )
 
@@ -310,6 +320,7 @@ def classify_intraday_reversal_unlock(
     now: datetime | None = None,
     cutoff_hhmm: str | None = None,
     is_today_live: bool = True,
+    indexes_fetch_failed: bool = False,
 ) -> dict:
     """5 闸 AND 纯判定函数（零 IO，供单测与线上共用）。
 
@@ -319,8 +330,24 @@ def classify_intraday_reversal_unlock(
     """
     current = _now_cn(now)
     hhmm = cutoff_hhmm or current.strftime("%H:%M")
+    hhmm_m = _minutes(hhmm)
     prev_label = _normalize_phase_label(prev_phase)
     in_retreat_context = _is_retreat_phase(prev_phase)
+    pre_auction = (
+        in_retreat_context
+        and hhmm_m is not None
+        and hhmm_m < (_minutes(AUCTION_START_HHMM) or 565)
+    )
+    pre_continuous = (
+        in_retreat_context
+        and hhmm_m is not None
+        and hhmm_m < (_minutes(PRE_CONTINUOUS_HHMM) or 570)
+    )
+    pre_index_window = (
+        in_retreat_context
+        and hhmm_m is not None
+        and hhmm_m < (_minutes(INDEX_HIGH_START_HHMM) or 585)
+    )
 
     curve = analyze_tier_curve(tier_points, cutoff_hhmm=hhmm)
 
@@ -366,7 +393,10 @@ def classify_intraday_reversal_unlock(
     broad_ok = (not g1_missing) and len(broad_red) >= BROAD_MIN_RED_COUNT
     g1_passed = bool(sse_ok and sse50_ok and broad_ok)
     if g1_missing:
-        g1_detail = "；".join(g1_missing)
+        if pre_index_window and not indexes and not indexes_fetch_failed:
+            g1_detail = f"{INDEX_HIGH_START_HHMM}前早盘观察窗（指数分时高点尚未起算，{FIRST_UNLOCK_HHMM}前不解禁）"
+        else:
+            g1_detail = "；".join(g1_missing)
     elif g1_passed:
         g1_detail = (
             f"上证 {sse_pct:+.2f}% 站稳均线 · 上证50 {sse50_pct:+.2f}% 止跌企稳均线上方，"
@@ -393,11 +423,16 @@ def classify_intraday_reversal_unlock(
     sl_yi = curve["super_large_net_yi"]
     lg_yi = curve["large_net_yi"]
     gap_yi = curve["force_gap_yi"]
+    peak_yi = curve["peak_net_yi"]
     giveback = curve["giveback_pct"]
     rise_steps = curve["rise_steps"]
     max_rise = curve["max_rise_steps"]
 
-    g2_missing = not curve["available"] or gap_yi is None or giveback is None
+    # 2026-12-16 拍板：仅当曲线本身缺失或主力-散户剪刀差缺档才算 missing；
+    # 全天单边负值或未创有效正峰导致 giveback_pct=None 属于「未达标」而非「数据缺档」。
+    # 注：g2_passed 要求 main_yi ≥ +100亿，数学上必有 peak_yi ≥ +100亿 ≥ 50亿且 main_yi ≥ 0，
+    # 因而放行路径上 giveback 必非空且严格校验 < CURVE_MAX_GIVEBACK_PCT，不放松任何纪律闸门。
+    g2_missing = not curve["available"] or gap_yi is None
     g2_rise_ok = rise_steps >= CURVE_MIN_RISE_STEPS or (
         max_rise >= CURVE_MIN_RISE_STEPS
         and giveback is not None
@@ -431,7 +466,9 @@ def classify_intraday_reversal_unlock(
             parts.append(f"大单 {lg_yi:+.1f}亿未翻正")
         if gap_yi is not None and gap_yi <= 0:
             parts.append(f"主力-散户剪刀差 {gap_yi:+.1f}亿≤0")
-        if giveback is not None and giveback >= CURVE_MAX_GIVEBACK_PCT:
+        if peak_yi is not None and peak_yi >= REVOKE_MIN_PEAK_YI and main_yi is not None and main_yi < 0:
+            parts.append(f"自峰+{peak_yi:.0f}亿由正转负")
+        elif giveback is not None and giveback >= CURVE_MAX_GIVEBACK_PCT:
             parts.append(f"峰值回撤 {giveback:.1f}%≥{CURVE_MAX_GIVEBACK_PCT:.0f}%")
         if not g2_rise_ok:
             parts.append(f"连升 {max(rise_steps, max_rise)} 档（需≥{CURVE_MIN_RISE_STEPS}档）")
@@ -516,14 +553,13 @@ def classify_intraday_reversal_unlock(
         g4_detail = "，".join(parts) or "主线板块未形成共振"
 
     # ---- 闸 5：时间窗 + 证伪撤回守卫 ----
-    time_ok = hhmm >= FIRST_UNLOCK_HHMM
-    peak_yi = curve["peak_net_yi"]
+    time_ok = hhmm_m is not None and hhmm_m >= (_minutes(FIRST_UNLOCK_HHMM) or 615)
     revoke_reasons: list[str] = []
-    if (
-        peak_yi is not None and peak_yi >= REVOKE_MIN_PEAK_YI
-        and giveback is not None and giveback > REVOKE_GIVEBACK_PCT
-    ):
-        revoke_reasons.append(f"主力回吐 {giveback:.1f}% > {REVOKE_GIVEBACK_PCT:.0f}%")
+    if peak_yi is not None and peak_yi >= REVOKE_MIN_PEAK_YI:
+        if main_yi is not None and main_yi < 0:
+            revoke_reasons.append(f"主力自峰+{peak_yi:.0f}亿由正转负({main_yi:+.1f}亿)")
+        elif giveback is not None and giveback > REVOKE_GIVEBACK_PCT:
+            revoke_reasons.append(f"主力回吐 {giveback:.1f}% > {REVOKE_GIVEBACK_PCT:.0f}%")
     if broken_rate is not None and broken_rate >= REVOKE_BROKEN_RATE_PCT:
         revoke_reasons.append(f"炸板率飙升至 {broken_rate:.1f}% ≥ {REVOKE_BROKEN_RATE_PCT:.0f}%")
     if sse50_above_avg is False and sse50_pct is not None and sse50_pct < REVOKE_SSE50_DROP_PCT:
@@ -599,6 +635,22 @@ def classify_intraday_reversal_unlock(
 
     passed_count = sum(1 for g in gates if g["passed"])
     any_missing = any(g["missing"] for g in gates)
+    # 2026-12-31 联审拍板 + Codex 盲审收敛：区分「早盘未到起算窗」与「真实数据断供（degraded/unavailable）」
+    # - <09:25 竞价未出，盘中各腿未产生属预期早盘观察窗；
+    # - 09:25–09:29 集合竞价阶段：连续竞价曲线/分时尚未产生，但涨跌停生态(ecology_clean)断供仍严判 degraded；
+    # - 09:30–09:44 仅当 indexes 为空集（reversal_warning 09:45 噪声过滤的精确特征）才豁免 sse50_anchor；
+    #   若 indexes 部分返回但缺字段/缺上证50，或资金/生态/板块任一缺档，一律严判 degraded；
+    # - >=09:45 或已解禁/已撤回后，任一数据闸门缺档均严格 fail-closed。
+    if was_unlocked or was_revoked or not in_retreat_context:
+        unexpected_missing = any_missing
+    elif pre_auction:
+        unexpected_missing = False
+    elif pre_continuous:
+        unexpected_missing = bool(g3_missing)
+    elif pre_index_window and not indexes and not indexes_fetch_failed:
+        unexpected_missing = any(g["missing"] for g in gates if g["key"] != "sse50_anchor")
+    else:
+        unexpected_missing = any_missing
 
     # ---- 综合定级 ----
     first_unlock_at = prior_first_unlock
@@ -624,7 +676,7 @@ def classify_intraday_reversal_unlock(
         # 维持试错解禁态（例如尾盘上证50小幅波动 -0.06% 但仍站稳均线且主力+656亿）。
         stage = "unlocked"
         unlocked = True
-    elif any_missing and passed_count == 0:
+    elif unexpected_missing and passed_count == 0:
         stage = "unavailable"
         unlocked = False
     elif passed_count >= 4 or (curve["had_positive_cross"] and passed_count >= 3):
@@ -645,14 +697,17 @@ def classify_intraday_reversal_unlock(
     elif stage == "approaching":
         headline = f"反转蓄势（{passed_count}/5）· 待确认：{'、'.join(missing_gates)}"
     elif stage == "watching":
-        headline = f"退潮观察（{passed_count}/5）· 暂不解禁开仓"
+        if any_missing and not unexpected_missing:
+            headline = f"早盘观察窗（{hhmm} < {FIRST_UNLOCK_HHMM}）· 退潮暂不解禁"
+        else:
+            headline = f"退潮观察（{passed_count}/5）· 暂不解禁开仓"
     elif stage == "not_applicable":
         headline = f"前日非退潮（{prev_label or '常规'}）· 沿用常规纪律体系"
     else:
         headline = "部分盘中维度缺档 · 按 fail-closed 维持禁止开仓"
 
     return {
-        "status": "ok" if not any_missing else "degraded",
+        "status": "ok" if not unexpected_missing else "degraded",
         "rule_version": RULE_VERSION,
         "trade_date": trade_date,
         "is_today_live": is_today_live,
@@ -758,7 +813,7 @@ def _tier_points_from_db(
     )
     params: list[str] = [trade_date]
     if cutoff_hhmm:
-        cutoff_key = str(cutoff_hhmm)[-5:]
+        cutoff_key = _normalize_hhmm(cutoff_hhmm) or str(cutoff_hhmm).strip()
         query += " AND snapshot_key <= ?"
         params.append(f"{trade_date} {cutoff_key}")
     query += " ORDER BY snapshot_key"
@@ -1029,7 +1084,7 @@ def build_intraday_reversal_unlock(
     td_iso = trade_date or current.date().isoformat()
     is_today = td_iso == current.date().isoformat()
     if cutoff_hhmm:
-        cutoff = str(cutoff_hhmm)[-5:]
+        cutoff = _normalize_hhmm(cutoff_hhmm) or str(cutoff_hhmm).strip()
     elif is_today:
         wall_hhmm = current.strftime("%H:%M")
         # 盘后访问夹紧到 15:00，避免将盘后墙钟时刻（如 18:37）写入 first_unlock_at
@@ -1068,6 +1123,7 @@ def build_intraday_reversal_unlock(
     as_of = fund_feedback._as_of_for_cutoff(current, current_bucket)
 
     indexes: list[dict] = []
+    indexes_fetch_failed = False
     breadth = None
     sector = None
     limit_down_count = None
@@ -1077,6 +1133,7 @@ def build_intraday_reversal_unlock(
         try:
             indexes = fund_feedback._indexes_for(td_iso, as_of)
         except Exception:  # noqa: BLE001
+            indexes_fetch_failed = True
             logger.warning("reversal_unlock_index_failed date=%s", td_iso, exc_info=True)
         try:
             snapshot = fund_feedback._limit_snapshot(td_iso)
@@ -1112,6 +1169,7 @@ def build_intraday_reversal_unlock(
         now=current,
         cutoff_hhmm=cutoff,
         is_today_live=is_today,
+        indexes_fetch_failed=indexes_fetch_failed,
     )
     if isinstance(full_market_breadth, dict):
         result["metrics"]["median_pct_chg"] = _num(full_market_breadth.get("median_pct_chg"))

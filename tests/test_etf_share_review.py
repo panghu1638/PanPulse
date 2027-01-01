@@ -234,7 +234,7 @@ def test_listing_day_excluded():
 def test_split_excluded_but_real_jump_kept():
     shares = _shares([
         ("20261104", "512000.SH", 100_000.0, 2.0),
-        ("20261105", "512000.SH", 200_000.0, 1.01),  # 1 拆 2：份额×2、价格÷2 → 折算
+        ("20261105", "512000.SH", 200_000.0, 1.01),  # 1 拆 2：同日份额×2、价格÷2 → 折算
         ("20261104", "512001.SH", 100_000.0, 2.0),
         ("20261105", "512001.SH", 200_000.0, 2.02),  # 真实翻倍申购，价格不变 → 保留
     ])
@@ -243,6 +243,33 @@ def test_split_excluded_but_real_jump_kept():
     )
     assert [e["ts_code"] for e in excluded if e["rule"] == "split"] == ["512000.SH"]
     assert flows["ts_code"].tolist() == ["512001.SH"]
+
+
+def test_lagged_split_excluded_and_limit_move_kept():
+    # 2026-12-18 回归：T 日份额先 1 拆 3、T+1 日收盘才除权（复现 588170/588200）→ 仅剔除 T 日，保留 T+1 日真实净申购
+    shares = _shares([
+        ("20261103", "588170.SH", 675_315.0, 3.706),
+        ("20261104", "588170.SH", 2_078_145.0, 3.579),  # T 日份额先变
+        ("20261105", "588170.SH", 2_135_145.0, 1.192),  # T+1 日收盘除权
+        # 除权日叠加大幅上涨（ratio≈3.09, next_pr≈2.62, 误差≈15%）→ 仍应判为折算
+        ("20261103", "588200.SH", 100_000.0, 3.0),
+        ("20261104", "588200.SH", 309_000.0, 3.0),
+        ("20261105", "588200.SH", 310_000.0, 1.145),
+        # 反例：份额真实暴增 +35%，次日科创 ETF 满格跌停 -20%（next_pr=1.25）→ 不得误杀
+        ("20261103", "588201.SH", 100_000.0, 2.0),
+        ("20261104", "588201.SH", 135_000.0, 2.0),
+        ("20261105", "588201.SH", 136_000.0, 1.60),
+    ])
+    ld = {"588170.SH": "20250401", "588200.SH": "20221001", "588201.SH": "20221001"}
+    flows, excluded, _ = esr.compute_daily_flows(shares, CAL[-3:], ld)
+    assert {(e["ts_code"], e["trade_date"]) for e in excluded if e["rule"] == "split"} == {
+        ("588170.SH", "20261104"),
+        ("588200.SH", "20261104"),
+    }
+    kept = set(zip(flows["ts_code"], flows["trade_date"]))
+    assert ("588170.SH", "20261105") in kept
+    assert ("588201.SH", "20261104") in kept
+    assert ("588201.SH", "20261105") in kept
 
 
 def test_day_after_gap_has_no_flow_and_window_is_null():

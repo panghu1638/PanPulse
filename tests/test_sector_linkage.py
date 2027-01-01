@@ -1265,6 +1265,20 @@ class SeatNetworkIdTests(unittest.TestCase):
         channel = next(s for s in net["seats"] if s["id"] == "沪股通专用")
         self.assertEqual(channel["profile_seat"], "沪股通专用")
 
+    def test_seat_network_excludes_st_stocks(self):
+        import sector_linkage as sl
+
+        rows = [
+            *self.ROWS,
+            ("国泰海通证券股份有限公司武汉紫阳东路证券营业部", "300044.SZ", "*ST赛为", "计算机", 3.0),
+            ("沪股通专用", "603778.SH", "ST国晟", "建筑", 2.5),
+        ]
+        net = sl.build_seat_network(rows, days=10, dates=["2026-09-16", "2026-09-30"])
+        stock_codes = [s["ts_code"] for s in net["stocks"]]
+        self.assertNotIn("300044.SZ", stock_codes)
+        self.assertNotIn("603778.SH", stock_codes)
+        self.assertIn("600001.SH", stock_codes)
+
 
 class LinkageFundFlowTests(unittest.TestCase):
     """资金-板块-个股桑基派生层（2026-10-23，Pi 拍板后测试先行）。"""

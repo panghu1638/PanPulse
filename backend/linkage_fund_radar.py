@@ -33,8 +33,10 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time
 
+from cache_utils import SingleFlight, post_close_ttl
 import sector_family
 import tushare_client as tc
 from db import get_conn
@@ -83,7 +85,19 @@ _PENALTY_SCORE = {"拥挤": 40.0, "退潮": 0.0}
 _STREAK_LOOKBACK = 15  # 连续流入天数最多回看的 close 快照数
 
 _CACHE: dict[str, tuple[float, dict]] = {}
+_CACHE_LOCK = threading.Lock()
+_RADAR_FLIGHT = SingleFlight()
 _CACHE_TTL_SECONDS = 180.0
+
+
+def invalidate_cache(trade_date: str | None = None) -> None:
+    """清理联动雷达缓存：新收盘档落库后即时失效，防止长缓存锁旧档。"""
+    with _CACHE_LOCK:
+        if trade_date is None:
+            _CACHE.clear()
+        else:
+            _CACHE.pop(f"radar:{trade_date}", None)
+            _CACHE.pop("radar:latest", None)
 
 _THS_NAME_STRIP = re.compile(r"[ⅠⅡⅢⅣ]|（[^）]*）|\(\d*%\)")
 
@@ -730,13 +744,43 @@ def _sector_rows(
     return rows, warnings
 
 
+def _cache_get_radar(cache_key: str, date_iso: str | None) -> dict | None:
+    with _CACHE_LOCK:
+        cached = _CACHE.get(cache_key)
+    if not cached:
+        return None
+    ts, payload = cached
+    cached_td = str(payload.get("trade_date") or "")
+    # latest 键需核验最新 ready 收盘日未推进，避免 15:00 新收盘档落库后仍返回昨日缓存
+    if not date_iso:
+        latest = _latest_ready_trade_date()
+        if latest and cached_td != latest:
+            return None
+    ttl = post_close_ttl(
+        cached_td,
+        live_ttl=_CACHE_TTL_SECONDS,
+        archive_ready=bool(payload.get("available")),
+    )
+    if time.time() - ts < ttl:
+        return payload
+    return None
+
+
 def get_linkage_fund_radar(date_iso: str | None = None) -> dict:
     """联动雷达主端点：盘面层 + 板块层 + 风险层，单 as_of 口径。"""
     cache_key = f"radar:{date_iso or 'latest'}"
-    cached = _CACHE.get(cache_key)
+    hit = _cache_get_radar(cache_key, date_iso)
+    if hit is not None:
+        return hit
+
+    return _RADAR_FLIGHT.do(cache_key, lambda: _build_linkage_fund_radar_cached(cache_key, date_iso))
+
+
+def _build_linkage_fund_radar_cached(cache_key: str, date_iso: str | None) -> dict:
+    hit = _cache_get_radar(cache_key, date_iso)
+    if hit is not None:
+        return hit
     now = time.time()
-    if cached and now - cached[0] < _CACHE_TTL_SECONDS:
-        return cached[1]
 
     warnings: list[dict] = []
     latest = _latest_ready_trade_date()
@@ -827,7 +871,8 @@ def get_linkage_fund_radar(date_iso: str | None = None) -> dict:
         "sector_layer": sector_rows,
         "ths_limit_archive_date": ths_archive_date,
     })
-    _CACHE[cache_key] = (now, base)
+    with _CACHE_LOCK:
+        _CACHE[cache_key] = (now, base)
     return base
 
 

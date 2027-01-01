@@ -165,13 +165,14 @@ def _ths_industry_index() -> dict[str, str]:
 
     data = ths_query("ths_industry")
     if not isinstance(data, list):
+        # 2026-12-18 进化审：短负缓存（60s）防东财熔断期缺 BK 板块反复重打 ths_industry
+        tc._cache_set(cache_key, {}, ttl=60)
         return {}
     index = {
         str(row.get("名称") or "").strip(): str(row.get("代码") or "").strip()
         for row in data if row.get("代码") and row.get("名称")
     }
-    if index:
-        tc._cache_set(cache_key, index, ttl=8 * 3600)
+    tc._cache_set(cache_key, index, ttl=8 * 3600 if index else 60)
     return index
 
 

@@ -448,3 +448,198 @@ def test_prev_limit_premium_live_and_ths_full_market_breadth(monkeypatch):
     assert mb["up_ratio_pct"] == 66.7
     assert mb["median_pct_chg"] == 1.6
 
+
+def test_giveback_pct_bounded_and_all_negative_not_marked_missing():
+    """2026-12-16 实盘回归：微峰/翻负不出 877% 畸变回撤，全天负值不误标缺档，翻负证伪不放松。"""
+    # 1. 复刻 2026-12-16 10:30：09:30 微脉冲 +19.31 → 10:30 -150.04
+    live_points = [
+        {"bucket": "09:30", "super_large": 9.93, "large": 9.38, "mid": -17.49, "small": -1.82},
+        {"bucket": "09:40", "super_large": 0.02, "large": -26.77, "mid": -32.84, "small": 59.59},
+        {"bucket": "10:30", "super_large": -41.75, "large": -108.29, "mid": -49.81, "small": 158.10},
+    ]
+    res = _classify(tier_points=live_points, now=_at("10:30"), cutoff_hhmm="10:30")
+    assert res["unlocked"] is False
+    assert res["metrics"]["giveback_pct"] is None
+    g2 = next(g for g in res["gates"] if g["key"] == "tier_curve")
+    assert g2["missing"] is False
+    assert g2["passed"] is False
+    assert "877" not in g2["detail"]
+    assert "峰值回撤" not in g2["detail"]
+
+    # 2. 全天纯负值（peak <= 0）：曲线完整存在，不得误标为「全天资金四档曲线缺档」
+    neg_points = [
+        {"bucket": "09:30", "super_large": -10.0, "large": -7.4, "mid": 5.0, "small": 12.4},
+        {"bucket": "10:30", "super_large": -300.0, "large": -635.9, "mid": 200.0, "small": 735.9},
+    ]
+    res_neg = _classify(tier_points=neg_points, now=_at("10:30"), cutoff_hhmm="10:30")
+    assert res_neg["unlocked"] is False
+    assert res_neg["metrics"]["giveback_pct"] is None
+    g2_neg = next(g for g in res_neg["gates"] if g["key"] == "tier_curve")
+    assert g2_neg["missing"] is False
+    assert g2_neg["passed"] is False
+    assert "缺档" not in g2_neg["detail"]
+
+    # 3. 已解禁后有效正峰 +200亿直接砸穿零轴翻负 -20亿：必须照样触发证伪撤回（绝不放松红线）
+    prior_unlocked = {"stage": "unlocked", "first_unlock_at": "11:00"}
+    cross_points = _good_tier_points() + [
+        {"bucket": "13:00", "super_large": 100.0, "large": 100.0, "mid": -50.0, "small": -150.0},
+        {"bucket": "13:10", "super_large": -10.0, "large": -10.0, "mid": 5.0, "small": 15.0},
+    ]
+    revoked = _classify(
+        tier_points=cross_points,
+        prior_ledger=prior_unlocked,
+        now=_at("13:10"),
+        cutoff_hhmm="13:10",
+    )
+    assert revoked["stage"] == "revoked"
+    assert revoked["unlocked"] is False
+    assert revoked["metrics"]["giveback_pct"] is None
+    assert "由正转负" in (revoked["revoke_reason"] or "")
+
+
+def test_early_observation_window_splits_expected_pre_0945_gap_from_true_outage():
+    """2026-12-31 实盘回归：09:26 集合竞价(<09:30)与 09:40 定调(09:30-09:44, 仅指数分时因<09:45噪声过滤未起算)
+    不得把退潮早盘正常拦截误标为 status=degraded/stage=unavailable；但 09:30 后其余维度断供或 09:45+ 任一缺档仍严格 fail-closed。"""
+    # 1) 09:29 集合竞价（<09:30 连续竞价未开）：g1/g2/g4 尚未产生属正常早盘观察窗 → ok + watching + 禁开仓
+    res_0929 = _classify(
+        indexes=[],
+        tier_points=[],
+        breadth=_good_breadth(up=4, broken_rate=20.0, up_30m_ago=None),
+        sector=None,
+        limit_down_count=11,
+        now=_at("09:29"),
+        cutoff_hhmm="09:29",
+    )
+    assert res_0929["status"] == "ok"
+    assert res_0929["stage"] == "watching"
+    assert res_0929["unlocked"] is False
+    assert res_0929["trial_cap_pct"] == 0.0
+    g1_0929 = next(g for g in res_0929["gates"] if g["key"] == "sse50_anchor")
+    assert g1_0929["passed"] is False and g1_0929["missing"] is True
+
+    # 2) 09:40 市场定调（09:30-09:44）：仅 g1 因 reversal_warning 09:45 起算窗为空，其余维度齐全 → ok + watching + 禁开仓
+    early_pts = [{"bucket": "09:40", "super_large": 12.0, "large": 22.1, "mid": -10.0, "small": -24.1}]
+    res_0940 = _classify(
+        indexes=[],
+        tier_points=early_pts,
+        breadth=_good_breadth(up=18, broken_rate=21.7, up_30m_ago=None),
+        sector=_good_sector(strong_count=10, top_net=18.6, avg_up_ratio=65.2),
+        limit_down_count=15,
+        now=_at("09:40"),
+        cutoff_hhmm="09:40",
+    )
+    assert res_0940["status"] == "ok"
+    assert res_0940["stage"] == "watching"
+    assert res_0940["unlocked"] is False
+    assert res_0940["trial_cap_pct"] == 0.0
+
+    # 3) 负向验真 A：09:40 若连续竞价后资金曲线/生态/板块本身也断供 → 必须严格 degraded / unavailable
+    res_0940_outage = _classify(
+        indexes=[],
+        tier_points=[],
+        breadth=None,
+        sector=None,
+        limit_down_count=None,
+        now=_at("09:40"),
+        cutoff_hhmm="09:40",
+    )
+    assert res_0940_outage["status"] == "degraded"
+    assert res_0940_outage["stage"] == "unavailable"
+    assert res_0940_outage["unlocked"] is False
+
+    # 4) 负向验真 B：09:45 起指数分时已应就绪，此时缺 indexes 必须严格 degraded（fail-closed 不放松）
+    res_0945_missing = _classify(
+        indexes=[],
+        tier_points=early_pts,
+        breadth=_good_breadth(up=18, broken_rate=21.7, up_30m_ago=None),
+        sector=_good_sector(strong_count=0, top_net=1.0, avg_up_ratio=40.0),
+        limit_down_count=15,
+        now=_at("09:45"),
+        cutoff_hhmm="09:45",
+    )
+    assert res_0945_missing["status"] == "degraded"
+    assert res_0945_missing["stage"] == "unavailable"
+    assert res_0945_missing["unlocked"] is False
+
+    # 5) 负向验真 C：非法 cutoff_hhmm 时绝不误入早盘观察窗，必须严格 fail-closed
+    res_bad_hhmm = _classify(
+        indexes=[],
+        tier_points=[],
+        breadth=None,
+        sector=None,
+        limit_down_count=None,
+        now=_at("09:29"),
+        cutoff_hhmm="bad",
+    )
+    assert res_bad_hhmm["status"] == "degraded"
+    assert res_bad_hhmm["stage"] == "unavailable"
+    assert res_bad_hhmm["unlocked"] is False
+
+    # 6) 负向验真 D (Codex P1)：含秒时间戳 "09:10:15" 绝不能误解析成 10:15 提前通过时间闸
+    assert iru._minutes("09:10:15") == 9 * 60 + 10
+    assert iru._minutes("2026-12-31 09:10:15") == 9 * 60 + 10
+    pts_early = [
+        {"bucket": "09:40", "super_large": 30.0, "large": 35.0, "mid": -15.0, "small": -50.0},
+        {"bucket": "09:50", "super_large": 45.0, "large": 50.0, "mid": -20.0, "small": -75.0},
+        {"bucket": "10:00", "super_large": 60.0, "large": 65.0, "mid": -30.0, "small": -95.0},
+        {"bucket": "10:10", "super_large": 80.0, "large": 85.0, "mid": -40.0, "small": -125.0},
+    ]
+    res_hms = _classify(tier_points=pts_early, now=_at("09:10"), cutoff_hhmm="09:10:15")
+    g5_hms = next(g for g in res_hms["gates"] if g["key"] == "window_stable")
+    assert g5_hms["passed"] is False and res_hms["unlocked"] is False
+
+    # 7) 负向验真 E (Codex P2)：09:29 竞价窗若涨跌停生态本身断供，仍须判 degraded
+    res_0929_no_eco = _classify(
+        indexes=[], tier_points=[], breadth=None, sector=None, limit_down_count=None,
+        now=_at("09:29"), cutoff_hhmm="09:29",
+    )
+    assert res_0929_no_eco["status"] == "degraded" and res_0929_no_eco["stage"] == "unavailable"
+
+    # 8) 负向验真 F (Codex P2)：09:40 若 indexes 非空但缺上证50（部分断供而非预期空集），仍须判 degraded
+    partial_idx = [ix for ix in _good_indexes() if ix["code"] != "000016.SH"]
+    res_0940_partial = _classify(
+        indexes=partial_idx, tier_points=early_pts,
+        breadth=_good_breadth(up=18, broken_rate=21.7, up_30m_ago=None),
+        sector=_good_sector(strong_count=10, top_net=18.6, avg_up_ratio=65.2),
+        limit_down_count=15, now=_at("09:40"), cutoff_hhmm="09:40",
+    )
+    assert res_0940_partial["status"] == "degraded" and res_0940_partial["unlocked"] is False
+
+    # 9) 入口端验真 (Codex Round-2 P1/P2)：build_intraday_reversal_unlock 传入 "09:10:15" 不得截取为 "10:15"；
+    #    且 09:40 指数取数抛异常时（与正常空集区分）必须严格返回 degraded。
+    with (
+        mock.patch.object(iru, "_prev_day_phase_from_db", return_value=("退潮", 1)),
+        mock.patch.object(iru, "_read_ledger_row", return_value=None),
+        mock.patch.object(iru, "_tier_points_from_db", return_value=early_pts),
+        mock.patch("fund_feedback._indexes_for", return_value=_good_indexes()),
+        mock.patch("fund_feedback._limit_snapshot", return_value={}),
+        mock.patch.object(iru, "_breadth_for_unlock", return_value=_good_breadth()),
+        mock.patch.object(iru, "_limit_down_count_from_snapshot", return_value=5),
+        mock.patch.object(iru, "_sector_snapshot_for", return_value=_good_sector()),
+        mock.patch.object(iru, "_full_market_breadth_from_db", return_value={"up_ratio_pct": 70.0}),
+    ):
+        res_entry_hms = iru.build_intraday_reversal_unlock(
+            trade_date=DAY, now=_at("09:10"), cutoff_hhmm="09:10:15", persist_ledger=False,
+        )
+    assert res_entry_hms["as_of_hhmm"] == "09:10"
+    assert res_entry_hms["unlocked"] is False
+
+    with (
+        mock.patch.object(iru, "_prev_day_phase_from_db", return_value=("退潮", 1)),
+        mock.patch.object(iru, "_read_ledger_row", return_value=None),
+        mock.patch.object(iru, "_tier_points_from_db", return_value=early_pts),
+        mock.patch("fund_feedback._indexes_for", side_effect=RuntimeError("index source down")),
+        mock.patch("fund_feedback._limit_snapshot", return_value={}),
+        mock.patch.object(iru, "_breadth_for_unlock", return_value=_good_breadth(up=18, broken_rate=21.7, up_30m_ago=None)),
+        mock.patch.object(iru, "_limit_down_count_from_snapshot", return_value=15),
+        mock.patch.object(iru, "_sector_snapshot_for", return_value=_good_sector(strong_count=10, top_net=18.6, avg_up_ratio=65.2)),
+        mock.patch.object(iru, "_full_market_breadth_from_db", return_value={"up_ratio_pct": 65.2}),
+    ):
+        res_entry_err = iru.build_intraday_reversal_unlock(
+            trade_date=DAY, now=_at("09:40"), cutoff_hhmm="09:40", persist_ledger=False,
+        )
+    assert res_entry_err["status"] == "degraded"
+    assert res_entry_err["unlocked"] is False
+
+
+

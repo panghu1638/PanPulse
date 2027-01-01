@@ -1774,6 +1774,19 @@ export interface IntradayStatePoint {
   } | null;
   /** 该点四档数值来源：stock_level_union_v4=主源个股级并集；industry_partition_v1=申万二级行业分区替补（clist 断供时采集并持久化）；null=无值 */
   tier_source?: string | null;
+  /** 2026-12-18 独立容灾轨（L1 THS 缺失时填充：L2 东财 bkzj / L3 新浪 MoneyFlow，不混入 tier_totals 与硬闸） */
+  fallback_tier_totals?: {
+    super_large_net_yi: number | null;
+    large_net_yi: number | null;
+    mid_net_yi: number | null;
+    small_net_yi: number | null;
+    main_net_yi?: number | null;
+    retail_net_yi?: number | null;
+    raw_small_net_yi?: number | null;
+    total_net_yi?: number | null;
+    force_gap_yi?: number | null;
+  } | null;
+  fallback_tier_source?: string | null;
   cue_basis?: "window" | "daily" | "auction";
   rising: IntradaySectorCue[];
   falling: IntradaySectorCue[];
@@ -3390,6 +3403,28 @@ export interface ScreenerStats {
 export interface NewsStockHit {
   ts_code: string;
   name: string;
+  /** 2026-12-20 P1：腾讯三族稳源实时涨跌幅（%）与真实行情基准日（非交易日显式披露） */
+  pct_chg?: number | null;
+  price?: number | null;
+  quote_date?: string;
+  /** 2026-12-20 P1：本地 market_limit_snapshots 最新尾桶连板身位 */
+  limit_streak?: number | null;
+  streak_label?: string;
+  streak_date?: string;
+}
+
+/** 2026-12-20 P0：挂载在个股快讯卡片下的巨潮 T0 法定公告 */
+export interface NewsT0Filing {
+  id: number;
+  title: string;
+  detail?: string;
+  url: string;
+  pub_date: string;
+  symbol: string;
+  name: string;
+  importance_level?: number;
+  direction?: string;
+  risk_tags?: string[];
 }
 
 /** 东财编辑标注的板块关联（BK 码与判词宇宙同源），点击进 02 主线决策 */
@@ -3401,6 +3436,11 @@ export interface NewsBoardHit {
 }
 
 export interface NewsItem {
+  id?: number;
+  /** 2026-12-20 P0：单调递增入库/聚簇刷新序列号（配合 since_seq 增量游标） */
+  seq?: number;
+  /** 2026-12-20 P0：聚簇内所有原始行 ID（供前端增量合并原地替换旧单源卡） */
+  member_ids?: number[];
   source: string;
   title: string;
   detail: string;
@@ -3414,10 +3454,21 @@ export interface NewsItem {
   canonical_entities?: string[];
   matched_signals: string[];
   category: string;
+  /** 2026-12-20 P0：原生重要级（0=普通, 1=编辑红标/重要, 2=特级突发）与信源层级 */
+  importance_level?: number;
+  source_tier?: "T0" | "T1" | string;
+  direction?: string;
+  risk_tags?: string[];
   /** 2026-12-09 P1-7：跨源事件聚簇后的全部印证来源（≥2 源时展示多源印证徽章） */
   corroborating_sources?: string[];
+  /** 2026-12-20 P1：首发源与跨源传播时滞（秒） */
+  first_mover_source?: string;
+  first_mover_ts?: number;
+  corroboration_lag_sec?: number | null;
   stock_hits?: NewsStockHit[];
   board_hits?: NewsBoardHit[];
+  /** 2026-12-20 P0：同个股 ±36h 内挂载的巨潮法定公告（T0 实锤） */
+  t0_filings?: NewsT0Filing[];
 }
 
 export interface NewsResponse {
@@ -3426,6 +3477,11 @@ export interface NewsResponse {
   total: number;
   pool_total?: number;
   range_total?: number;
+  latest_seq?: number;
+  incremental?: boolean;
+  poll_interval_sec?: number;
+  market_quote_date?: string;
+  streak_date?: string;
   filter_version: string;
   errors: string[];
   updated_at: string;

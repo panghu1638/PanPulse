@@ -3,10 +3,12 @@ import { createElement } from "react";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  AUDIO_LEADER_STORAGE_KEY,
   BROADCAST_STORAGE_VOICE,
   buildHoldingStopEvents,
   buildSkyeyeBroadcastEvents,
   buildWatchBroadcastEvents,
+  claimBroadcastAudioLeader,
   compressBurstEvents,
   computeUnifiedEnvironment,
   diffOpeningSignalEvents,
@@ -21,6 +23,7 @@ import {
   parseSavedBroadcastMode,
   pickZhVoice,
   rankZhFemaleVoice,
+  releaseBroadcastAudioLeader,
   resetBroadcastSpeechState,
   setPreferredBroadcastVoice,
   speakBroadcast,
@@ -189,6 +192,70 @@ describe("broadcastEngine Wave B/C (dual-computer full-market audio)", () => {
     ]);
   });
 
+  it("drops stale rule events whose stock code is no longer in active watchByCode", () => {
+    const watchMap = new Map<string, WatchRow>([
+      ["600371", makeWatchRow({ code: "600371", name: "万向德农", price: 11.5 })],
+    ]);
+    const rules = [
+      {
+        id: 101,
+        ts: "2026-12-21T10:29:23+08:00",
+        code: "300408",
+        name: "三环集团",
+        rule_id: "auto:outflow:5m:300408",
+        rule_name: "5分钟主力急撤",
+        severity: "urgent",
+        detail: "近5分 -0.17亿",
+      },
+      {
+        id: 102,
+        ts: "2026-12-21T10:29:30+08:00",
+        code: "600371",
+        name: "万向德农",
+        rule_id: "auto:outflow:5m:600371",
+        rule_name: "5分钟主力急撤",
+        severity: "urgent",
+        detail: "近5分 -0.11亿",
+      },
+    ] as unknown as WatchRuleFiredEvent[];
+
+    const events = buildWatchBroadcastEvents([], rules, watchMap, 5000);
+    expect(events.map((e) => e.symbol)).toEqual(["600371"]);
+    expect(events.some((e) => e.symbol === "300408")).toBe(false);
+  });
+
+  it("enforces cross-tab audio leader lock with /intraday priority and expiry takeover", () => {
+    const store = new Map<string, string>();
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => { store.set(k, v); },
+      removeItem: (k: string) => { store.delete(k); },
+    };
+    const origWindow = globalThis.window;
+    vi.stubGlobal("window", { localStorage: fakeStorage });
+    try {
+      // 其他标签页以普通优先级持锁未过期 → 本标签普通优先级被拒绝，/intraday 优先可抢占
+      fakeStorage.setItem(
+        AUDIO_LEADER_STORAGE_KEY,
+        JSON.stringify({ tabId: "other-tab", priority: 0, expiresAt: 10_000 }),
+      );
+      expect(claimBroadcastAudioLeader(false, 8_000)).toBe(false);
+      expect(claimBroadcastAudioLeader(true, 8_000)).toBe(true);
+      // 释放锁后可重新获取；其他高优锁过期后也可接管
+      releaseBroadcastAudioLeader();
+      expect(store.has(AUDIO_LEADER_STORAGE_KEY)).toBe(false);
+      fakeStorage.setItem(
+        AUDIO_LEADER_STORAGE_KEY,
+        JSON.stringify({ tabId: "other-intraday", priority: 1, expiresAt: 9_000 }),
+      );
+      expect(claimBroadcastAudioLeader(false, 8_500)).toBe(false);
+      expect(claimBroadcastAudioLeader(false, 9_500)).toBe(true);
+    } finally {
+      releaseBroadcastAudioLeader();
+      vi.stubGlobal("window", origWindow);
+    }
+  });
+
   it("extracts P0 sector ignition and P1 high-board reseal from skyeye feed", () => {
     const seen = new Set<string>();
     const skyEvents = [
@@ -243,6 +310,38 @@ describe("broadcastEngine Wave B/C (dual-computer full-market audio)", () => {
     expect(events[0].dedupeKey).toBe("watch:sig:000721:seal_decay");
     expect(events[0].title).toBe("自选预警 · 西安饮食 封单骤降");
     expect(events[0].speech).toBe("警惕，西安饮食封单骤降");
+  });
+
+  // 2026-12-15 拍板：战报标题透传后端实数明细，口播保持极简，消除“光秃秃预警像乱报”
+  it("appends backend signal detail to watch broadcast title while keeping minimal speech", () => {
+    const watchMap = new Map<string, WatchRow>([
+      [
+        "600641",
+        makeWatchRow({
+          code: "600641",
+          name: "先导基电",
+          price: 33.05,
+          signals: [
+            { key: "zha_ban", label: "炸板回落", level: "warn", detail: "第2次 · 现价33.05 距板-0.5%" },
+            { key: "seal_decay", label: "封单衰减", level: "warn", detail: "峰值8.7亿→3.2亿(-63%)" },
+            { key: "seal_up", label: "封板", level: "up", detail: "封单7.0亿" },
+          ],
+        }),
+      ],
+    ]);
+    const events = buildWatchBroadcastEvents(
+      ["600641:zha_ban", "600641:seal_decay", "600641:seal_up"],
+      [],
+      watchMap,
+      20_000,
+    );
+    expect(events).toHaveLength(3);
+    expect(events[0].title).toBe("自选预警 · 先导基电 涨停炸板（第2次 · 现价33.05 距板-0.5%）");
+    expect(events[0].speech).toBe("警惕，先导基电涨停炸板");
+    expect(events[1].title).toBe("自选预警 · 先导基电 封单骤降（峰值8.7亿→3.2亿(-63%)）");
+    expect(events[1].speech).toBe("警惕，先导基电封单骤降");
+    expect(events[2].title).toBe("自选异动 · 先导基电 强势封板（封单7.0亿）");
+    expect(events[2].speech).toBe("先导基电强势封板");
   });
 
   // 2026-12-09 分时T0（v3.1 实验）：三信号一律 P0/mine 极简口播（≤3 秒），默认 core 档长挂

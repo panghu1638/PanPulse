@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -172,6 +173,23 @@ def _get_scan_schedule():
 
 
 SCAN_TIMEOUT_SECONDS = 600  # 单套扫描上限：tushare 限流时拉全A日线可能较久
+_SECTOR_GUEST_COOLDOWN_SECONDS = 3600.0
+_sector_guest_cooldown_until: dict[str, float] = {}
+
+
+def _ths_tcp_guest_rejected() -> bool:
+    """判定 thsdk TCP 桶是否因无账号游客会话被拒而连败（避免每 5 分钟刷屏 ERROR）。"""
+    try:
+        import ths_session
+
+        health = ths_session.get_ths_health()
+        return (
+            health.get("auth_mode") == "guest"
+            and int(health.get("tcp_consecutive_failures") or 0) >= 2
+            and "session_rejected" in str(health.get("tcp_last_error") or "")
+        )
+    except Exception:
+        return False
 
 
 async def _run_due_scans(
@@ -196,6 +214,10 @@ async def _run_due_scans(
             continue  # 还没到该扫描的起始时刻，错峰等待
         if last_runs.get(key) == td_iso:
             continue  # 今日已跑过
+        if key == "sector":
+            cool_until = _sector_guest_cooldown_until.get(td_iso, 0.0)
+            if cool_until > time.monotonic() and _ths_tcp_guest_rejected():
+                continue
         if probe_fallback and needs_index_bar:
             logger.info(
                 "screener_scan_deferred_index key=%s date=%s (指数日线未发布，等发布后重试)",
@@ -225,6 +247,8 @@ async def _run_due_scans(
                 continue
             await _record_gate_block_from_result(result, td_iso)
             last_runs[key] = td_iso
+            if key == "sector":
+                _sector_guest_cooldown_until.pop(td_iso, None)
             logger.info(
                 "screener_scan_done key=%s date=%s added=%s total=%s",
                 key, td_iso, result.get("added"), result.get("total"),
@@ -235,7 +259,17 @@ async def _run_due_scans(
                 key, td_iso, SCAN_TIMEOUT_SECONDS,
             )
         except Exception:
-            logger.exception("screener_scan_failed key=%s date=%s", key, td_iso)
+            if key == "sector" and _ths_tcp_guest_rejected():
+                _sector_guest_cooldown_until[td_iso] = (
+                    time.monotonic() + _SECTOR_GUEST_COOLDOWN_SECONDS
+                )
+                logger.warning(
+                    "screener_scan_sector_guest_cooldown date=%s cooldown_s=%d "
+                    "(thsdk TCP 游客会话被拒，降频至每小时探针一次)",
+                    td_iso, int(_SECTOR_GUEST_COOLDOWN_SECONDS),
+                )
+            else:
+                logger.exception("screener_scan_failed key=%s date=%s", key, td_iso)
     return last_runs
 
 

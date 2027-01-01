@@ -494,18 +494,19 @@ class IndustryPartitionFallbackTest(unittest.TestCase):
         self.assertTrue(all(d > time.monotonic() for d in seen_deadlines))
 
     def test_follower_wait_covers_fallback_budget(self):
-        """singleflight 跟随方等待须覆盖新最坏采集时长（14+8+12+2），防早退拿旧档。"""
+        """singleflight 跟随方等待须覆盖新最坏采集时长（14+8+12+10+2），防早退拿旧档。"""
         worst = (
             market_sources._SOURCE_GLOBAL_TIMEOUT_SECONDS
             + market_sources._TIER_FALLBACK_TIMEOUT_SECONDS
             + market_sources._TIER_THS_TIMEOUT_SECONDS
+            + market_sources._TIER_SINA_TIMEOUT_SECONDS
         )
         source = Path(market_sources.__file__).read_text(encoding="utf-8")
         self.assertIn(
-            "_SOURCE_GLOBAL_TIMEOUT_SECONDS\n            + _TIER_FALLBACK_TIMEOUT_SECONDS\n            + _TIER_THS_TIMEOUT_SECONDS\n            + 2",
+            "_SOURCE_GLOBAL_TIMEOUT_SECONDS\n            + _TIER_FALLBACK_TIMEOUT_SECONDS\n            + _TIER_THS_TIMEOUT_SECONDS\n            + _TIER_SINA_TIMEOUT_SECONDS\n            + 2",
             source,
         )
-        self.assertGreaterEqual(worst, 30)
+        self.assertGreaterEqual(worst, 40)
 
 
 class ThsMarketTierFallbackTest(unittest.TestCase):

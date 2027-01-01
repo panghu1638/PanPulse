@@ -411,6 +411,29 @@ def test_build_rule_section_hydrates_daily_first_from_ledger():
     }
 
 
+def test_build_rule_section_filters_out_removed_watch_codes_while_preserving_ledger():
+    """2026-12-21 进化审 Shape A：已移出自选的票当日历史 rule_events 不得再进快照 feed，同时库表审计记录保留。"""
+    _require_module()
+    conn = _mem_conn()
+    wr.ensure_tables(conn)
+    wr.persist_rule_events(conn, [
+        _event(code="600519", rule_id="r-pct", dedup_key=f"{DAY}:600519:r-pct:first:f"),
+        _event(code="300408", name="三环集团", rule_id="auto:outflow:5m:300408",
+               rule_name="5分钟主力急撤", severity="urgent",
+               dedup_key=f"{DAY}:300408:auto:outflow:5m:300408:first:f"),
+    ])
+
+    section, _ = wr.build_rule_section(
+        [_rule(code="600519")], [_row(code="600519", pct_chg=1.0)], _fresh_state(), conn, _ctx(),
+    )
+    assert [ev["code"] for ev in section["rule_events"]] == ["600519"]
+    # 空自选时快照 rule_events 也必须清空（零残留）
+    empty_section, _ = wr.build_rule_section([], [], _fresh_state(), conn, _ctx())
+    assert empty_section["rule_events"] == []
+    # DB 落账保持完整，供 /api/watchlist/rule-events 审计查询
+    assert conn.execute("SELECT COUNT(*) FROM rule_events WHERE trade_date=?", (DAY,)).fetchone()[0] == 2
+
+
 # ---------------------------------------------------------------- 落账幂等
 
 

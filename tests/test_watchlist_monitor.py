@@ -1255,3 +1255,288 @@ def test_sync_all_to_pool_empty_or_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(wm, "_pool_trade_date",
                         lambda: (_ for _ in ()).throw(RuntimeError("cal down")))
     assert wm.sync_all_to_pool() is None
+
+
+# ---------------- 2026-12-15 拍板：盘口原子闸 + 首炸快报/二炸10-20s防抖/封单衰减确认 ----------------
+
+
+def test_tencent_batch_quote_attaches_atomic_book_and_skips_second_orderbook_fetch(monkeypatch):
+    """东财熔断兜底腾讯时，_batch_quotes_tencent 同帧解析五档盘口，_assemble_rows 直接复用，
+    零二次调用 _safe_order_book，物理消除价格与五档跨秒撕裂。"""
+    raw = (
+        'v_sh600641="'
+        + "~".join([
+            "1", "先导基电", "600641", "33.21", "30.19", "29.77", "900000",
+            "450000", "450000",
+            "33.21", "211435", "33.20", "1000", "33.19", "500", "33.18", "300", "33.17", "200",
+            "0.00", "0", "0.00", "0", "0.00", "0", "0.00", "0", "0.00", "0", "",
+            "20261215141200", "3.02", "10.00", "33.21", "29.06",
+            "33.21/900000/2834100000", "900000", "283410", "9.6", "40.0", "",
+            "33.21", "29.06", "13.7", "309.06", "309.06", "5.0",
+            "33.21", "27.17", "1.60",
+        ])
+        + '~";'
+    )
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return raw.encode("gbk")
+
+    import urllib.request
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: _Resp())
+    quotes = wm._batch_quotes_tencent(["600641"])
+    tx_book = quotes["600641"]["_tx_book"]
+    assert tx_book["bid1_price"] == 33.21
+    assert tx_book["book_price"] == 33.21
+    assert tx_book["ask_vol"] == 0
+    assert tx_book["seal_amount"] == pytest.approx(33.21 * 211435 * 100)
+
+    wm.reset_limit_alert_state()
+    wm._seal_peaks.clear()
+    wm._seal_day = ""
+    wm._limit_prices.clear()
+    wm._limit_day = ""
+    orderbook_calls = {"n": 0}
+
+    def fail_if_called(code):
+        orderbook_calls["n"] += 1
+        raise AssertionError("已有腾讯同帧盘口，不应二次请求 _safe_order_book")
+
+    monkeypatch.setattr(wm, "_batch_quotes", lambda codes: quotes)
+    monkeypatch.setattr(wm, "_safe_order_book", fail_if_called)
+    monkeypatch.setattr(wm, "board_index", lambda: {})
+    monkeypatch.setattr(wm, "board_fund_window_map", lambda: {})
+    monkeypatch.setattr(wm, "flow_history", lambda code: [])
+    monkeypatch.setattr(wm, "_line_sector_for", lambda name, today: None)
+    monkeypatch.setattr(wm, "minute_flow_for", lambda code, today: {})
+    monkeypatch.setattr(wm, "_sample_ths_mainnet_for_alerts", lambda payload, today: None)
+    monkeypatch.setattr(wm, "_ths_mainnet_map", lambda today: {})
+
+    payload = {"source_gaps": [], "is_trading_day": True, "in_session": True}
+    meta = [{"code": "600641", "name": "先导基电", "industry": "半导体材料", "board_code": "", "added_at": None}]
+    _, rows = wm._assemble_rows(meta, payload, "2026-12-15", "20261215", track_limit_alerts=True)
+    assert orderbook_calls["n"] == 0
+    assert rows[0]["seal_amount"] == pytest.approx(33.21 * 211435 * 100)
+    assert any(s["key"] == "seal_up" for s in rows[0]["signals"])
+
+
+def test_cross_frame_tear_blocks_fake_seal_decay_and_fake_zha_ban(monkeypatch):
+    """600641 跨帧撕裂回归锁：
+    1) quotes=33.21(封板) 但数秒后盘口已开板(bid1=33.11, ask_vol=500, 买一仅300万)
+       → 严禁把普通买一冒充涨停封单误报 seal_decay；
+    2) quotes=33.11(闪开) 但数秒后盘口已回封(book_price=33.21, bid1=33.21, ask_vol=0)
+       → 不得误报 zha_ban。
+    """
+    wm.reset_limit_alert_state()
+    wm._seal_peaks.clear()
+    wm._seal_day = ""
+    wm._limit_prices.clear()
+    wm._limit_day = ""
+    # 预先写入当日峰值 8.72 亿
+    wm.record_seal("600641", 8.72e8, True, "2026-12-15")
+
+    monkeypatch.setattr(wm, "board_index", lambda: {})
+    monkeypatch.setattr(wm, "board_fund_window_map", lambda: {})
+    monkeypatch.setattr(wm, "flow_history", lambda code: [])
+    monkeypatch.setattr(wm, "_line_sector_for", lambda name, today: None)
+    monkeypatch.setattr(wm, "minute_flow_for", lambda code, today: {})
+    monkeypatch.setattr(wm, "_sample_ths_mainnet_for_alerts", lambda payload, today: None)
+    monkeypatch.setattr(wm, "_ths_mainnet_map", lambda today: {})
+    meta = [{"code": "600641", "name": "先导基电", "industry": "半导体材料", "board_code": "", "added_at": None}]
+
+    # 场景 1：quotes 封板 33.21，但盘口已开板到 33.11
+    monkeypatch.setattr(wm, "_batch_quotes", lambda codes: {
+        "600641": {"f12": "600641", "f14": "先导基电", "f2": 33.21, "f3": 10.0, "f15": 33.21, "f62": 1e8},
+    })
+    monkeypatch.setattr(wm, "_safe_order_book", lambda code: {
+        "bid_vol": 900.0, "ask_vol": 500.0, "bid1_price": 33.11, "book_price": 33.11,
+        "limit_up": 33.21, "limit_down": 27.17, "avg_price": 31.49,
+        "seal_amount": 33.11 * 900 * 100,
+    })
+    _, rows = wm._assemble_rows(
+        meta, {"source_gaps": [], "is_trading_day": True, "in_session": True},
+        "2026-12-15", "20261215", track_limit_alerts=True,
+    )
+    assert rows[0]["seal_amount"] is None
+    assert "seal_shrink_pct" not in rows[0]
+    assert "seal_decay" not in [s["key"] for s in rows[0]["signals"]]
+
+    # 场景 2：quotes 开板 33.11，但盘口已回封 33.21 (ask_vol=0)
+    monkeypatch.setattr(wm, "_batch_quotes", lambda codes: {
+        "600641": {"f12": "600641", "f14": "先导基电", "f2": 33.11, "f3": 9.67, "f15": 33.21, "f62": 1e8},
+    })
+    monkeypatch.setattr(wm, "_safe_order_book", lambda code: {
+        "bid_vol": 210000.0, "ask_vol": 0.0, "bid1_price": 33.21, "book_price": 33.21,
+        "limit_up": 33.21, "limit_down": 27.17, "avg_price": 31.49,
+        "seal_amount": 7.0e8,
+    })
+    _, rows2 = wm._assemble_rows(
+        meta, {"source_gaps": [], "is_trading_day": True, "in_session": True},
+        "2026-12-15", "20261215", track_limit_alerts=True,
+    )
+    assert "zha_ban" not in [s["key"] for s in rows2[0]["signals"]]
+
+
+def test_limit_alert_state_first_break_fast_second_break_needs_10s_confirm():
+    """2026-12-15 拍板：同股首炸 0 延迟秒报；回封后二炸 6 秒闪开过滤；二炸持续 ≥10s 才确认；
+    二炸单帧急砸 ≥1.5% 或破均价走核按钮快轨直出；封单衰减持续 ≥10s 才确认。"""
+    wm.reset_limit_alert_state()
+    try:
+        # 1) 14:03 首次炸板（broken_episodes == 0）→ 0 延迟立即确认
+        st1 = wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=False, is_zha_ban=True, price=32.86, limit_up=33.21,
+            avg_dev_pct=4.5, seal_shrink_pct=None, now_mono=100.0,
+        )
+        assert st1["zha_ban_confirmed"] is True
+        assert st1["zha_ban_episode"] == 1
+        sigs1 = wm.compute_signals({
+            "price": 32.86, "high": 33.21, "limit_up": 33.21, **st1,
+        })
+        zb1 = next(s for s in sigs1 if s["key"] == "zha_ban")
+        assert "现价32.86" in zb1["detail"] and "第2次" not in zb1["detail"]
+
+        # 2) 14:04 回封，刚回封封单爬坡单帧缩水 60% → seal_decay 不应单帧秒报
+        st_reseal = wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=True, is_zha_ban=False, price=33.21, limit_up=33.21,
+            avg_dev_pct=5.4, seal_shrink_pct=60.0, now_mono=160.0,
+        )
+        assert st_reseal["zha_ban_confirmed"] is False
+        assert st_reseal["seal_decay_confirmed"] is False
+
+        # 8 秒后封单补回（缩水 18% < 40%）→ 清除 pending，零误报
+        st_rebuilt = wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=True, is_zha_ban=False, price=33.21, limit_up=33.21,
+            avg_dev_pct=5.4, seal_shrink_pct=18.0, now_mono=168.0,
+        )
+        assert st_rebuilt["seal_decay_confirmed"] is False
+
+        # 3) 14:10:41 二次 6 秒闪炸（33.11 仅距板 -0.3%，均差为正）→ 首帧暂抑
+        st_flash = wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=False, is_zha_ban=True, price=33.11, limit_up=33.21,
+            avg_dev_pct=5.1, seal_shrink_pct=None, now_mono=500.0,
+        )
+        assert st_flash["zha_ban_confirmed"] is False
+
+        # 6 秒后（t=506）已秒回封 → pending 清除，全程零误报
+        st_flash_end = wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=True, is_zha_ban=False, price=33.21, limit_up=33.21,
+            avg_dev_pct=5.4, seal_shrink_pct=20.0, now_mono=506.0,
+        )
+        assert st_flash_end["zha_ban_confirmed"] is False
+
+        # 4) 二次持续炸板：t=530 首帧不报，t=538 (8s < 10s) 仍不报，t=541 (11s >= 10s) 正式确认
+        assert wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=False, is_zha_ban=True, price=33.12, limit_up=33.21,
+            avg_dev_pct=5.1, seal_shrink_pct=None, now_mono=530.0,
+        )["zha_ban_confirmed"] is False
+        assert wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=False, is_zha_ban=True, price=33.08, limit_up=33.21,
+            avg_dev_pct=5.0, seal_shrink_pct=None, now_mono=538.0,
+        )["zha_ban_confirmed"] is False
+        st_confirmed = wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=False, is_zha_ban=True, price=33.05, limit_up=33.21,
+            avg_dev_pct=4.9, seal_shrink_pct=None, now_mono=541.0,
+        )
+        assert st_confirmed["zha_ban_confirmed"] is True
+        assert st_confirmed["zha_ban_episode"] == 2
+        sigs2 = wm.compute_signals({
+            "price": 33.05, "high": 33.21, "limit_up": 33.21, **st_confirmed,
+        })
+        zb2 = next(s for s in sigs2 if s["key"] == "zha_ban")
+        assert "第2次" in zb2["detail"] and "现价33.05" in zb2["detail"]
+
+        # 5) 回封后三炸直接核按钮砸深 ≥1.5% → 快轨直出不等 10s
+        wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=True, is_zha_ban=False, price=33.21, limit_up=33.21,
+            avg_dev_pct=5.4, seal_shrink_pct=15.0, now_mono=600.0,
+        )
+        st_nuke = wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=False, is_zha_ban=True, price=32.60, limit_up=33.21,
+            avg_dev_pct=3.5, seal_shrink_pct=None, now_mono=620.0,
+        )
+        assert st_nuke["zha_ban_confirmed"] is True
+        assert st_nuke["zha_ban_episode"] == 3
+
+        # 6) 封单持续衰减 ≥10s 才确认，detail 带峰值→现值
+        wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=True, is_zha_ban=False, price=33.21, limit_up=33.21,
+            avg_dev_pct=5.4, seal_shrink_pct=63.0, now_mono=700.0,
+        )
+        st_decay_ok = wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=True, is_zha_ban=False, price=33.21, limit_up=33.21,
+            avg_dev_pct=5.4, seal_shrink_pct=63.0, now_mono=711.0,
+        )
+        assert st_decay_ok["seal_decay_confirmed"] is True
+        sigs_decay = wm.compute_signals({
+            "price": 33.21, "high": 33.21, "limit_up": 33.21,
+            "seal_amount": 3.2e8, "seal_peak_yi": 8.72, "seal_shrink_pct": 63.0,
+            **st_decay_ok,
+        })
+        sd = next(s for s in sigs_decay if s["key"] == "seal_decay")
+        assert sd["detail"] == "峰值8.7亿→3.2亿(-63%)"
+
+        # 7) 跨日清零：次日再次首炸恢复 0 延迟快报
+        st_next_day = wm.evaluate_limit_alert_state(
+            "600641", "2026-12-16",
+            is_sealed=False, is_zha_ban=True, price=36.40, limit_up=36.53,
+            avg_dev_pct=3.0, seal_shrink_pct=None, now_mono=800.0,
+        )
+        assert st_next_day["zha_ban_confirmed"] is True
+        assert st_next_day["zha_ban_episode"] == 1
+    finally:
+        wm.reset_limit_alert_state()
+
+
+def test_hydrate_broken_episodes_survives_restart(monkeypatch, tmp_path):
+    """盘中重启后从 market_limit_snapshots 水化当日已炸板集，防止二炸被重置成首炸秒报。"""
+    _wire_db(monkeypatch, tmp_path)
+    wm.reset_limit_alert_state()
+    conn = sqlite3.connect(tmp_path / "watch.db")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS market_limit_snapshots "
+        "(trade_date TEXT, bucket_ts TEXT, direction TEXT, symbols TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO market_limit_snapshots (trade_date, bucket_ts, direction, symbols) "
+        "VALUES ('2026-12-15', '2026-12-15 14:00', 'broken', '[\"600641.SH\"]')"
+    )
+    conn.commit()
+    conn.close()
+    try:
+        wm.hydrate_broken_episodes("2026-12-15")
+        # 重启后 600641 闪炸仅距板 -0.3% → 应识别为二炸进入 10s 确认，不得首帧秒报
+        st = wm.evaluate_limit_alert_state(
+            "600641", "2026-12-15",
+            is_sealed=False, is_zha_ban=True, price=33.11, limit_up=33.21,
+            avg_dev_pct=5.1, seal_shrink_pct=None, now_mono=100.0,
+        )
+        assert st["zha_ban_confirmed"] is False
+        # 未曾炸过的票（300570）首炸仍 0 延迟秒报
+        st_fresh = wm.evaluate_limit_alert_state(
+            "300570", "2026-12-15",
+            is_sealed=False, is_zha_ban=True, price=140.0, limit_up=140.5,
+            avg_dev_pct=4.0, seal_shrink_pct=None, now_mono=100.0,
+        )
+        assert st_fresh["zha_ban_confirmed"] is True
+        assert st_fresh["zha_ban_episode"] == 1
+    finally:
+        wm.reset_limit_alert_state()

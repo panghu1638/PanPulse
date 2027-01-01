@@ -929,6 +929,13 @@ def get_intraday_balance_delta(
 
 # ---------------- 盘中资金动向单源聚合（2026-12-10 · 供 /intraday 顶部微条与语音播报） ----------------
 
+# 2026-12-16 拍板（62 日实证校准）：
+# 全市场早盘 <50 亿小正脉冲多为开盘噪音随即翻负（20/62 日），须峰值 ≥50 亿才算有效正峰；
+# 由正转负后不再计算 >100% 的畸变回吐百分比，改显「峰+X亿→转流出-Y亿」；
+# 无有效正峰但单边净流出 ≤-50 亿（含 13/62 日全天负值）诚实披露「主力净流出-Y亿」。
+_FUND_SHIFT_MIN_PEAK_YI = 50.0
+_FUND_SHIFT_OUTFLOW_DISPLAY_YI = 50.0
+
 _FUND_SHIFT_CAMP_LABELS = {
     "offense_tech": "进攻科技",
     "broker": "券商",
@@ -950,6 +957,11 @@ def _fund_shift_camp_of(sector: str) -> str:
     return cat
 
 
+def _fmt_signed_outflow_yi(val: float) -> str:
+    """格式化净流出亿元，避免 -0.3 四舍五入为 '-0'。"""
+    return f"{val:.1f}" if abs(val) < 10.0 else f"{val:.0f}"
+
+
 def _market_giveback_stats(frames: list[dict[str, Any]]) -> dict[str, Any]:
     """统计全天主力净额截至当前峰值、回吐额/比例与尾段连续下降档数。"""
     pts = [
@@ -961,6 +973,7 @@ def _market_giveback_stats(frames: list[dict[str, Any]]) -> dict[str, Any]:
         return {
             "peak_net_yi": None,
             "cur_net_yi": None,
+            "peak_valid": False,
             "giveback_yi": None,
             "giveback_pct": None,
             "down_steps": 0,
@@ -975,8 +988,15 @@ def _market_giveback_stats(frames: list[dict[str, Any]]) -> dict[str, Any]:
             down_steps += 1
         else:
             break
-    giveback_yi = round(max(0.0, peak_val - cur_val), 1) if peak_val > 0 else 0.0
-    giveback_pct = round(giveback_yi / peak_val * 100.0, 1) if peak_val > 0 else None
+    has_valid_peak = peak_val >= _FUND_SHIFT_MIN_PEAK_YI
+    giveback_raw = max(0.0, peak_val - cur_val) if has_valid_peak else 0.0
+    giveback_yi = round(giveback_raw, 1)
+    # 仅有效正峰且当前仍 ≥0 时回吐百分比落在 [0, 100]；翻负或微脉冲置 None 防 >100% 畸变
+    giveback_pct = (
+        round(giveback_raw / peak_val * 100.0, 1)
+        if (has_valid_peak and cur_val >= 0.0)
+        else None
+    )
     delta_20m = None
     if len(pts) >= 3:
         delta_20m = round(pts[-1][1] - pts[-3][1], 1)
@@ -985,6 +1005,7 @@ def _market_giveback_stats(frames: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "peak_net_yi": round(peak_val, 1),
         "cur_net_yi": round(cur_val, 1),
+        "peak_valid": has_valid_peak,
         "giveback_yi": giveback_yi,
         "giveback_pct": giveback_pct,
         "down_steps": down_steps,
@@ -1101,7 +1122,10 @@ def build_intraday_fund_shift(
         mstats["peak_net_yi"] is not None and mstats["peak_net_yi"] >= 150.0
         and mstats["down_steps"] >= 3
         and mstats["giveback_yi"] is not None and mstats["giveback_yi"] >= 50.0
-        and mstats["giveback_pct"] is not None and mstats["giveback_pct"] >= 20.0
+        and (
+            (mstats["cur_net_yi"] is not None and mstats["cur_net_yi"] < 0)
+            or (mstats["giveback_pct"] is not None and mstats["giveback_pct"] >= 20.0)
+        )
     )
 
     out_name = outflow_top[0]["sector"] if outflow_top else (tech["top_outflow_sector"] or "科技")
@@ -1140,11 +1164,20 @@ def build_intraday_fund_shift(
 
     out_txt = " · ".join(f"{x['sector']}{x['delta_pct_chg']:+.2f}%" for x in outflow_top) if outflow_top else "无明显急撤"
     in_txt = " · ".join(f"{x['sector']}{x['delta_pct_chg']:+.2f}%" for x in inflow_top) if inflow_top else "无明显领拉"
-    give_txt = (
-        f" ｜ 主力峰后回吐-{mstats['giveback_yi']:.0f}亿(-{mstats['giveback_pct']:.0f}%)"
-        if (mstats["giveback_yi"] and mstats["giveback_yi"] >= 30.0 and mstats["giveback_pct"] is not None)
-        else ""
-    )
+    peak_yi = mstats["peak_net_yi"]
+    cur_yi = mstats["cur_net_yi"]
+    if mstats.get("peak_valid") and peak_yi is not None and cur_yi is not None and cur_yi < 0:
+        give_txt = f" ｜ 主力峰+{peak_yi:.0f}亿→转流出{_fmt_signed_outflow_yi(cur_yi)}亿"
+    elif (
+        mstats.get("peak_valid")
+        and mstats["giveback_yi"] is not None and mstats["giveback_yi"] >= 30.0
+        and mstats["giveback_pct"] is not None
+    ):
+        give_txt = f" ｜ 主力峰后回吐{mstats['giveback_yi']:.0f}亿({mstats['giveback_pct']:.0f}%)"
+    elif cur_yi is not None and cur_yi <= -_FUND_SHIFT_OUTFLOW_DISPLAY_YI:
+        give_txt = f" ｜ 主力净流出{_fmt_signed_outflow_yi(cur_yi)}亿"
+    else:
+        give_txt = ""
     headline = f"撤出[{out_txt}] → 流向[{in_txt}]{give_txt}"
 
     return {

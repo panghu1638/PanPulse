@@ -14,8 +14,9 @@ six>=1.16
 lxml>=4.9
 # tgb_client / tgb_intraday_distiller 网页解析依赖（显式声明，避免干净安装缺失）
 beautifulsoup4>=4.12
-# 同花顺盘中行情 SDK：钉死小版本，盘后数据不受影响，升级前须验证竞价快照
-thsdk==1.7.18
+# 同花顺盘中行情 SDK（2026-12-18 升级适配 2.0.3）：query_wencai_nlp 免登 HTTP 驱动分层/竞价/盯单主力，
+# 板块清单/成分/聚合走 TCP 鉴权（由 backend/ths_session.py 单点适配与双桶熔断，不含扫码登录）；升级前须验证返参结构
+thsdk==2.0.3
 
 # pydantic v2 在 <3.10 解释器上 re-eval 字符串注解（X | None）需要此兜底包
 # （2026-10-17：系统 python3.9 跑测试用；venv 3.12 标记为假不安装）

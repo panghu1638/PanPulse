@@ -334,3 +334,91 @@ def test_balance_timeline_off_board_flag_and_fund_shift_defense_replay():
     assert "资金切防守" in shift["speech"]
     assert "半导体设备" in shift["headline"]
     assert "银行" in shift["headline"]
+
+
+def test_fund_shift_giveback_three_states_and_no_over_100_pct():
+    """2026-12-16 实盘回归：防微弱正脉冲分母爆炸(-877%)、翻负去>100%、补全天负值流出披露。"""
+    import sector_balance_timeline as sbt
+
+    def _make_timeline(points: list[tuple[str, float]]) -> dict:
+        sample_item = {
+            "sector": "半导体设备", "sector_display": "半导体设备", "board_code": "BK1036",
+            "board_kind": "industry", "side": "technology", "is_dynamic": False,
+            "is_broad_concept": False, "is_overlap_clone": False, "pct_chg": 1.35,
+            "today_net_yi": 5.33, "flow_rate_pct": 1.0, "amount_yi": 100.0,
+            "peak_pct": 2.0, "peak_time": "10:00", "pullback_pct": 0.65,
+            "peak_net_yi": 6.0, "flow_giveback_yi": 0.67,
+        }
+        by_t = {
+            slot: {
+                "time": slot, "missing": False, "future": False, "quote_degraded": False,
+                "captured_at": f"2026-12-16T{slot}:00+08:00", "backfilled": False,
+                "market_main_net_yi": val, "broken_count": 5, "items": [sample_item],
+            }
+            for slot, val in points
+        }
+        last_slot = points[-1][0]
+        full_frames = [
+            by_t.get(
+                slot,
+                {"time": slot, "missing": slot <= last_slot, "future": slot > last_slot,
+                 "quote_degraded": False, "items": []},
+            )
+            for slot in sbt.BALANCE_TIME_SLOTS
+        ]
+        return {
+            "trade_date": "2026-12-16", "as_of": last_slot, "status": "ready", "degraded": False,
+            "available_frames": len(points), "elapsed_frames": len(points),
+            "quote_degraded_frames": 0, "total_frames": len(sbt.BALANCE_TIME_SLOTS),
+            "missing_times": [], "broad_concept_count": 0, "inflections": [],
+            "frames": full_frames,
+        }
+
+    # 1. 复刻 2026-12-16 10:30 实盘：09:30 微脉冲 +19.31 → 10:30 -150.04（不得出现 -877% / 峰后回吐）
+    s_live = sbt.build_intraday_fund_shift(_make_timeline([
+        ("09:30", 19.31), ("09:40", -26.75), ("09:50", -77.41),
+        ("10:00", -85.24), ("10:10", -102.54), ("10:20", -124.01), ("10:30", -150.04),
+    ]))
+    assert s_live["market_giveback_pct"] is None
+    assert "877" not in s_live["headline"]
+    assert "峰后回吐" not in s_live["headline"]
+    assert "主力净流出-150亿" in s_live["headline"]
+
+    # 2. 全天单边负值（2026-11-16：-17.4 → -935.9）：补齐静默盲区，诚实披露净流出
+    s_neg = sbt.build_intraday_fund_shift(_make_timeline([
+        ("09:30", -17.4), ("10:00", -210.0), ("10:30", -935.9),
+    ]))
+    assert s_neg["market_giveback_pct"] is None
+    assert "主力净流出-936亿" in s_neg["headline"]
+
+    # 3. 有效正峰后由正转负（2026-12-04：+143.4 → -1002.5）：不显 >100% 百分比，显峰→转流出
+    s_cross = sbt.build_intraday_fund_shift(_make_timeline([
+        ("09:40", 143.4), ("10:00", 50.0), ("10:30", -1002.5),
+    ]))
+    assert s_cross["market_giveback_pct"] is None
+    assert "主力峰+143亿→转流出-1002亿" in s_cross["headline"]
+
+    # 4. 有效正峰刚翻负 -0.3亿：不得格式化为 "-0亿"
+    s_tiny_neg = sbt.build_intraday_fund_shift(_make_timeline([
+        ("09:40", 164.5), ("10:00", 80.0), ("10:30", -0.3),
+    ]))
+    assert s_tiny_neg["market_giveback_pct"] is None
+    assert "-0亿" not in s_tiny_neg["headline"]
+    assert "转流出-0.3亿" in s_tiny_neg["headline"]
+
+    # 5. 有效正峰仍在正值回吐（2026-12-10：+581.7 → +477.5）：正常显示 0–100% 且无双重负号
+    s_pos = sbt.build_intraday_fund_shift(_make_timeline([
+        ("10:00", 581.7), ("10:10", 540.0), ("10:20", 500.0), ("10:30", 477.5),
+    ]))
+    assert s_pos["market_giveback_pct"] == 17.9
+    assert "主力峰后回吐104亿(18%)" in s_pos["headline"]
+    assert "回吐-" not in s_pos["headline"]
+
+    # 6. 大峰连撤翻负（peak≥150 亿连降 3 档且翻负）：large_giveback 不因 giveback_pct=None 漏报
+    s_big_cross = sbt.build_intraday_fund_shift(_make_timeline([
+        ("09:40", 180.0), ("09:50", 120.0), ("10:00", 40.0), ("10:10", -20.0),
+    ]))
+    assert s_big_cross["market_giveback_pct"] is None
+    assert s_big_cross["regime"] == "market_giveback"
+    assert s_big_cross["priority"] == "p0"
+

@@ -982,6 +982,13 @@ export default function IntradayRhythmPage() {
           }
         />
 
+        {/* 盘中纪律卡（9/6 拍板方案一；2026-12-23 拍板方案 A：提到 ConsoleHeaderStrip 正下方、
+            总令条与开盘预警带之前，避免完整全览展开时被上方高卡挤到首屏底；
+            副屏精简模式仍条件卸载，2026-12-09 瘦身主包契约不变，「今日竞价偏弱」由总令条琥珀胶囊承接） */}
+        {!compactCockpit && (
+          <IntradayDisciplineCard auction={data?.auction_snapshot} pageDate={date} />
+        )}
+
         {/* 双机副屏统一作战环境 + 大字实时播报带（2026-12-08 Wave B/C：替代错位的个人持仓卡，
             A 机同花顺下单时 B 机余光 1 秒扫清环境并自动语音播报全市场突发事件） */}
         <IntradayLiveTickerBar
@@ -1000,13 +1007,7 @@ export default function IntradayRhythmPage() {
             三信号同屏，盘中 60s 自轮询——空空龙四次开盘定性退潮的信号族 */}
         <OpeningAlertBand date={date} todayIsTradingDay={todayIsTradingDay} onSectorLifecycle={onSectorLifecycle} refreshTick={manualTick} onData={onOpeningSignalsData} />
 
-        {/* 盘中纪律卡（9/6 拍板方案一）：副屏精简模式条件卸载（2026-12-09 瘦身主包：原
-            hidden 隐藏态仍渲染，改不挂载），完整全览可见；「今日竞价偏弱」由总令条琥珀胶囊承接 */}
-        {!compactCockpit && (
-          <IntradayDisciplineCard auction={data?.auction_snapshot} pageDate={date} />
-        )}
-
-        {/* 竞价槽位（纪律卡之后、时间轴之前；精简/全览均常驻，不加 intraday-sec-* 锚点 id）：
+        {/* 竞价槽位（纪律卡与开盘预警带之后、时间轴之前；精简/全览均常驻，不加 intraday-sec-* 锚点 id）：
             9:15-9:30 竞价窗内由「竞价预演」值守（拍板创新A：三榜 + 昨日断板高危，可手动收起）；
             其余时段——9:30 后 / 预演收起后 / 历史日回看——由「09:25 竞价留档条」接管同一槽位
             （2026-12-11 方案 A：节奏带挂载下线后保留的唯一资产①），二者互斥。

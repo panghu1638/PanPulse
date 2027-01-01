@@ -87,6 +87,13 @@ def persist_sector_close_snapshot(snapshot: dict) -> bool:
         )
         changed = conn.total_changes > 0
         conn.commit()
+    if changed:
+        try:
+            import linkage_fund_radar
+
+            linkage_fund_radar.invalidate_cache(trade_date)
+        except Exception:
+            logger.debug("linkage_fund_radar_invalidate_skipped", exc_info=True)
     return changed
 
 

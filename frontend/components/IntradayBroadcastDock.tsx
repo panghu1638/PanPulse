@@ -6,9 +6,11 @@ import { usePathname } from "next/navigation";
 import { ChevronDown, ChevronUp, Radio, RotateCcw, Trash2, Volume2, VolumeX } from "lucide-react";
 import {
   buildWatchBroadcastEvents,
+  claimBroadcastAudioLeader,
   filterAndDedupeEvents,
   getBroadcastSessionState,
   normalizeCode6,
+  releaseBroadcastAudioLeader,
   speakBroadcastBatch,
   subscribeBroadcastEvents,
   type BroadcastEvent,
@@ -56,14 +58,34 @@ function BroadcastActiveRunner({
   rate: number;
 }) {
   const { snapshot } = useWatchSnapshot();
+  const preferAudioLeader = isIntradayRoute(usePathname());
 
   // 用 ref 持有最新 mode / rate，避免切换语速重建副作用或触发额外请求
   const modeRef = useRef(mode);
   const rateRef = useRef(rate);
+  const preferLeaderRef = useRef(preferAudioLeader);
   useEffect(() => {
     modeRef.current = mode;
     rateRef.current = rate;
-  }, [mode, rate]);
+    preferLeaderRef.current = preferAudioLeader;
+  }, [mode, rate, preferAudioLeader]);
+
+  // 跨标签页唯一发声主控锁心跳：同一浏览器开多标签时仅 1 个标签页出声（/intraday 优先）
+  useEffect(() => {
+    claimBroadcastAudioLeader(preferLeaderRef.current);
+    const timer = window.setInterval(() => {
+      claimBroadcastAudioLeader(preferLeaderRef.current);
+    }, 2000);
+    const onUnload = () => releaseBroadcastAudioLeader();
+    window.addEventListener("pagehide", onUnload);
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pagehide", onUnload);
+      window.removeEventListener("beforeunload", onUnload);
+      releaseBroadcastAudioLeader();
+    };
+  }, [preferAudioLeader]);
 
   const cooldownRef = useRef<Map<string, number>>(new Map());
   const watchTrackerRef = useRef<Map<string, AlertTracker>>(new Map());
@@ -92,8 +114,12 @@ function BroadcastActiveRunner({
       if (accepted.length === 0) return;
       appendBroadcastFeed(accepted);
       // 收盘静音硬守卫：仅工作日 09:15-11:30 / 13:00-15:00 自动发声，收盘后/午休/周末只留战报记录不出声
+      // 2026-12-15 跨标签页唯一发声主控锁：抢锁成功的标签页才出声，防双标签同时念同一条播报
       // 2026-12-10：拦音（not-allowed 等）回退 markSpeechBlocked → 重新显示「点此解锁语音」并重绑手势监听
-      if (getBroadcastSessionState(new Date(nowMs)).active) {
+      if (
+        getBroadcastSessionState(new Date(nowMs)).active
+        && claimBroadcastAudioLeader(preferLeaderRef.current, nowMs)
+      ) {
         speakBroadcastBatch(accepted, rateRef.current, { onBlocked: markSpeechBlocked });
       }
     },

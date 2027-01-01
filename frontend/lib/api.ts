@@ -405,22 +405,26 @@ export async function getRealtimeNews(params?: {
   date?: string;
   days?: number;
   limit?: number;
+  since_seq?: number;
   force?: boolean;
 }): Promise<NewsResponse> {
-  // 2026-12-09 L2 进化审 P0-2：按日期/范围在服务端全池过滤后再返回，
-  // 避免 500 条硬截断导致昨天/近3天/近7天/历史复盘日宏观留痕空缺
+  // 2026-12-09 L2 进化审 P0-2：按日期/范围在服务端全池过滤后再返回；
+  // 2026-12-20 P0：支持 since_seq 增量游标与服务端 force 穿透短缓存
   const qs = new URLSearchParams();
   if (params?.range) qs.set("range", params.range);
   if (params?.date) qs.set("date", params.date);
   if (params?.days) qs.set("days", String(params.days));
   if (params?.limit) qs.set("limit", String(params.limit));
+  if (params?.since_seq && params.since_seq > 0) qs.set("since_seq", String(params.since_seq));
+  if (params?.force) qs.set("force", "true");
   const queryStr = qs.toString();
   const url = queryStr ? `${BASE}/api/news/realtime?${queryStr}` : `${BASE}/api/news/realtime`;
-  const key = queryStr ? `realtime-news:${queryStr}` : "realtime-news";
-  if (params?.force) {
-    invalidate(key);
+  // 增量游标或强制刷新直连后端，不读前端缓存
+  if ((params?.since_seq && params.since_seq > 0) || params?.force) {
+    return jget<NewsResponse>(url);
   }
-  return cached(key, 30_000, () => jget<NewsResponse>(url));
+  const key = queryStr ? `realtime-news:${queryStr}` : "realtime-news";
+  return cached(key, 15_000, () => jget<NewsResponse>(url));
 }
 
 export async function getStockNews(symbol: string, days = 7, limit = 12): Promise<StockNewsResponse> {

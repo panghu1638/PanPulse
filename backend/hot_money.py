@@ -10,11 +10,13 @@ import asyncio
 import json
 import logging
 import time
+import unicodedata
 from contextlib import closing
 from datetime import datetime
 from threading import Lock
 from zoneinfo import ZoneInfo
 
+from cache_utils import SingleFlight, post_close_ttl
 from db import get_conn
 import scheduler_health  # P0-4：调度链健康账本（静默失败可观测）
 from pyutil import scheduler_may_run
@@ -37,6 +39,16 @@ _OVERVIEW_CAPTURE_BUDGET = 2
 
 _overview_cache: dict[str, tuple[float, dict]] = {}
 _overview_cache_lock = Lock()
+_overview_flight = SingleFlight()
+_eval_exhausted_dates: set[tuple[str, str, str]] = set()
+_eval_exhausted_lock = Lock()
+
+
+def _invalidate_eval_exhausted(date_iso: str) -> None:
+    with _eval_exhausted_lock:
+        stale = [key for key in _eval_exhausted_dates if key[1] == date_iso]
+        for key in stale:
+            _eval_exhausted_dates.discard(key)
 
 # 席位归因均为公开市场常用说法，不代表账户身份得到官方确认。
 # tier 语义：一线游资/知名活跃/区域游资=跟踪游资；情绪观察=散户温度计（反指）；
@@ -223,6 +235,27 @@ _STOCK_CODE_PREFIXES = ("60", "68", "00", "30", "20", "90", "92", "43", "83", "8
 def _is_stock_ts_code(code: str) -> bool:
     """龙虎榜源数据混有可转债异动榜（11/12开头），只保留沪深京股票。"""
     return str(code).split(".")[0][:2] in _STOCK_CODE_PREFIXES
+
+
+def is_st_stock(name: str | None) -> bool:
+    """判断个股简称是否为 ST / *ST / SST / S*ST（兼容全角与除权前缀 XD/XR/DR）。"""
+    text = unicodedata.normalize("NFKC", str(name or "")).strip().upper()
+    if text.startswith(("XD", "XR", "DR")):
+        text = text[2:].lstrip()
+    return text.startswith(("ST", "*ST", "S*ST", "SST"))
+
+
+def _is_st_record(
+    record: dict, stock_map: dict[tuple[str, str], dict] | None = None,
+) -> bool:
+    """判断龙虎榜席位记录是否属于 ST 股（同时核验席位行 stock_name 与同日股票表 name）。"""
+    if is_st_stock(record.get("stock_name")):
+        return True
+    if stock_map:
+        sm = stock_map.get((str(record.get("trade_date") or ""), str(record.get("ts_code") or "")))
+        if sm and is_st_stock(sm.get("name")):
+            return True
+    return False
 
 
 def seat_matches(config: dict, seat: str) -> bool:
@@ -430,6 +463,8 @@ def capture_dragon_tiger_day(trade_date_compact: str) -> dict:
             (date_iso, len(grouped), len(stock_rows)),
         )
         conn.commit()
+    _invalidate_eval_exhausted(date_iso)
+    _clear_overview_cache(date_iso)
     return {
         "trade_date": date_iso,
         "status": "ready",
@@ -438,15 +473,59 @@ def capture_dragon_tiger_day(trade_date_compact: str) -> dict:
     }
 
 
+def _frame_to_bar_map(frame) -> dict[str, dict]:
+    if frame is None or not len(frame):
+        return {}
+    cols = set(frame.columns)
+    codes = frame["ts_code"].tolist()
+    n = len(codes)
+    opens = frame["open"].tolist() if "open" in cols else [None] * n
+    pre_closes = frame["pre_close"].tolist() if "pre_close" in cols else [None] * n
+    pcts = frame["pct_chg"].tolist() if "pct_chg" in cols else [None] * n
+    closes = frame["close"].tolist() if "close" in cols else [None] * n
+    highs = frame["high"].tolist() if "high" in cols else [None] * n
+    lows = frame["low"].tolist() if "low" in cols else [None] * n
+    return {
+        str(code): {
+            "open": _safe(op),
+            "pre_close": _safe(pc),
+            "pct_chg": _safe(pct),
+            "close": _safe(cl),
+            "high": _safe(hi),
+            "low": _safe(lo),
+        }
+        for code, op, pc, pct, cl, hi, lo in zip(
+            codes, opens, pre_closes, pcts, closes, highs, lows,
+        )
+    }
+
+
+def _db_file_key(conn) -> str:
+    """获取当前 SQLite 物理文件路径；内存库返回空串以禁用跨调用穷尽缓存。"""
+    try:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        return str(row[2] or "") if row else ""
+    except Exception:
+        return ""
+
+
 def evaluate_pending_returns(max_dates: int = 40) -> int:
-    """Fill t1/t3 returns for record dates whose future sessions are published."""
+    """Fill t1/t3 returns for record dates whose future sessions are published.
+
+    2026-12-22 L2 进化审修复：
+    1. 仅查询并更新真正缺值的 ts_code，避免停牌/无日K 历史日反复重写占满写锁；
+    2. 未来 3 个交易日全市场日K 齐全却无新值可填的历史日按 (db_path, date_iso, '*') 记穷尽，
+       未满 3 日按 (db_path, date_iso, latest_iso) 记账，新交易日发布自动解除。
+    """
     import tushare_client as tc
 
     _ensure_tables()
     latest_compact = tc.resolve_trade_date(None)
+    latest_iso = _iso(latest_compact)
     open_dates = [_iso(d) for d in tc._recent_trade_dates(latest_compact, 320)]
     position = {value: index for index, value in enumerate(open_dates)}
     with closing(get_conn()) as conn:
+        db_key = _db_file_key(conn)
         pending = [
             str(row["trade_date"]) for row in conn.execute(
                 """SELECT DISTINCT trade_date FROM dragon_tiger_records
@@ -460,44 +539,66 @@ def evaluate_pending_returns(max_dates: int = 40) -> int:
         index = position.get(date_iso)
         if index is None or index + 1 >= len(open_dates):
             continue
+        if db_key:
+            with _eval_exhausted_lock:
+                if (
+                    (db_key, date_iso, "*") in _eval_exhausted_dates
+                    or (db_key, date_iso, latest_iso) in _eval_exhausted_dates
+                ):
+                    continue
         future = open_dates[index + 1:index + 4]
-        frames = []
-        for future_iso in future:
-            frame = tc._get_stock_daily_frame(future_iso.replace("-", ""))
-            frames.append({
-                str(row["ts_code"]): _safe(row.get("pct_chg"))
-                for _, row in frame.iterrows()
-            } if frame is not None and len(frame) else {})
+        frames = [
+            _frame_to_bar_map(tc._get_stock_daily_frame(future_iso.replace("-", "")))
+            for future_iso in future
+        ]
         if not frames or not frames[0]:
             continue
+        bar1_map = frames[0]
+        day_record_updated = 0
         with closing(get_conn()) as conn:
-            codes = [
-                str(row["ts_code"]) for row in conn.execute(
-                    "SELECT DISTINCT ts_code FROM dragon_tiger_records WHERE trade_date=?",
+            rec_missing = {
+                str(row["ts_code"]): (bool(row["need_t1"]), bool(row["need_t3"]))
+                for row in conn.execute(
+                    """SELECT ts_code,
+                              MAX(CASE WHEN t1_pct IS NULL THEN 1 ELSE 0 END) AS need_t1,
+                              MAX(CASE WHEN t3_pct IS NULL THEN 1 ELSE 0 END) AS need_t3
+                       FROM dragon_tiger_records
+                       WHERE trade_date=? AND (t1_pct IS NULL OR t3_pct IS NULL)
+                       GROUP BY ts_code""",
                     (date_iso,),
                 ).fetchall()
-            ]
-            for code in codes:
-                t1 = frames[0].get(code)
-                compound = 1.0
-                steps = 0
-                for pct_map in frames:
-                    pct = pct_map.get(code)
-                    if pct is None:
-                        break
-                    compound *= 1 + pct / 100
-                    steps += 1
-                t3 = round((compound - 1) * 100, 2) if steps == 3 else None
-                if t1 is None and t3 is None:
-                    continue
-                conn.execute(
-                    """UPDATE dragon_tiger_records
-                       SET t1_pct=COALESCE(?, t1_pct), t3_pct=COALESCE(?, t3_pct)
-                       WHERE trade_date=? AND ts_code=?""",
-                    (t1, t3, date_iso, code),
-                )
-                updated += 1
-            conn.commit()
+            }
+            for code, (need_t1, need_t3) in rec_missing.items():
+                b1 = bar1_map.get(code)
+                t1 = b1.get("pct_chg") if b1 else None
+                t3 = None
+                if need_t3:
+                    compound = 1.0
+                    steps = 0
+                    for bmap in frames:
+                        b = bmap.get(code)
+                        pct = b.get("pct_chg") if b else None
+                        if pct is None:
+                            break
+                        compound *= 1 + pct / 100
+                        steps += 1
+                    t3 = round((compound - 1) * 100, 2) if steps == 3 else None
+                if (need_t1 and t1 is not None) or (need_t3 and t3 is not None):
+                    conn.execute(
+                        """UPDATE dragon_tiger_records
+                           SET t1_pct=COALESCE(t1_pct, ?), t3_pct=COALESCE(t3_pct, ?)
+                           WHERE trade_date=? AND ts_code=? AND (t1_pct IS NULL OR t3_pct IS NULL)""",
+                        (t1, t3, date_iso, code),
+                    )
+                    day_record_updated += 1
+            if day_record_updated:
+                conn.commit()
+        updated += day_record_updated
+        if db_key and rec_missing and day_record_updated == 0:
+            full_three_days = len(future) >= 3 and all(len(bmap) >= 4000 for bmap in frames)
+            sentinel = "*" if full_three_days else latest_iso
+            with _eval_exhausted_lock:
+                _eval_exhausted_dates.add((db_key, date_iso, sentinel))
     return updated
 
 
@@ -636,6 +737,16 @@ def _scheduler_may_run(now: datetime) -> bool:
     return scheduler_may_run(now, 16 * 60)
 
 
+def _dragon_tiger_eval_watermark() -> tuple[str, int, str]:
+    import tushare_client as tc
+
+    # force=True 防止 600s resolve 缓存掩盖盘后刚发布的新交易日日K
+    latest_compact = tc.resolve_trade_date(None, force=True) or ""
+    done = captured_dates()
+    latest_captured = max(done) if done else ""
+    return (latest_compact, len(done), latest_captured)
+
+
 async def run_dragon_tiger_scheduler(stop_event: asyncio.Event) -> None:
     """盘后自动采集当日榜单、增量回填历史并补录 T+1/T+3 收益。"""
     try:
@@ -643,19 +754,24 @@ async def run_dragon_tiger_scheduler(stop_event: asyncio.Event) -> None:
         return
     except asyncio.TimeoutError:
         pass
+    last_eval_watermark: tuple[str, int, str] = ("", -1, "")
     while not stop_event.is_set():
         try:
             now = datetime.now(ZoneInfo("Asia/Shanghai"))
             if _scheduler_may_run(now):
                 filled = await asyncio.to_thread(backfill_missing_days, 12)
-                evaluated = await asyncio.to_thread(evaluate_pending_returns, 40)
-                watch_recorded = await asyncio.to_thread(backfill_watch_signals, 5)
-                watch_evaluated = await asyncio.to_thread(evaluate_watch_signals)
-                if filled or evaluated or watch_recorded or watch_evaluated:
-                    logger.info(
-                        "dragon_tiger_scheduler filled=%s evaluated=%s watch_recorded=%s watch_evaluated=%s",
-                        filled, evaluated, watch_recorded, watch_evaluated,
-                    )
+                watermark = await asyncio.to_thread(_dragon_tiger_eval_watermark)
+                if filled or watermark != last_eval_watermark:
+                    evaluated = await asyncio.to_thread(evaluate_pending_returns, 40)
+                    watch_recorded = await asyncio.to_thread(backfill_watch_signals, 5)
+                    watch_evaluated = await asyncio.to_thread(evaluate_watch_signals)
+                    if not filled and evaluated == 0 and watch_evaluated == 0:
+                        last_eval_watermark = watermark
+                    if filled or evaluated or watch_recorded or watch_evaluated:
+                        logger.info(
+                            "dragon_tiger_scheduler filled=%s evaluated=%s watch_recorded=%s watch_evaluated=%s",
+                            filled, evaluated, watch_recorded, watch_evaluated,
+                        )
                 await asyncio.to_thread(scheduler_health.record_success, "dragon_tiger")
         except asyncio.CancelledError:
             raise
@@ -688,7 +804,7 @@ def _load_window_records(end_iso: str, sessions: int) -> list[dict]:
                 WHERE trade_date IN ({placeholders})""",
             dates,
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [dict(row) for row in rows if not is_st_stock(row["stock_name"])]
 
 
 def _daily_baseline(records: list[dict]) -> dict[str, float]:
@@ -1029,6 +1145,8 @@ def build_unknown_stock_alerts(
         seat = str(record.get("seat") or "")
         if record.get("period") != "当日榜" or not _is_discoverable_unknown_seat(seat):
             continue
+        if is_st_stock(record.get("stock_name")):
+            continue
         net = float(record.get("net_yi") or 0)
         code = str(record.get("ts_code") or "")
         if not code or net == 0:
@@ -1193,6 +1311,8 @@ def _synergy_entries(today_records: list[dict]) -> list[dict]:
 
     synergy_map: dict[str, dict] = {}
     for record in today_records:
+        if is_st_stock(record.get("stock_name")):
+            continue
         config = config_of(record["seat"])
         if (
             config is None or config["tier"] not in _TRACKED_HOT_TIERS
@@ -1245,6 +1365,7 @@ def build_watchlist_core(
             return camp, label, industry or "未分类", None
         return camp_resolver(symbol, industry, pct_chg)
 
+    today_records = [r for r in today_records if not is_st_stock(r.get("stock_name"))]
     watch_bucket: dict[str, dict] = {}
     for entry in _synergy_entries(today_records):
         camp, _label, board_display, _concept = resolve_camp(
@@ -1268,6 +1389,8 @@ def build_watchlist_core(
             f"{len(entry['seat_keys'])}个追踪席位合力买入{streak_note}{note}",
         )
     for record in today_records:
+        if is_st_stock(record.get("stock_name")):
+            continue
         config = config_of(record["seat"])
         if config is None or record["period"] != "当日榜":
             continue
@@ -1291,6 +1414,8 @@ def build_watchlist_core(
             )
     sentiment_net: dict[str, dict] = {}
     for record in today_records:
+        if is_st_stock(record.get("stock_name")):
+            continue
         config = config_of(record["seat"])
         if config is None or config["tier"] != "情绪观察" or record["period"] != "当日榜":
             continue
@@ -1316,6 +1441,8 @@ def build_watchlist_core(
     # 反面观察：砸盘/割肉型席位净买≥0.3亿=回避信号（多席合计，点名来源）
     villain_net: dict[str, dict] = {}
     for record in today_records:
+        if is_st_stock(record.get("stock_name")):
+            continue
         config = config_of(record["seat"])
         if config is None or config["tier"] != "反面观察" or record["period"] != "当日榜":
             continue
@@ -1608,6 +1735,21 @@ def get_watch_stats() -> list[dict]:
     return stats
 
 
+def _overview_cache_get(cache_key: str, trade_date: str) -> dict | None:
+    with _overview_cache_lock:
+        cached = _overview_cache.get(cache_key)
+    if not cached:
+        return None
+    ttl = post_close_ttl(
+        trade_date,
+        live_ttl=_OVERVIEW_CACHE_TTL_SECONDS,
+        archive_ready=bool(cached[1].get("today_captured")),
+    )
+    if time.monotonic() - cached[0] < ttl:
+        return cached[1]
+    return None
+
+
 def get_hot_money_overview(date_iso: str | None = None, lookback: int = 6) -> dict:
     """龙虎榜席位核验总览：席位活动+超额战绩+合力票+明日清单+发现池。"""
     import tushare_client as tc
@@ -1616,10 +1758,24 @@ def get_hot_money_overview(date_iso: str | None = None, lookback: int = 6) -> di
     trade_date = _iso(trade_date_compact)
     clean_lookback = max(1, min(10, int(lookback)))
     cache_key = f"{trade_date}:{clean_lookback}"
-    with _overview_cache_lock:
-        cached = _overview_cache.get(cache_key)
-    if cached and time.monotonic() - cached[0] < _OVERVIEW_CACHE_TTL_SECONDS:
-        return cached[1]
+    hit = _overview_cache_get(cache_key, trade_date)
+    if hit is not None:
+        return hit
+
+    return _overview_flight.do(
+        cache_key,
+        lambda: _build_hot_money_overview_cached(trade_date_compact, trade_date, clean_lookback, cache_key),
+    )
+
+
+def _build_hot_money_overview_cached(
+    trade_date_compact: str, trade_date: str, clean_lookback: int, cache_key: str,
+) -> dict:
+    import tushare_client as tc
+
+    hit = _overview_cache_get(cache_key, trade_date)
+    if hit is not None:
+        return hit
 
     lookback_dates = [_iso(d) for d in tc._recent_trade_dates(trade_date_compact, clean_lookback)]
     done = captured_dates()
@@ -1635,6 +1791,7 @@ def get_hot_money_overview(date_iso: str | None = None, lookback: int = 6) -> di
     capture_status = build_capture_status(trade_date, done)
 
     records, stock_map = _load_lookback(lookback_dates)
+    records = [r for r in records if not _is_st_record(r, stock_map)]
     streaks = {trade_date: _limit_streaks(trade_date)}
     stats = build_seat_profiles(trade_date)
     mainline = _mainline_context(trade_date)
@@ -1732,7 +1889,7 @@ def get_hot_money_overview(date_iso: str | None = None, lookback: int = 6) -> di
         "source_label": "Tushare top_list/top_inst 龙虎榜明细（本地按日落库）",
         "capture": capture_status,
         "notes": [
-            "席位与游资名称为公开市场常用归因，不代表账户身份得到官方确认。",
+            "已过滤 ST/*ST 股票；席位与游资名称为公开市场常用归因，不代表账户身份得到官方确认。",
             "三日榜金额是榜单披露口径，不能与单日买卖简单相加。",
             "龙虎榜只覆盖触发披露条件的个股：席位未上榜不等于没有动作。",
             f"战绩为超额口径（减当日全部龙虎榜净买样本的平均表现），样本不足{_MIN_SAMPLES_FOR_WINRATE}次不显示胜率。",

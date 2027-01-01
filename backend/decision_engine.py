@@ -19,6 +19,7 @@ from threading import Lock
 from zoneinfo import ZoneInfo
 
 from config import DB_PATH
+from cache_utils import SingleFlight, post_close_ttl
 from db import get_conn as db_get_conn
 import scheduler_health  # P0-4：调度链健康账本（静默失败可观测）
 from pyutil import scheduler_may_run, to_float
@@ -1208,7 +1209,8 @@ def evaluate_verdict_signals(hold_days: int = 5) -> int:
         ).fetchall()
         pending = [
             dict(row) for row in conn.execute(
-                """SELECT id, ts_code, sector, signal_date FROM radar_signals
+                """SELECT id, ts_code, sector, signal_date, day_returns, day_excess, settled
+                   FROM radar_signals
                    WHERE signal_type IN ('decision_verdict', 'contrarian_mainline')
                      AND settled=0""",
             ).fetchall()
@@ -1258,18 +1260,28 @@ def evaluate_verdict_signals(hold_days: int = 5) -> int:
             day_excess = []
         if not day_returns:
             continue
-        # 仅当连续 hold_days 个市场交易日全有板块记录才算完整结算；或已过期且中间断档
-        # 维持未满但标记已评估（若全部 expected_dates 已发生仍断档，说明板块淡出无法续算）
+        # 仅当连续 hold_days 个市场交易日全有板块记录才算完整结算（Wave 3 实证法庭硬契约：
+        # 中间断档保持 settled=0 不混入满窗样本）；2026-12-22 进化审：与库内已有
+        # day_returns/day_excess/settled 一致时跳过空写，消除历史断档重复重写。
         settled = len(day_returns) >= hold_days
+        returns_json = json.dumps(day_returns, ensure_ascii=False)
+        excess_json = json.dumps(day_excess, ensure_ascii=False)
+        settled_flag = 1 if settled else 0
+        if (
+            signal.get("day_returns") == returns_json
+            and signal.get("day_excess") == excess_json
+            and int(signal.get("settled") or 0) == settled_flag
+        ):
+            continue
         max_drawdown = rl._max_drawdown_from_returns(day_returns)
         updates.append((
-            json.dumps(day_returns, ensure_ascii=False),
+            returns_json,
             max(day_returns), day_returns[-1], day_returns[0],
-            json.dumps(day_excess, ensure_ascii=False),
+            excess_json,
             max(day_excess) if day_excess else None,
             day_excess[-1] if day_excess else None,
             day_excess[0] if day_excess else None,
-            max_drawdown, 1 if settled else 0, today_iso,
+            max_drawdown, settled_flag, today_iso,
             # P0-2：sector_pct 累乘无开盘价 → t1 三列 NULL + 纯指数不可交易
             None, None, None, 0, signal["id"],
         ))
@@ -1435,6 +1447,8 @@ def compute_and_persist(date_iso: str, backfill: bool = False) -> list[dict]:
     may_write = may_write_decision_archive(date_iso, backfill=backfill)
     if not intraday_live and may_write:
         persist_decision_states(date_iso, states, source="backfill" if backfill else "live")
+        with _workbench_cache_lock:
+            _workbench_cache.pop(date_iso, None)
     enriched = enrich_states(date_iso, states)
     if not intraday_live and may_write:
         record_verdict_signals(date_iso, enriched)
@@ -1761,18 +1775,22 @@ def get_family_verdict_map(trade_date: str) -> dict[str, dict]:
 
 # ---------------- 总览接口 ----------------
 
-_workbench_cache: dict[str, tuple[float, dict]] = {}
+_workbench_cache: dict[str, tuple[float, dict, bool]] = {}
 _workbench_cache_lock = Lock()
+_workbench_flight = SingleFlight()
 _WORKBENCH_CACHE_TTL_SECONDS = 120
-# 历史日期的判词收盘后落库即不可变：按小时缓存（2026-08-30 超时整改）。
-# 此前 120s TTL 下切日期复盘每次冷算 25-50s，前端 20s 必超时降级；
-# 仅当日实时档维持 120s（盘中判词只算不落库，须保持新鲜）。
+# 历史日期及当日收盘后落库判词不可变：按小时缓存（2026-08-30 超时整改 / 2026-12-22 进化审）。
+# 仅盘中实时档（或缓存生成时尚在盘中）维持 120s，跨 15:15 收盘自动重算收盘版再冻结。
 _WORKBENCH_CACHE_TTL_HISTORY_SECONDS = 6 * 3600
 
 
-def _workbench_cache_ttl(trade_date: str) -> int:
-    today = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
-    return _WORKBENCH_CACHE_TTL_SECONDS if trade_date == today else _WORKBENCH_CACHE_TTL_HISTORY_SECONDS
+def _workbench_cache_ttl(trade_date: str, *, captured_post_close: bool = True) -> float:
+    return post_close_ttl(
+        trade_date,
+        live_ttl=_WORKBENCH_CACHE_TTL_SECONDS,
+        archive_ready=captured_post_close,
+        frozen_ttl=_WORKBENCH_CACHE_TTL_HISTORY_SECONDS,
+    )
 
 
 def _attach_board_leaders(
@@ -1827,17 +1845,37 @@ def _set_item_board_leaders(
             return
 
 
+def _workbench_cache_get(trade_date: str) -> dict | None:
+    with _workbench_cache_lock:
+        cached = _workbench_cache.get(trade_date)
+    if not cached:
+        return None
+    ts, payload = cached[0], cached[1]
+    captured_post_close = cached[2] if len(cached) >= 3 else True
+    if time.monotonic() - ts < _workbench_cache_ttl(trade_date, captured_post_close=captured_post_close):
+        return payload
+    return None
+
+
 def get_decision_workbench(date_iso: str | None = None) -> dict:
     """判词工作台总览：判词项（含生命周期/质检/前兆/联动）+ 战绩。"""
     import tushare_client as tc
 
     trade_date_compact = tc.resolve_trade_date(date_iso)
     trade_date = f"{trade_date_compact[:4]}-{trade_date_compact[4:6]}-{trade_date_compact[6:8]}"
-    with _workbench_cache_lock:
-        cached = _workbench_cache.get(trade_date)
-    if cached and time.monotonic() - cached[0] < _workbench_cache_ttl(trade_date):
-        return cached[1]
+    hit = _workbench_cache_get(trade_date)
+    if hit is not None:
+        return hit
 
+    return _workbench_flight.do(trade_date, lambda: _build_decision_workbench_cached(trade_date))
+
+
+def _build_decision_workbench_cached(trade_date: str) -> dict:
+    hit = _workbench_cache_get(trade_date)
+    if hit is not None:
+        return hit
+
+    captured_post_close = not _is_intraday_now(trade_date)
     enriched = compute_and_persist(trade_date)
     sectors = [item["sector"] for item in enriched]
     # 游资标签与板块龙头互不依赖（2026-08-30 超时整改：冷缓存各含外部取数，并发）
@@ -1879,7 +1917,7 @@ def get_decision_workbench(date_iso: str | None = None) -> dict:
         ),
     }
     with _workbench_cache_lock:
-        _workbench_cache[trade_date] = (time.monotonic(), result)
+        _workbench_cache[trade_date] = (time.monotonic(), result, captured_post_close and bool(enriched))
         while len(_workbench_cache) > 8:
             _workbench_cache.pop(next(iter(_workbench_cache)))
     return result
@@ -2166,7 +2204,9 @@ def _post_verdict_tasks() -> list:
     return tasks
 
 
-async def _run_post_verdict_tasks(compact: str, td_iso: str, task_runs: dict[str, str]) -> dict[str, str]:
+async def _run_post_verdict_tasks(
+    compact: str, td_iso: str, task_runs: dict[str, str], *, run_archived_sweep: bool = True,
+) -> dict[str, str]:
     """判词就绪后串行补跑各选股器，返回更新后的 task_runs。
 
     每套独立记账"当日是否已成功"；失败/超时不记账、下轮（5 分钟后）自动
@@ -2204,14 +2244,15 @@ async def _run_post_verdict_tasks(compact: str, td_iso: str, task_runs: dict[str
     # 归档器结算清扫（2026-09-16 拍板C 配套）：退役器（#21/#13/#18）链上不再
     # 扫描、跟踪页默认不显示，但已有未结算票仍须走 T+2 结算保证据链完整
     # （例：#18 退役当天上午的 8 只票）。每日判词链跑完顺手扫一遍，失败只记日志
-    try:
-        import screener_api
+    if run_archived_sweep:
+        try:
+            import screener_api
 
-        swept = await asyncio.to_thread(screener_api.sweep_archived_screener_evals)
-        if swept:
-            logger.info("archived_eval_swept date=%s screeners=%s", td_iso, swept)
-    except Exception:
-        logger.exception("archived_eval_sweep_wrapper_failed date=%s", td_iso)
+            swept = await asyncio.to_thread(screener_api.sweep_archived_screener_evals)
+            if swept:
+                logger.info("archived_eval_swept date=%s screeners=%s", td_iso, swept)
+        except Exception:
+            logger.exception("archived_eval_sweep_wrapper_failed date=%s", td_iso)
     return task_runs
 
 
@@ -2253,6 +2294,8 @@ async def run_decision_state_scheduler(stop_event: asyncio.Event) -> None:
     except asyncio.TimeoutError:
         pass
     last_live_date = ""
+    last_eval_date = ""
+    last_sweep_date = ""
     backfilled_since_eval = 0
     # 当天重启回填昨晚/今晚已记账任务（2026-09-10 审查：内存账重启即清会把
     # 当天已扫的器先删后插重放一遍——pick id 全换、手工 note 丢失）。
@@ -2358,7 +2401,12 @@ async def run_decision_state_scheduler(stop_event: asyncio.Event) -> None:
                             except Exception:
                                 logger.exception("daily_features_sync_failed date=%s", trade_date)
                 if trade_date and trade_date == last_live_date:
-                    task_runs = await _run_post_verdict_tasks(compact, trade_date, task_runs)
+                    need_sweep = last_sweep_date != trade_date
+                    task_runs = await _run_post_verdict_tasks(
+                        compact, trade_date, task_runs, run_archived_sweep=need_sweep,
+                    )
+                    if need_sweep:
+                        last_sweep_date = trade_date
                     done_reason = "今日判词已落库，选股链扫描已完成或按重试机制进行中"
                     pending_check = _backup_index_pending.get(now.strftime("%Y%m%d"))
                     if pending_check is not None and not pending_check.get("checked"):
@@ -2375,7 +2423,9 @@ async def run_decision_state_scheduler(stop_event: asyncio.Event) -> None:
                 if filled:
                     backfilled_since_eval += 1
                     logger.info("decision_states_backfilled date=%s", filled)
-                if backfilled_since_eval >= 5 or filled is None:
+                if backfilled_since_eval >= 5 or (
+                    filled is None and (backfilled_since_eval > 0 or (trade_date and last_eval_date != trade_date))
+                ):
                     import battle_plan
 
                     rebuilt = await asyncio.wait_for(
@@ -2389,6 +2439,8 @@ async def run_decision_state_scheduler(stop_event: asyncio.Event) -> None:
                         timeout=SCHEDULER_TASK_TIMEOUT_SECONDS,
                     )
                     backfilled_since_eval = 0
+                    if trade_date:
+                        last_eval_date = trade_date
                     if evaluated:
                         logger.info("decision_verdict_evaluated rows=%s", evaluated)
             else:

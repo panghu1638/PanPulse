@@ -552,3 +552,43 @@ def test_read_paths_never_call_upstream(monkeypatch, seat_db):
     assert seat_scope.get_stock_seats("600001", 120)["available"] is True
     view = seat_scope.get_tracked_seats_view(5)
     assert [seat["name"] for seat in view["seats"]] == [TAIHUALU]
+
+
+def test_seat_scope_excludes_st_stocks_from_search_profile_and_tracked(seat_db):
+    """席位显微镜搜索/档案/跟踪速览剔除 ST 股且与 hot_money 口径一致；个股反查显式查代码仍保留。"""
+    _capture(seat_db, "2026-09-07")
+    _capture(seat_db, "2026-09-08")
+    _record(seat_db, "2026-09-07", "600001.SH", TAIHUALU, 1.2, 0.2, t1=2.0, stock_name="正常科技")
+    _record(seat_db, "2026-09-08", "300044.SZ", TAIHUALU, 0.9, 0.1, t1=5.0, stock_name="*ST赛为")
+    _record(seat_db, "2026-09-08", "603778.SH", "仅买ST测试营业部", 0.8, 0.0, t1=4.0, stock_name="ST国晟")
+    seat_db.commit()
+    seat_scope.add_tracked_seat(TAIHUALU)
+
+    # 搜索：剔除 ST 后的上榜日/净额与档案一致，仅买 ST 的席位不再出现
+    search = seat_scope.search_seats("太华路", days=120)
+    assert len(search["candidates"]) == 1
+    cand = search["candidates"][0]
+    assert cand["record_count"] == 1
+    assert cand["appearance_days"] == 1
+    assert cand["latest_trade_date"] == "2026-09-07"
+    assert cand["total_net_yi"] == 1.0
+    assert seat_scope.search_seats("仅买ST", days=120)["candidates"] == []
+
+    # 档案：动向与概况不含 ST，且 profile 与 hot_money 完全一致
+    profile = seat_scope.get_seat_profile(TAIHUALU, days=120)
+    hot_profile = hot_money.build_seat_profiles("2026-09-08")["profiles"]["taihuanlu"]
+    assert profile["profile"] == hot_profile
+    assert [a["ts_code"] for a in profile["activities"]] == ["600001.SH"]
+    assert profile["appearance"]["record_count"] == 1
+    assert profile["appearance"]["latest_trade_date"] == "2026-09-07"
+
+    # 跟踪速览：角标与时间线不含 ST
+    tracked = seat_scope.get_tracked_seats_view(recent_days=5)
+    assert tracked["seats"][0]["recent_record_count"] == 1
+    assert tracked["seats"][0]["recent_net_yi"] == 1.0
+    assert [a["ts_code"] for a in tracked["timeline"]] == ["600001.SH"]
+
+    # 显式输入代码反查该 ST 股：保留真实原始上榜明细
+    stock = seat_scope.get_stock_seats("300044", days=120)
+    assert stock["available"] is True
+    assert stock["name"] == "*ST赛为"

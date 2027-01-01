@@ -84,6 +84,63 @@ export function getPreferredBroadcastVoice(): string {
 export function resetBroadcastSpeechState() {
   gateProtectUntilMs = 0;
   preferredVoiceKey = "";
+  releaseBroadcastAudioLeader();
+}
+
+/** 2026-12-15 防双语音同时说话：跨标签页唯一发声主控锁（/intraday 标签页优先拿锁，切走/关闭后 4.5s 自动接管）。 */
+export const AUDIO_LEADER_STORAGE_KEY = "gpgzt-broadcast-audio-leader-v1";
+const AUDIO_LEADER_TTL_MS = 4500;
+let tabInstanceId = "";
+
+function getTabInstanceId(): string {
+  if (!tabInstanceId) {
+    tabInstanceId = `tab-${Math.random().toString(36).slice(2, 10)}`;
+  }
+  return tabInstanceId;
+}
+
+export function claimBroadcastAudioLeader(preferLeader = false, nowMs = Date.now()): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const storage = window.localStorage;
+    if (!storage) return true;
+    const myId = getTabInstanceId();
+    const myPrio = preferLeader ? 1 : 0;
+    const raw = storage.getItem(AUDIO_LEADER_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { tabId?: string; priority?: number; expiresAt?: number } | null;
+      const alive = parsed && typeof parsed.expiresAt === "number" && parsed.expiresAt > nowMs;
+      if (alive && parsed.tabId && parsed.tabId !== myId) {
+        const holderPrio = typeof parsed.priority === "number" ? parsed.priority : 0;
+        if (holderPrio >= myPrio) {
+          return false;
+        }
+      }
+    }
+    storage.setItem(
+      AUDIO_LEADER_STORAGE_KEY,
+      JSON.stringify({ tabId: myId, priority: myPrio, expiresAt: nowMs + AUDIO_LEADER_TTL_MS }),
+    );
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+export function releaseBroadcastAudioLeader(): void {
+  if (typeof window === "undefined" || !tabInstanceId) return;
+  try {
+    const storage = window.localStorage;
+    if (!storage) return;
+    const raw = storage.getItem(AUDIO_LEADER_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as { tabId?: string } | null;
+    if (parsed?.tabId === tabInstanceId) {
+      storage.removeItem(AUDIO_LEADER_STORAGE_KEY);
+    }
+  } catch {
+    /* ignore */
+  }
 }
 
 export function parseSavedBroadcastMode(raw: string | null): BroadcastMode {
@@ -375,6 +432,8 @@ export function buildWatchBroadcastEvents(
     if (ev.severity === "info") continue;
     if (ev.rule_id.startsWith(OUTFLOW_GAP_RULE_PREFIX)) continue;
     const code = normalizeCode6(ev.code);
+    // 2026-12-21 进化审 Shape A：机械拦截不在当前自选池内的陈旧规则事件，移出自选即刻静音
+    if (!watchByCode.has(code)) continue;
     const isP0 = ev.severity === "urgent";
     out.push({
       id: `rule-${ev.id}`,
@@ -398,10 +457,10 @@ export function buildWatchBroadcastEvents(
     const sigKey = rawKey.slice(colonIdx + 1);
     const row = watchByCode.get(code);
     const name = row?.name || code;
+    const sigObj = row?.signals?.find((s) => s.key === sigKey);
     const t0Spec = T0_SIGNAL_SPECS[sigKey];
     const tpSpec = TAKEPROFIT_SIGNAL_SPECS[sigKey];
     if (tpSpec) {
-      const sigObj = row?.signals?.find((s) => s.key === sigKey);
       const detail = sigObj?.detail || "";
       out.push({
         id: `watch-tp-${code}-${sigKey}-${nowMs}`,
@@ -434,6 +493,8 @@ export function buildWatchBroadcastEvents(
       });
     } else if (DEFENSE_SIGNAL_LABELS[sigKey]) {
       const label = DEFENSE_SIGNAL_LABELS[sigKey];
+      // 2026-12-15 拍板：战报标题透传后端实数明细（价/回撤/封单峰值→现值），口播保持极简
+      const detail = (sigObj?.detail || "").trim();
       out.push({
         id: `watch-sig-${code}-${sigKey}-${nowMs}`,
         dedupeKey: `watch:sig:${code}:${sigKey}`,
@@ -444,11 +505,12 @@ export function buildWatchBroadcastEvents(
         tone: "defense",
         symbol: code,
         name,
-        title: `自选预警 · ${name} ${label}`,
+        title: `自选预警 · ${name} ${label}${detail ? `（${detail}）` : ""}`,
         speech: `警惕，${name}${label}`,
       });
     } else if (ATTACK_SIGNAL_LABELS[sigKey]) {
       const label = ATTACK_SIGNAL_LABELS[sigKey];
+      const detail = (sigObj?.detail || "").trim();
       out.push({
         id: `watch-sig-${code}-${sigKey}-${nowMs}`,
         dedupeKey: `watch:sig:${code}:${sigKey}`,
@@ -459,7 +521,7 @@ export function buildWatchBroadcastEvents(
         tone: "attack",
         symbol: code,
         name,
-        title: `自选异动 · ${name} ${label}`,
+        title: `自选异动 · ${name} ${label}${detail ? `（${detail}）` : ""}`,
         speech: `${name}${label}`,
       });
     }

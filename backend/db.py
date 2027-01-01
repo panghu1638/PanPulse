@@ -67,6 +67,78 @@ CREATE TABLE IF NOT EXISTS vwap_fade_signals (
 )
 """
 
+# 2026-12-20 拍板（财经快讯 Step 1 + P0/P1）：2 表无损 SQLite 存储，两层 AND 转软标签 is_focus
+NEWS_ITEMS_CREATE_SQL = """
+CREATE TABLE IF NOT EXISTS news_items (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_key             TEXT NOT NULL UNIQUE,
+    source                TEXT NOT NULL DEFAULT '',
+    source_item_id        TEXT NOT NULL DEFAULT '',
+    content_hash          TEXT NOT NULL DEFAULT '',
+    title                 TEXT NOT NULL,
+    detail                TEXT NOT NULL DEFAULT '',
+    url                   TEXT NOT NULL DEFAULT '',
+    pub_date              TEXT NOT NULL DEFAULT '',
+    timestamp             REAL NOT NULL DEFAULT 0,
+    first_seen            REAL NOT NULL DEFAULT 0,
+    provenance            TEXT NOT NULL DEFAULT '',
+    digest_parent         TEXT NOT NULL DEFAULT '',
+    category              TEXT NOT NULL DEFAULT '普通快讯',
+    is_focus              INTEGER NOT NULL DEFAULT 0,
+    direction             TEXT NOT NULL DEFAULT 'neutral',
+    matched_entities      TEXT NOT NULL DEFAULT '[]',
+    matched_signals       TEXT NOT NULL DEFAULT '[]',
+    risk_tags             TEXT NOT NULL DEFAULT '[]',
+    stock_hits            TEXT NOT NULL DEFAULT '[]',
+    board_hits            TEXT NOT NULL DEFAULT '[]',
+    stock_list            TEXT NOT NULL DEFAULT '[]',
+    corroborating_sources TEXT NOT NULL DEFAULT '[]',
+    filter_version        TEXT NOT NULL DEFAULT '',
+    importance_level      INTEGER NOT NULL DEFAULT 0,
+    source_tier           TEXT NOT NULL DEFAULT 'T1'
+)
+"""
+
+NEWS_ITEMS_INDEX_SQLS = (
+    "CREATE INDEX IF NOT EXISTS idx_news_items_ts ON news_items(timestamp DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_news_items_focus_ts ON news_items(is_focus, timestamp DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_news_items_pub_date ON news_items(pub_date)",
+    "CREATE INDEX IF NOT EXISTS idx_news_items_src_sid ON news_items(source, source_item_id)",
+    "CREATE INDEX IF NOT EXISTS idx_news_items_tier_ts ON news_items(source_tier, timestamp DESC)",
+)
+
+NEWS_STOCK_LINKS_CREATE_SQL = """
+CREATE TABLE IF NOT EXISTS news_stock_links (
+    symbol  TEXT NOT NULL,
+    news_id INTEGER NOT NULL,
+    ts_code TEXT NOT NULL DEFAULT '',
+    name    TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (symbol, news_id)
+)
+"""
+
+NEWS_STOCK_LINKS_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_news_stock_links_news "
+    "ON news_stock_links(news_id)"
+)
+
+
+def ensure_news_tables(conn) -> None:
+    """幂等创建财经快讯 2 表及索引（主库初始化与独立测试库共用）。"""
+    conn.execute(NEWS_ITEMS_CREATE_SQL)
+    ensure_columns(
+        conn,
+        "news_items",
+        {
+            "importance_level": "INTEGER NOT NULL DEFAULT 0",
+            "source_tier": "TEXT NOT NULL DEFAULT 'T1'",
+        },
+    )
+    for sql in NEWS_ITEMS_INDEX_SQLS:
+        conn.execute(sql)
+    conn.execute(NEWS_STOCK_LINKS_CREATE_SQL)
+    conn.execute(NEWS_STOCK_LINKS_INDEX_SQL)
+
 
 def ensure_columns(conn, table: str, extra: dict[str, str]) -> None:
     """缺列补 ALTER（同 PRAGMA table_info 猜列语义，单一实现）。"""
@@ -772,6 +844,7 @@ def init_db():
         )
         """
     )
+    ensure_news_tables(conn)
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version < SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

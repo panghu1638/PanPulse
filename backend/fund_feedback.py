@@ -268,7 +268,13 @@ def classify_fund_feedback(
     peak_index = max(range(len(points)), key=lambda index: points[index][1])
     peak_bucket, peak_value = points[peak_index]
     giveback = peak_value - current_value
-    giveback_pct = giveback / peak_value * 100 if peak_value > 0 else None
+    # 2026-12-16 拍板：仅当达有效正峰值（≥OVERHEAT_MIN_PEAK_YI=50亿）且当前仍 ≥0 才计回吐百分比，
+    # 防微弱正脉冲翻负产出 877% 畸变值（overheat_fund 原门槛已要求 peak≥50 且 cur≥20，逻辑零变）。
+    giveback_pct = (
+        giveback / peak_value * 100
+        if (peak_value >= OVERHEAT_MIN_PEAK_YI and current_value >= 0)
+        else None
+    )
     rise_start, rise_steps = _rising_run(points)
     # 连升腿为 0 时（例如由负转正但相邻档稀疏），用上一档做对比基准，
     # 不能把当前档同时当触发档，否则 UI 会出现“10:20 → 10:20 / 连续 0 档”。

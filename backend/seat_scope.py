@@ -235,23 +235,55 @@ def search_seats(
     if dates_desc:
         placeholders = ",".join("?" for _ in dates_desc)
         with closing(get_conn()) as conn:
-            rows = [
-                dict(row) for row in conn.execute(
-                    f"""SELECT seat,
-                               COUNT(*) AS record_count,
-                               COUNT(DISTINCT trade_date) AS appearance_days,
-                               ROUND(SUM(buy_yi), 2) AS total_buy_yi,
-                               ROUND(SUM(sell_yi), 2) AS total_sell_yi,
-                               ROUND(SUM(net_yi), 2) AS total_net_yi,
-                               MAX(trade_date) AS latest_trade_date
-                        FROM dragon_tiger_records
-                        WHERE seat LIKE ? ESCAPE '\\' AND trade_date IN ({placeholders})
-                        GROUP BY seat
-                        ORDER BY appearance_days DESC, latest_trade_date DESC
-                        LIMIT ?""",
-                    (_like_pattern(query), *dates_desc, clean_limit + 1),
-                ).fetchall()
-            ]
+            raw_rows = conn.execute(
+                f"""SELECT seat, trade_date, stock_name,
+                           COUNT(*) AS record_count,
+                           SUM(buy_yi) AS buy_yi,
+                           SUM(sell_yi) AS sell_yi,
+                           SUM(net_yi) AS net_yi
+                    FROM dragon_tiger_records
+                    WHERE seat LIKE ? ESCAPE '\\' AND trade_date IN ({placeholders})
+                    GROUP BY seat, trade_date, stock_name""",
+                (_like_pattern(query), *dates_desc),
+            ).fetchall()
+        grouped: dict[str, dict] = {}
+        for row in raw_rows:
+            if hot_money.is_st_stock(row["stock_name"]):
+                continue
+            seat_name = str(row["seat"])
+            entry = grouped.setdefault(seat_name, {
+                "seat": seat_name,
+                "record_count": 0,
+                "dates": set(),
+                "buy_yi": 0.0,
+                "sell_yi": 0.0,
+                "net_yi": 0.0,
+                "latest_trade_date": "",
+            })
+            entry["record_count"] += int(row["record_count"] or 0)
+            trade_d = str(row["trade_date"])
+            entry["dates"].add(trade_d)
+            if trade_d > entry["latest_trade_date"]:
+                entry["latest_trade_date"] = trade_d
+            entry["buy_yi"] += float(row["buy_yi"] or 0.0)
+            entry["sell_yi"] += float(row["sell_yi"] or 0.0)
+            entry["net_yi"] += float(row["net_yi"] or 0.0)
+        rows = [
+            {
+                "seat": entry["seat"],
+                "record_count": entry["record_count"],
+                "appearance_days": len(entry["dates"]),
+                "total_buy_yi": round(entry["buy_yi"], 2),
+                "total_sell_yi": round(entry["sell_yi"], 2),
+                "total_net_yi": round(entry["net_yi"], 2),
+                "latest_trade_date": entry["latest_trade_date"] or None,
+            }
+            for entry in sorted(
+                grouped.values(),
+                key=lambda item: (len(item["dates"]), item["latest_trade_date"]),
+                reverse=True,
+            )
+        ]
     truncated = len(rows) > clean_limit
     candidates = []
     for row in rows[:clean_limit]:

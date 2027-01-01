@@ -1023,8 +1023,8 @@ def build_seat_network(
     stock_nodes: dict[str, dict] = {}
     link_agg: dict[tuple[str, str], float] = {}
     for seat, ts_code, stock_name, industry, net in rows:
-        if net is None or net <= 0.05:
-            continue  # 只看净买方向
+        if net is None or net <= 0.05 or hot_money.is_st_stock(stock_name):
+            continue  # 只看净买方向，剔除 ST 股
         cfg = hot_money.match_seat_config(seat)
         is_channel = any(k in seat for k in ("沪股通", "深股通", "港股通", "机构专用"))
         if cfg is None and not is_channel:

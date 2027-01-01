@@ -97,7 +97,14 @@ _INTRADAY_TIER_RETRY_WINDOW_MINUTES = 9
 # 第三兜底（2026-10-20 拍板双替补链）：同花顺 wencai 全市场逐股四档。
 # 独立预算 12s（游客会话 connect 重试1次+查询实测 1.5~2s，余量充足）。
 _TIER_THS_TIMEOUT_SECONDS = 12
+_TIER_SINA_TIMEOUT_SECONDS = 10
 _THS_MARKET_METHOD = "ths_market_v1"
+_SINA_MARKET_METHOD = "sina_moneyflow_v1"
+_SINA_TIER_MIN_ROWS = 3500
+_SINA_MONEYFLOW_URL = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_bkzj_ssggzj"
+_SINA_PAGE_SIZE = 2000
+_SINA_MAX_PAGES = 5
+_SINA_ASHARE_PREFIXES = ("sh60", "sh68", "sz00", "sz30")
 # 分层曲线换源日（2026-10-22 用户拍板）：此后档位曲线只认 ths 注入
 # （market.tier_method 标注），东财 union/bkzj 不再作为曲线源；
 # 历史档按旧优先级兼容读取（断线披露红线：历史不造假回填）。
@@ -619,10 +626,27 @@ def _with_snapshot_age(snapshot: dict) -> dict:
     return {**snapshot, "snapshot_age_seconds": age, "snapshot_age": age}
 
 
-def _snapshot_quality(snapshot: dict) -> tuple[int, float, int, float]:
+def _snapshot_tier_rank(snapshot: dict) -> int:
+    """2026-12-18 进化审：分层资金质量等级（THS=3 > 东财bkzj=2 > 新浪=1 > 缺档=0）。
+
+    防止同档补采拿到有效主源或容灾分层后，因动态板块数偶然少 1 个而被旧空档拒覆盖，
+    同时也防止后续空档覆盖掉已落库的 THS/容灾快照。
+    """
+    if not _snapshot_tier_missing(snapshot):
+        return 3
+    _, fb_source = _extract_post_cutover_fallback_tier(snapshot)
+    if fb_source == _INDUSTRY_PARTITION_METHOD:
+        return 2
+    if fb_source == _SINA_MARKET_METHOD:
+        return 1
+    return 0
+
+
+def _snapshot_quality(snapshot: dict) -> tuple[int, int, float, int, float]:
     status_rank = {"unavailable": 0, "partial": 1, "degraded": 1, "ready": 2}.get(
         str(snapshot.get("status") or ""), 0,
     )
+    tier_rank = _snapshot_tier_rank(snapshot)
     coverage = float(snapshot.get("coverage") or 0.0)
     complete_count = sum(
         1 for item in snapshot.get("items", [])
@@ -630,7 +654,7 @@ def _snapshot_quality(snapshot: dict) -> tuple[int, float, int, float]:
     )
     generated_at = _snapshot_generated_at(snapshot)
     generated_ts = generated_at.timestamp() if generated_at is not None else 0.0
-    return status_rank, coverage, complete_count, generated_ts
+    return status_rank, tier_rank, coverage, complete_count, generated_ts
 
 
 def _persist_sector_snapshot(snapshot: dict) -> bool:
@@ -2479,6 +2503,7 @@ def get_eastmoney_sector_fund_snapshot(
             _SOURCE_GLOBAL_TIMEOUT_SECONDS
             + _TIER_FALLBACK_TIMEOUT_SECONDS
             + _TIER_THS_TIMEOUT_SECONDS
+            + _TIER_SINA_TIMEOUT_SECONDS
             + 2
         )
         shared = _cache_get(cache_key)
@@ -2696,15 +2721,23 @@ def get_eastmoney_sector_fund_snapshot(
         # 替补踢出曲线链——今晨 10:00 档 push2 族断连 8 分钟致主力撤逃通知
         # 延迟是换源导火索；东财 clist 富化仅保留贡献明细职责。
         # ths 独立预算 12s 不继承共享 deadline（2026-10-20 断线教训）。
-        stock_level_fallback_ths_block = _ths_market_tier_totals(
-            _tier_fallback_deadline(deadline, _TIER_THS_TIMEOUT_SECONDS)
+        # 2026-12-18 进化审：同日 09:30 连续竞价前 wencai「今日四档」固定 0 行
+        # （今日 00:02-09:24 实测 20 次全返 0 有效行），盘前跳过避免无效打点。
+        stock_level_fallback_ths_block = (
+            _ths_market_tier_totals(
+                _tier_fallback_deadline(deadline, _TIER_THS_TIMEOUT_SECONDS)
+            )
+            if _is_ths_tier_fetch_window(trade_date, now)
+            else None
         )
+        ths_tier_ok = False
         if stock_level_fallback_ths_block is not None:
             ths_totals = {
                 tier: stock_level_fallback_ths_block.get(tier)
                 for tier in _TIER_FLOW_KEYS
             }
             if not all(value is None for value in ths_totals.values()):
+                ths_tier_ok = all(value is not None for value in ths_totals.values())
                 market = dict((stock_level_block or {}).get("market") or {})
                 market.update(ths_totals)
                 market["tier_method"] = _THS_MARKET_METHOD
@@ -2720,6 +2753,20 @@ def get_eastmoney_sector_fund_snapshot(
                 merged = {**(stock_level_block or {}), "market": market}
                 merged.setdefault("method", _STOCK_LEVEL_METHOD)
                 stock_level_block = merged
+
+        # 2026-12-18 拍板：三族独立容灾轨（L1 THS → L2 东财 bkzj 128 板 → L3 新浪 MoneyFlow）。
+        # 仅在 L1 缺失且处于 09:30+ 采集窗时触发，各享独立预算；结果写入独立容灾字段，
+        # 绝不注入 stock_level.market / tier_totals，避免污染既有告警与五闸硬判定。
+        stock_level_fallback_block = None
+        stock_level_fallback_sina_block = None
+        if not ths_tier_ok and _is_ths_tier_fetch_window(trade_date, now):
+            stock_level_fallback_block = _industry_partition_tier_totals(
+                _tier_fallback_deadline(deadline, _TIER_FALLBACK_TIMEOUT_SECONDS)
+            )
+            if stock_level_fallback_block is None:
+                stock_level_fallback_sina_block = _sina_market_tier_totals(
+                    _tier_fallback_deadline(deadline, _TIER_SINA_TIMEOUT_SECONDS)
+                )
 
         items.sort(key=lambda item: (
             _CAMP_RANK.get(item.get("side"), 99),
@@ -2791,8 +2838,9 @@ def get_eastmoney_sector_fund_snapshot(
             "fetch_elapsed_ms": round((time.monotonic() - started_at) * 1000),
             "entry_lookback_sessions": len(prior_daily_rows),
             "stock_level": stock_level_block,
-            # bkzj 替补块 2026-10-22 换源后恒 None（字段保留防历史档 schema 漂移）
-            "stock_level_fallback": None,
+            # 2026-12-18 三族独立容灾轨（L1 THS 缺失时落库，不污染 tier_totals/硬闸）
+            "stock_level_fallback": stock_level_fallback_block,
+            "stock_level_fallback_sina": stock_level_fallback_sina_block,
             "stock_level_fallback_ths": stock_level_fallback_ths_block,
             "items": items,
             "radar": radar,
@@ -3232,12 +3280,20 @@ def _summarize_snapshot(snapshot: dict) -> dict:
             "force_gap_yi": gap_val,
         }
 
+    fallback_tier_totals, fallback_tier_source = (
+        _extract_post_cutover_fallback_tier(snapshot)
+        if tier_totals is None and post_cutover
+        else (None, None)
+    )
+
     return {
         "market_state": market_state,
         "market_state_label": market_label,
         "camp_flows": camp_flows,
         "tier_totals": tier_totals,
         "tier_source": tier_source,
+        "fallback_tier_totals": fallback_tier_totals,
+        "fallback_tier_source": fallback_tier_source,
         "leader_camps": [e["camp_label"] for e in advancing[:3]],
         "laggard_camps": [e["camp_label"] for e in declining[:3]],
     }
@@ -3704,6 +3760,211 @@ def _summarize_ths_tier_rows(rows: list[dict], trade_date: str, captured_at: str
     return block
 
 
+def _finite_yi(value) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(num, 2) if math.isfinite(num) else None
+
+
+def _extract_post_cutover_fallback_tier(snapshot: dict) -> tuple[dict | None, str | None]:
+    """2026-12-18 独立容灾轨读取：L2 东财 bkzj → L3 新浪 MoneyFlow（不触碰 tier_totals）。"""
+    fb_bkzj = snapshot.get("stock_level_fallback") or {}
+    if isinstance(fb_bkzj, dict) and str(fb_bkzj.get("method") or "") == _INDUSTRY_PARTITION_METHOD:
+        vals = {tier: _finite_yi(fb_bkzj.get(tier)) for tier in _TIER_FLOW_KEYS}
+        sl = vals["super_large_net_yi"]
+        lg = vals["large_net_yi"]
+        md = vals["mid_net_yi"]
+        sm = vals["small_net_yi"]
+        if sl is not None and lg is not None and md is not None and sm is not None:
+            main_val = round(sl + lg, 2)
+            retail_val = round(md + sm, 2)
+            return {
+                **vals,
+                "main_net_yi": main_val,
+                "retail_net_yi": retail_val,
+                "force_gap_yi": round(main_val - retail_val, 2),
+            }, _INDUSTRY_PARTITION_METHOD
+    fb_sina = snapshot.get("stock_level_fallback_sina") or {}
+    if isinstance(fb_sina, dict) and str(fb_sina.get("method") or "") == _SINA_MARKET_METHOD:
+        main_val = _finite_yi(fb_sina.get("main_net_yi"))
+        retail_val = _finite_yi(fb_sina.get("retail_net_yi"))
+        if main_val is not None and retail_val is not None:
+            return {
+                "super_large_net_yi": None,
+                "large_net_yi": None,
+                "mid_net_yi": None,
+                "small_net_yi": None,
+                "main_net_yi": main_val,
+                "retail_net_yi": retail_val,
+                "raw_small_net_yi": _finite_yi(fb_sina.get("raw_small_net_yi")),
+                "total_net_yi": _finite_yi(fb_sina.get("total_net_yi")),
+                "force_gap_yi": round(main_val - retail_val, 2),
+            }, _SINA_MARKET_METHOD
+    return None, None
+
+
+def _summarize_sina_tier_rows(rows: list[dict], captured_at: str) -> dict | None:
+    """新浪 MoneyFlow 全市场逐股汇总（L3 第二容灾，2026-12-18）。
+
+    仅保留沪深 A 股（sh60/sh68/sz00/sz30）去重且成交额 > 0 行，剔除北交所、
+    ETF 与 B 股。口径为主买−主卖（非零和）：main = r0_net（主力/大单净额），
+    retail = netamount - r0_net（非主力/中小单净额），raw_small = r3_net（极小单）。
+    """
+    seen: set[str] = set()
+    main_total = 0.0
+    retail_total = 0.0
+    net_total = 0.0
+    raw_small_total = 0.0
+    valid = 0
+    pct_values: list[float] = []
+    up_count = 0
+    down_count = 0
+    flat_count = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        sym = str(row.get("symbol") or "").strip().lower()
+        if not sym.startswith(_SINA_ASHARE_PREFIXES) or sym in seen:
+            continue
+        seen.add(sym)
+        try:
+            amount = float(row.get("amount"))
+            r0_net = float(row.get("r0_net"))
+            netamount = float(row.get("netamount"))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(amount) and math.isfinite(r0_net) and math.isfinite(netamount)):
+            continue
+        if amount <= 0:
+            continue
+        raw_r3 = row.get("r3_net")
+        r3_net = 0.0
+        if raw_r3 is not None:
+            try:
+                parsed_r3 = float(raw_r3)
+                if math.isfinite(parsed_r3):
+                    r3_net = parsed_r3
+            except (TypeError, ValueError):
+                pass
+        valid += 1
+        main_total += r0_net
+        net_total += netamount
+        retail_total += netamount - r0_net
+        raw_small_total += r3_net
+        raw_chg = row.get("changeratio")
+        if raw_chg is not None:
+            try:
+                chg = float(raw_chg)
+                if math.isfinite(chg):
+                    pct = chg * 100.0
+                    pct_values.append(pct)
+                    if chg > 0:
+                        up_count += 1
+                    elif chg < 0:
+                        down_count += 1
+                    else:
+                        flat_count += 1
+            except (TypeError, ValueError):
+                pass
+    if valid < _SINA_TIER_MIN_ROWS:
+        logger.warning(
+            "资金分层新浪源覆盖不足：%d 有效行（门槛 %d），继续 fail-closed",
+            valid, _SINA_TIER_MIN_ROWS,
+        )
+        return None
+    main_yi = round(main_total / 1e8, 2)
+    retail_yi = round(retail_total / 1e8, 2)
+    block: dict = {
+        "method": _SINA_MARKET_METHOD,
+        "rows": valid,
+        "captured_at": captured_at,
+        "super_large_net_yi": None,
+        "large_net_yi": None,
+        "mid_net_yi": None,
+        "small_net_yi": None,
+        "main_net_yi": main_yi,
+        "retail_net_yi": retail_yi,
+        "raw_small_net_yi": round(raw_small_total / 1e8, 2),
+        "total_net_yi": round(net_total / 1e8, 2),
+        "force_gap_yi": round(main_yi - retail_yi, 2),
+    }
+    if len(pct_values) >= _SINA_TIER_MIN_ROWS:
+        pct_values.sort()
+        mid = len(pct_values) // 2
+        median_pct = (
+            pct_values[mid]
+            if len(pct_values) % 2 == 1
+            else (pct_values[mid - 1] + pct_values[mid]) / 2.0
+        )
+        block["market_breadth"] = {
+            "source": "sina_full_market",
+            "up_count": up_count,
+            "down_count": down_count,
+            "flat_count": flat_count,
+            "total_count": len(pct_values),
+            "up_ratio_pct": round(up_count / len(pct_values) * 100.0, 1),
+            "median_pct_chg": round(median_pct, 2),
+            "captured_at": captured_at,
+        }
+    return block
+
+
+def _sina_market_tier_totals(deadline: float | None = None) -> dict | None:
+    """L3 第二容灾：新浪 MoneyFlow.ssl_bkzj_ssggzj 全市场分页抓取（4 页实测 ~2.6s）。
+
+    任一页失败、超时或超出最大页数截断均 fail-closed 返回 None，绝不汇总半套市场。
+    """
+    effective_deadline = (
+        time.monotonic() + _TIER_SINA_TIMEOUT_SECONDS if deadline is None else deadline
+    )
+    if effective_deadline - time.monotonic() <= 0:
+        logger.warning("资金分层新浪源起跑预算已耗尽，跳过")
+        return None
+    import emhttp
+
+    all_rows: list[dict] = []
+    truncated = False
+    try:
+        for page in range(1, _SINA_MAX_PAGES + 1):
+            timeout = _remaining_request_timeout(effective_deadline)
+            batch = emhttp.get_json_list(
+                _SINA_MONEYFLOW_URL,
+                params={"page": page, "num": _SINA_PAGE_SIZE, "sort": "symbol", "asc": 1},
+                timeout=timeout,
+            )
+            if not batch:
+                break
+            all_rows.extend(batch)
+            if len(batch) < _SINA_PAGE_SIZE:
+                break
+        else:
+            truncated = True
+    except Exception as exc:
+        logger.warning("资金分层新浪源抓取降级: %s", exc)
+        return None
+    if truncated:
+        logger.warning("资金分层新浪源超最大页数(%d)疑似截断，继续 fail-closed", _SINA_MAX_PAGES)
+        return None
+    return _summarize_sina_tier_rows(
+        all_rows, datetime.now().astimezone().isoformat(timespec="seconds"),
+    )
+
+
+def _is_ths_tier_fetch_window(trade_date: str, now: datetime) -> bool:
+    """同日 09:30 连续竞价前 wencai「今日四档」固定 0 行，跳过无效打点（统一按北京时间判定）。"""
+    from zoneinfo import ZoneInfo
+
+    now_cn = now.astimezone(ZoneInfo("Asia/Shanghai"))
+    return not (
+        trade_date == now_cn.date().isoformat()
+        and (now_cn.hour * 60 + now_cn.minute) < 570
+    )
+
+
 def _ths_market_tier_totals(deadline: float | None = None) -> dict | None:
     """分层曲线主源：同花顺 wencai 全市场四档（2026-10-22 换源主采；共享
     会话池见 ths_session.py——游客注册限流是当日 19% 缺口率主因）。
@@ -4077,6 +4338,9 @@ def _resolve_intraday_market_breadth(latest_row: dict | None, trade_date: str) -
         ths_fb = payload.get("stock_level_fallback_ths") or {}
         if isinstance(ths_fb.get("market_breadth"), dict):
             return dict(ths_fb["market_breadth"])
+        sina_fb = payload.get("stock_level_fallback_sina") or {}
+        if isinstance(sina_fb.get("market_breadth"), dict):
+            return dict(sina_fb["market_breadth"])
     if trade_date:
         try:
             with closing(db_get_conn()) as conn:
@@ -4724,6 +4988,8 @@ def get_intraday_sector_monitor(
             ),
             "tier_totals": summary.get("tier_totals"),
             "tier_source": summary.get("tier_source"),
+            "fallback_tier_totals": summary.get("fallback_tier_totals"),
+            "fallback_tier_source": summary.get("fallback_tier_source"),
             "window_complete": window_complete,
             "previous_snapshot_at": (
                 comparison_row["snapshot_key"] if comparison_row else None
@@ -4918,6 +5184,7 @@ async def run_intraday_snapshot_scheduler(stop_event: asyncio.Event) -> None:
     captured: set[str] = set()
     attempts: dict[str, int] = {}
     last_failure_at = 0.0
+    next_retry_at = 0.0
     last_auction_failure_at = 0.0
     last_alert_retry_at = 0.0
     alert_retry_task: asyncio.Task | None = None
@@ -5019,7 +5286,7 @@ async def run_intraday_snapshot_scheduler(stop_event: asyncio.Event) -> None:
             if (
                 due
                 and due not in captured
-                and time.monotonic() - last_failure_at >= _INTRADAY_FAILURE_BACKOFF_SECONDS
+                and time.monotonic() >= next_retry_at
             ):
                 due_capture_failed = False
                 if holiday_checked_date != today_iso:
@@ -5084,6 +5351,7 @@ async def run_intraday_snapshot_scheduler(stop_event: asyncio.Event) -> None:
                     # → 补采窗内拒收，退避重试（游客会话挂走~9分钟自愈模式）；
                     # 超窗照常收货防尾盘活锁，断线披露交前端
                     within_retry_window = False
+                    due_at = None
                     if acceptable and tier_missing:
                         try:
                             due_at = datetime.strptime(due, "%Y-%m-%d %H:%M")
@@ -5148,6 +5416,27 @@ async def run_intraday_snapshot_scheduler(stop_event: asyncio.Event) -> None:
                                            exc_info=True)
                     else:
                         last_failure_at = time.monotonic()
+                        retry_delay = float(_INTRADAY_FAILURE_BACKOFF_SECONDS)
+                        # 2026-12-18 进化审：仅因 tier_missing 拒收且 THS 正在熔断冷却时，
+                        # 退避对齐到冷却结束或补采窗末，避免冷却期内每 25s 重拉全套东财板块。
+                        if fresh and tier_missing and within_retry_window and due_at is not None and snapshot.get("status") == "ready":
+                            try:
+                                from ths_session import get_ths_health
+
+                                health = get_ths_health()
+                                if health.get("cooldown_active"):
+                                    now_after = datetime.now().astimezone().replace(tzinfo=None)
+                                    window_left = (
+                                        (_INTRADAY_TIER_RETRY_WINDOW_MINUTES * 60)
+                                        - (now_after - due_at).total_seconds()
+                                    )
+                                    retry_delay = max(
+                                        retry_delay,
+                                        min(float(health.get("cooldown_remaining_seconds") or 0), max(0.0, window_left) + 1.0),
+                                    )
+                            except Exception:
+                                pass
+                        next_retry_at = last_failure_at + retry_delay
                         logger.warning(
                             "intraday_snapshot_pending_or_unavailable bucket=%s status=%s fresh=%s detail=%s",
                             due, snapshot.get("status"), fresh, snapshot.get("detail"),
@@ -5170,6 +5459,7 @@ async def run_intraday_snapshot_scheduler(stop_event: asyncio.Event) -> None:
             raise
         except Exception as exc:
             last_failure_at = time.monotonic()
+            next_retry_at = last_failure_at + _INTRADAY_FAILURE_BACKOFF_SECONDS
             logger.exception("intraday_snapshot_capture_failed")
             await asyncio.to_thread(scheduler_health.record_failure, "intraday_snapshot", exc)
         try:
@@ -5187,6 +5477,43 @@ async def run_intraday_snapshot_scheduler(stop_event: asyncio.Event) -> None:
 def build_source_routing(direct_snapshot: dict) -> list[dict]:
     thsdk_installed = importlib.util.find_spec("thsdk") is not None
     thsdk_ready = thsdk_installed
+    thsdk_status = "ready" if thsdk_installed else "standby"
+    thsdk_label = "问财免登可用" if thsdk_installed else "未安装"
+    thsdk_role = "enhancement" if thsdk_installed else "standby"
+    thsdk_role_label = "盘中增强源" if thsdk_installed else "备用源"
+    if thsdk_installed:
+        try:
+            # 2026-12-18 拍板：thsdk 2.0.3 拆分为免登问财 HTTP 主轨与鉴权 TCP 板块轨；
+            # 仅问财主轨熔断时标记 unavailable，TCP 游客待登录单独提示、不连坐阻断。
+            from ths_session import get_ths_health
+
+            ths_health = get_ths_health()
+            tcp_unready = bool(
+                ths_health.get("tcp_cooldown_active")
+                or ths_health.get("tcp_consecutive_failures", 0) > 0
+            )
+            if ths_health.get("cooldown_active"):
+                thsdk_ready = False
+                thsdk_status = "unavailable"
+                rem = int(ths_health.get("cooldown_remaining_seconds") or 0)
+                thsdk_label = f"问财免登熔断冷却中（剩余约{rem}s）"
+            elif ths_health.get("consecutive_connect_failures", 0) > 0:
+                thsdk_ready = False
+                thsdk_status = "unavailable"
+                thsdk_label = "问财免登异常待探针复测"
+            elif ths_health.get("auth_mode") == "account":
+                if ths_health.get("tcp_cooldown_active"):
+                    thsdk_label = "问财免登可用（自有账号TCP冷却中）"
+                elif tcp_unready:
+                    thsdk_label = "问财免登可用（自有账号TCP待复测）"
+                else:
+                    thsdk_label = "自有账号可用"
+            elif tcp_unready:
+                thsdk_label = "问财免登可用（板块TCP待登录）"
+        except Exception:
+            thsdk_ready = False
+            thsdk_status = "unavailable"
+            thsdk_label = "健康状态读取失败"
     mx_ready = bool(os.getenv("MX_APIKEY", "").strip())
     eastmoney_ready = direct_snapshot.get("status") in ("ready", "partial", "degraded")
     return [
@@ -5213,10 +5540,10 @@ def build_source_routing(direct_snapshot: dict) -> list[dict]:
         {
             "key": "thsdk",
             "name": "THSDK盘中增强",
-            "role": "enhancement" if thsdk_ready else "standby",
-            "role_label": "盘中增强源" if thsdk_ready else "备用源",
-            "status": "ready" if thsdk_ready else "standby",
-            "status_label": "游客连接可用" if thsdk_ready else "未安装",
+            "role": thsdk_role,
+            "role_label": thsdk_role_label,
+            "status": thsdk_status,
+            "status_label": thsdk_label,
             "active": thsdk_ready,
             "modules": ["竞价异动", "3秒Tick与五档", "个股大单复核", "同花顺板块成分"],
         },

@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 from fastapi import APIRouter, Query
 
+from cache_utils import SingleFlight
 import db
 import screener_base
 import tushare_client as tc
@@ -31,8 +32,9 @@ router = APIRouter()
 
 BACKFILL_START = "20251103"
 MIN_DAY_ROWS = 500              # 全市场约 1800 只，低于此视为半截档
-SPLIT_SHARE_JUMP = 0.30         # 单日份额变化率超过 30% 才考虑折算
-SPLIT_PRICE_TOL = 0.05          # 价格反比与份额比偏差 < 5% 判为折算
+SPLIT_SHARE_JUMP = 0.25         # 单日份额变化率超过 25% 才考虑折算（2026-12-18：原 0.30 会漏 1.28x 折算）
+SPLIT_PRICE_JUMP = 0.25         # 价格反比偏离 > 25%（落在 ±20% 涨跌停外，排除正常行情下的真实大额申赎）
+SPLIT_PRICE_TOL = 0.20          # 2026-12-18：允许除权日 ±15% 波动与当日申赎叠加（原 0.05 会漏 588200 等）
 DIVERGENCE_AMT_YI = 5.0         # 2026-11-05 P1 初值：板块 ETF 当日净申赎金额阈值（亿元）
 WINDOWS = (1, 5, 20, 60, 120)
 TOP_N = 10
@@ -45,6 +47,7 @@ _DATA_DIR = Path(__file__).resolve().parent / "data"
 _basic_cache: tuple[float, pd.DataFrame] | None = None
 _trade_days_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
 _review_cache: dict[tuple, dict] = {}
+_review_flight = SingleFlight()
 _TRADE_DAYS_CACHE_TTL_S = 6 * 3600
 
 
@@ -182,6 +185,13 @@ def sync_etf_share_today(compact: str) -> dict:
             logger.warning("etf_share_backfill_failed date=%s", td, exc_info=True)
     if today_error is not None:
         raise today_error
+    if added > 0 and compact in ready:
+        # 2026-12-22 L2 进化审：归档落库清缓存后立即在调度线程静默预热，
+        # 避免 23:00 归档完用户打开证据区撞冷缓存超时。
+        try:
+            build_review(compact)
+        except Exception:
+            logger.warning("etf_share_review_warmup_failed date=%s", compact, exc_info=True)
     missing = sum(1 for d in calendar if d not in ready)
     return {
         "date": f"{compact[:4]}-{compact[4:6]}-{compact[6:]}",
@@ -255,25 +265,38 @@ def compute_daily_flows(
     """shares: trade_date, ts_code, fd_share(万份), close。返回 (flows, excluded, flow_days)。"""
     ready = set(shares["trade_date"].unique())
     prev_of = {cur: prev for prev, cur in zip(calendar, calendar[1:]) if prev in ready and cur in ready}
+    next_of = {prev: cur for prev, cur in zip(calendar, calendar[1:]) if prev in ready and cur in ready}
     flow_days = set(prev_of)
     columns = ["trade_date", "ts_code", "flow_share_yi", "flow_amt_yi"]
     if not flow_days:
         return pd.DataFrame(columns=columns), [], flow_days
     cur = shares[shares["trade_date"].isin(flow_days)][["trade_date", "ts_code", "fd_share", "close"]].copy()
     cur["prev_date"] = cur["trade_date"].map(prev_of)
+    cur["next_date"] = cur["trade_date"].map(next_of)
     before = shares[["trade_date", "ts_code", "fd_share", "close"]].rename(
         columns={"trade_date": "prev_date", "fd_share": "prev_share", "close": "prev_close"},
     )
-    m = cur.merge(before, on=["prev_date", "ts_code"], how="left")
-    for col in ("fd_share", "close", "prev_share", "prev_close"):
+    after = shares[["trade_date", "ts_code", "close"]].rename(
+        columns={"trade_date": "next_date", "close": "next_close"},
+    )
+    m = cur.merge(before, on=["prev_date", "ts_code"], how="left").merge(
+        after, on=["next_date", "ts_code"], how="left",
+    )
+    for col in ("fd_share", "close", "prev_share", "prev_close", "next_close"):
         m[col] = pd.to_numeric(m[col], errors="coerce")
     listed = m["ts_code"].map(list_dates)
     is_listing = m["prev_share"].isna() | (listed.notna() & (m["trade_date"] <= listed))
     ratio = m["fd_share"] / m["prev_share"].where(m["prev_share"] > 0)
+    # 2026-12-18：交易所/Tushare 份额折算常见「T 日份额先变更、T+1 日收盘才除权」（实测 2026 年 70 起错位 1 日，
+    # 仅 6 起同日除权）；且除权日叠加涨跌停波动与当日申赎时 (price_ratio / ratio - 1) 可达 15%。
+    # 同日与次日均要求价格反比越过 ±25%（排除 ±20% 涨跌停内的真实暴买/暴卖）再比对与份额比的匹配度。
+    same_pr = m["prev_close"] / m["close"].where((m["close"] > 0) & (m["prev_close"] > 0))
+    next_pr = m["close"] / m["next_close"].where((m["next_close"] > 0) & (m["close"] > 0))
+    def _matches_split(pr: pd.Series) -> pd.Series:
+        return ((pr - 1).abs() > SPLIT_PRICE_JUMP) & ((pr / ratio - 1).abs() < SPLIT_PRICE_TOL)
     is_split = (
         ~is_listing & ((ratio - 1).abs() > SPLIT_SHARE_JUMP)
-        & (m["close"] > 0) & (m["prev_close"] > 0)
-        & (((m["prev_close"] / m["close"]) / ratio - 1).abs() < SPLIT_PRICE_TOL)
+        & (_matches_split(same_pr) | _matches_split(next_pr))
     )
     excluded = [
         {"ts_code": r.ts_code, "trade_date": r.trade_date, "rule": rule}
@@ -450,11 +473,22 @@ def _to_ts(code: str) -> str:
 def build_review(requested: str) -> dict:
     with closing(db.get_conn()) as c:
         ready = _ready_days(c)
-        # 缓存判断前置（2026-11-11）：结果只取决于 requested 与其前的已归档日集合；
-        # 同进程重归档由 archive_day 清缓存，跨进程补档会改变集合 → 自然失效。
-        cache_key = (requested, tuple(sorted(d for d in ready if d <= requested)))
-        if cache_key in _review_cache:
-            return _review_cache[cache_key]
+    # 缓存判断前置（2026-11-11）：结果只取决于 requested 与其前的已归档日集合；
+    # 同进程重归档由 archive_day 清缓存，跨进程补档会改变集合 → 自然失效。
+    cache_key = (requested, tuple(sorted(d for d in ready if d <= requested)))
+    if cache_key in _review_cache:
+        return _review_cache[cache_key]
+    # 2026-12-22 L2 进化审：SingleFlight 合并并发冷算，防止连续刷新叠加多线程扫全表
+    return _review_flight.do(
+        cache_key,
+        lambda: _build_review_uncached(requested, cache_key, ready),
+    )
+
+
+def _build_review_uncached(requested: str, cache_key: tuple, ready: set[str]) -> dict:
+    if cache_key in _review_cache:
+        return _review_cache[cache_key]
+    with closing(db.get_conn()) as c:
         # 2026-12-09 L2 进化审 P1-1：明确加 BACKFILL_START 下界走主键范围扫描
         frame = pd.read_sql_query(
             "SELECT trade_date, ts_code, fd_share, close, amount FROM etf_share_daily "

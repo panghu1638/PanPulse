@@ -266,7 +266,13 @@ def classify_fund_momentum(
     current_bucket, current_value = points[-1]
     trigger_bucket = points[trigger_use][0]
     giveback = peak_value - current_value
-    giveback_pct = giveback / peak_value * 100 if peak_value > 0 else None
+    # 2026-12-16 拍板：由正转负后回吐百分比超 100% 失真，仅正值阶段保留 [0, 100] 百分比，
+    # 翻负阶段置 None 并改报峰值至今回落亿元（与飞书 format_message / 前端卡片一致）。
+    giveback_pct = (
+        giveback / peak_value * 100
+        if (peak_value > 0 and current_value >= 0)
+        else None
+    )
 
     payload.update({
         "peak_net_yi": round(peak_value, 1),
@@ -287,8 +293,7 @@ def classify_fund_momentum(
         reasons.append(f"连续 {consecutive} 档下降，回吐 {giveback_pct:.1f}%")
     else:
         reasons.append("主力净额由正转负")
-        if giveback_pct is not None:
-            reasons.append(f"自峰值回吐 {giveback_pct:.1f}%")
+        reasons.append(f"峰值至今回落 {giveback:.1f}亿")
 
     available = [
         dict(item) for item in (indexes or [])

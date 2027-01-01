@@ -157,52 +157,25 @@ class InflowTriStateTest(unittest.TestCase):
 
 class FetchThsSectorDataTests(unittest.TestCase):
     def test_fetch_reads_up_count_field(self):
-        """thsdk 字段为“上涨家数”，解析后不应被误判为数据不全。"""
-        class FakeResponse:
-            def __init__(self, payload):
-                self.payload = payload
-                self.success = bool(payload.get("success"))
-                self.data = payload.get("data")
-
-            def to_dict(self):
-                return self.payload
-
-        class FakeTHS:
-            def connect(self, max_retries=1):
-                return FakeResponse({"success": True})
-
-            def disconnect(self):
-                pass
-
-            def ths_industry(self):
-                return FakeResponse({
-                    "success": True,
-                    "data": [{"代码": "881001", "名称": "测试行业"}],
-                })
-
-            def market_data_block(self, code, query_key):
-                if query_key == "基础数据":
-                    return FakeResponse({
-                        "success": True,
-                        "data": [{
-                            "上涨家数": 70,
-                            "下跌家数": 30,
-                            "涨停家数": 3,
-                            "跌停家数": 0,
-                            "总金额": 1e10,
-                            "领涨股": "300711",
-                        }],
-                    })
-                return FakeResponse({
-                    "success": True,
-                    "data": [{"涨幅": 3.2, "主力净流入": 2e8}],
-                })
-
+        """thsdk 2.0.3 经 ths_session 映射为“上涨家数”，解析后不应被误判为数据不全。"""
+        import types
         import ths_session
 
-        original = sys.modules.get("thsdk")
+        quote = types.SimpleNamespace(
+            ths_code="URFI881001",
+            name="测试行业",
+            advancing_count=70,
+            declining_count=30,
+            turnover=1e10,
+            change_percent=3.2,
+            main_force_net_inflow=2e8,
+        )
         fake_module = type(sys)("thsdk")
-        fake_module.THS = FakeTHS
+        fake_module.auth = lambda *a, **kw: True
+        fake_module.industry_block_quotes = lambda **kw: [quote]
+        fake_module.industry_block_quotes_by_code = lambda codes, **kw: [quote]
+
+        original = sys.modules.get("thsdk")
         ths_session.ths_reset()
         sys.modules["thsdk"] = fake_module
         try:

@@ -29,6 +29,7 @@ DEFAULT_HEADERS = {
 }
 
 TENCENT_REFERER = "https://gu.qq.com/"
+SINA_REFERER = "https://vip.stock.finance.sina.com.cn/"
 
 PUSH2_HOSTS = ("https://push2.eastmoney.com", "https://push2delay.eastmoney.com")
 
@@ -62,6 +63,9 @@ _PUSH2HIS_HOSTS = frozenset({
 _PUSH2EX_HOSTS = frozenset({
     "push2ex.eastmoney.com",
 })
+_EM_BKZJ_HOST = "data.eastmoney.com"
+_SINA_MONEYFLOW_HOST = "vip.stock.finance.sina.com.cn"
+_SINA_HOST_SUFFIXES = ("sina.com.cn", "sinajs.cn")
 _TX_MINUTE_HOST_BUCKETS = {
     "ifzq.gtimg.cn": "tx_ifzq",
     "proxy.finance.qq.com": "tx_proxy_qq",
@@ -89,6 +93,8 @@ _CIRCUITS: dict[str, dict] = {
     "push2": _new_circuit_bucket(),
     "push2his": _new_circuit_bucket(),
     "push2ex": _new_circuit_bucket(),
+    "em_bkzj": _new_circuit_bucket(),
+    "sina_moneyflow": _new_circuit_bucket(),
     "tx_ifzq": _new_circuit_bucket(),
     "tx_proxy_qq": _new_circuit_bucket(),
     "tx_web_ifzq": _new_circuit_bucket(),
@@ -108,12 +114,20 @@ class TencentCircuitOpen(UpstreamCircuitOpen):
     """腾讯分时单域熔断开启（WAF 501/429 或连断冷却中）：快速切备域或降级。"""
 
 
+class SinaCircuitOpen(UpstreamCircuitOpen):
+    """新浪资金流域熔断开启（限流或连断冷却中）：快速降级。"""
+
+
 def _is_tencent_host(host: str) -> bool:
     return any(host == s or host.endswith(f".{s}") for s in _TENCENT_HOST_SUFFIXES)
 
 
+def _is_sina_host(host: str) -> bool:
+    return any(host == s or host.endswith(f".{s}") for s in _SINA_HOST_SUFFIXES)
+
+
 def _headers_for_url(url: str, headers: dict | None = None) -> dict:
-    """按目标主机装配默认请求头：腾讯域剥离东财 Referer，避免跨厂头泄漏。"""
+    """按目标主机装配默认请求头：腾讯/新浪域剥离东财 Referer，避免跨厂头泄漏。"""
     base = dict(DEFAULT_HEADERS)
     try:
         host = (urlsplit(url).hostname or "").lower()
@@ -121,23 +135,42 @@ def _headers_for_url(url: str, headers: dict | None = None) -> dict:
         host = ""
     if host and _is_tencent_host(host):
         base["Referer"] = TENCENT_REFERER
+    elif host and _is_sina_host(host):
+        base["Referer"] = SINA_REFERER
     if headers:
         base.update(headers)
     return base
 
 
 def eastmoney_circuit_bucket(url: str) -> str | None:
-    """按东财独立故障域返回熔断桶名（'push2' / 'push2his' / 'push2ex'），非东财源返回 None。"""
+    """按东财独立故障域返回熔断桶名（'push2' / 'push2his' / 'push2ex' / 'em_bkzj'），非东财源返回 None。"""
     try:
-        host = (urlsplit(url).hostname or "").lower()
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or ""
     except ValueError:
         return None
     if host in _PUSH2EX_HOSTS:
         return "push2ex"
     if host in _PUSH2HIS_HOSTS:
         return "push2his"
+    if host == _EM_BKZJ_HOST and "/dataapi/bkzj/" in path:
+        return "em_bkzj"
     if host in _PUSH2_FAMILY_HOSTS or host.endswith(".push2.eastmoney.com"):
         return "push2"
+    return None
+
+
+def sina_moneyflow_circuit_bucket(url: str) -> str | None:
+    """新浪 MoneyFlow 独立熔断桶（2026-12-18 资金分层 L3 容灾）。"""
+    try:
+        parsed = urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or ""
+    except ValueError:
+        return None
+    if host == _SINA_MONEYFLOW_HOST and "/moneyflow." in path.lower():
+        return "sina_moneyflow"
     return None
 
 
@@ -155,8 +188,12 @@ def tencent_minute_circuit_bucket(url: str) -> str | None:
 
 
 def circuit_bucket(url: str) -> str | None:
-    """返回 URL 所属的全局分域熔断桶名（东财或腾讯分时），非受控源返回 None。"""
-    return eastmoney_circuit_bucket(url) or tencent_minute_circuit_bucket(url)
+    """返回 URL 所属的全局分域熔断桶名（东财、腾讯分时或新浪资金），非受控源返回 None。"""
+    return (
+        eastmoney_circuit_bucket(url)
+        or tencent_minute_circuit_bucket(url)
+        or sina_moneyflow_circuit_bucket(url)
+    )
 
 
 def is_push2_eastmoney_url(url: str) -> bool:
@@ -168,16 +205,22 @@ def _is_tencent_bucket(bucket: str | None) -> bool:
     return bool(bucket and bucket.startswith("tx_"))
 
 
+def _is_sina_bucket(bucket: str | None) -> bool:
+    return bucket == "sina_moneyflow"
+
+
 def _circuit_open_error(bucket: str, message: str) -> UpstreamCircuitOpen:
     if _is_tencent_bucket(bucket):
         return TencentCircuitOpen(message)
+    if _is_sina_bucket(bucket):
+        return SinaCircuitOpen(message)
     return EastmoneyCircuitOpen(message)
 
 
 def _is_circuit_transport_error(exc: BaseException, bucket: str | None = None) -> bool:
-    """网络断连/超时/HTTP 5xx 视为可用性故障；腾讯分时桶额外把 WAF 403/429 纳入熔断。"""
+    """网络断连/超时/HTTP 5xx 视为可用性故障；腾讯分时/新浪资金/bkzj 桶额外把 403/429 纳入熔断。"""
     if isinstance(exc, HTTPError):
-        if _is_tencent_bucket(bucket) and exc.code in (403, 429):
+        if (_is_tencent_bucket(bucket) or _is_sina_bucket(bucket) or bucket == "em_bkzj") and exc.code in (403, 429):
             return True
         return exc.code >= 500
     if isinstance(exc, (URLError, TimeoutError, OSError, http.client.HTTPException)):
@@ -186,8 +229,12 @@ def _is_circuit_transport_error(exc: BaseException, bucket: str | None = None) -
 
 
 def _is_immediate_waf_error(exc: BaseException, bucket: str | None) -> bool:
-    """腾讯分时域收到确定性 WAF 拦截（501/429）立即熔断，避免高频续封。"""
-    return _is_tencent_bucket(bucket) and isinstance(exc, HTTPError) and exc.code in (429, 501)
+    """腾讯分时域收到 501/429 或新浪资金收到 429 立即熔断，避免高频续封。"""
+    if not isinstance(exc, HTTPError):
+        return False
+    if _is_tencent_bucket(bucket) and exc.code in (429, 501):
+        return True
+    return (_is_sina_bucket(bucket) or bucket == "em_bkzj") and exc.code == 429
 
 
 def reset_circuit(bucket: str | None = None) -> None:
@@ -263,7 +310,10 @@ def _acquire_circuit_slot(url: str) -> tuple[str | None, bool]:
     if not bucket:
         return None, False
     now = time.monotonic()
-    vendor = "腾讯分时" if _is_tencent_bucket(bucket) else "东财"
+    vendor = (
+        "腾讯分时" if _is_tencent_bucket(bucket)
+        else ("新浪资金" if _is_sina_bucket(bucket) else "东财")
+    )
     with _circuit_lock:
         if _find_held_scope(bucket) is not None and _CIRCUITS[bucket]["probe_in_flight"]:
             return bucket, True
@@ -335,16 +385,17 @@ def _record_circuit_failure(
             st["open_until"] = time.monotonic() + cooldown
 
 
-def get_json(
+def _fetch_json_value(
     url: str,
     *,
+    expect_type: type,
     params: dict | None = None,
     timeout: float = 12.0,
     headers: dict | None = None,
     retries: int = 0,
     retry_sleep: float = 0.3,
-) -> dict:
-    """GET 并解析 JSON dict。retries>0 时失败按次数线性退避重试。"""
+):
+    """GET 并解析指定根类型的 JSON（dict 或 list），统一复用直连与分域熔断。"""
     merged = _headers_for_url(url, headers)
     if params:
         url = f"{url}?{urlencode(params)}"
@@ -357,8 +408,8 @@ def get_json(
             request = Request(url, headers=merged)
             with opener.open(request, timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
-            if not isinstance(payload, dict):
-                raise ValueError(f"non-dict JSON payload: {url}")
+            if not isinstance(payload, expect_type):
+                raise ValueError(f"non-{expect_type.__name__} JSON payload: {url}")
             _record_circuit_success(bucket, is_probe)
             return payload
         except Exception as exc:  # noqa: BLE001 - 统一重试出口
@@ -374,6 +425,38 @@ def get_json(
                     _CIRCUITS[bucket]["probe_in_flight"] = False
             raise
     raise last_error or RuntimeError(f"GET 失败: {url}")
+
+
+def get_json(
+    url: str,
+    *,
+    params: dict | None = None,
+    timeout: float = 12.0,
+    headers: dict | None = None,
+    retries: int = 0,
+    retry_sleep: float = 0.3,
+) -> dict:
+    """GET 并解析 JSON dict。retries>0 时失败按次数线性退避重试。"""
+    return _fetch_json_value(
+        url, expect_type=dict, params=params, timeout=timeout,
+        headers=headers, retries=retries, retry_sleep=retry_sleep,
+    )
+
+
+def get_json_list(
+    url: str,
+    *,
+    params: dict | None = None,
+    timeout: float = 12.0,
+    headers: dict | None = None,
+    retries: int = 0,
+    retry_sleep: float = 0.3,
+) -> list:
+    """GET 并解析 JSON list（供新浪 MoneyFlow 等数组载荷接口复用分域熔断）。"""
+    return _fetch_json_value(
+        url, expect_type=list, params=params, timeout=timeout,
+        headers=headers, retries=retries, retry_sleep=retry_sleep,
+    )
 
 
 def get_json_first_ok(

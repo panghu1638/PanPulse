@@ -720,6 +720,23 @@ def _with_score_pctile(result: dict) -> dict:
         return result
 
 
+def _call_technology_flow_7d(date: Optional[str], *, skip_live_overlay: bool) -> dict:
+    """调用 tc.get_technology_flow_7d，通过签名检查兼容 1 参单测 mock（不吞内部 TypeError）。"""
+    if not skip_live_overlay:
+        return tc.get_technology_flow_7d(date)
+    import inspect
+
+    fn = tc.get_technology_flow_7d
+    params = inspect.signature(fn).parameters
+    supports_kw = (
+        "include_live_overlay" in params
+        or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    )
+    if supports_kw:
+        return fn(date, include_live_overlay=False)
+    return fn(date)
+
+
 @router.get("/market/technology-flow-7d")
 def market_technology_flow_7d(
     date: Optional[str] = Query(None, description="YYYY-MM-DD，自动回退到最近交易日"),
@@ -727,15 +744,33 @@ def market_technology_flow_7d(
 ):
     """科技六方向与防守八方向的7个交易日资金跷跷板。"""
     try:
-        result = tc.get_technology_flow_7d(date)
-        archive = _close_archive_snapshot(str(result.get("trade_date") or "")) if basis == "close" else None
-        if archive is not None:
-            result = {
-                **result,
-                "direct_sector_funds": archive,
-                "source_routing": tc.market_sources.build_source_routing(archive),
-            }
+        # 2026-12-22 L2 进化审：basis=close 且该日已有收盘档时直接跳过东财 live overlay，
+        # 避免先打一遍东财直连快照再被收盘档覆盖丢弃。
+        pre_archive = (
+            _close_archive_snapshot(date)
+            if basis == "close" and date and len(date) == 10
+            else None
+        )
+        skipped_overlay = pre_archive is not None
+        result = _call_technology_flow_7d(date, skip_live_overlay=skipped_overlay)
+        result_td = str(result.get("trade_date") or "")
+        if basis == "close":
+            archive = (
+                pre_archive
+                if pre_archive is not None and (not result_td or result_td == date)
+                else _close_archive_snapshot(result_td)
+            )
+            if archive is not None:
+                result = {
+                    **result,
+                    "direct_sector_funds": archive,
+                    "source_routing": tc.market_sources.build_source_routing(archive),
+                }
+            elif skipped_overlay and "direct_sector_funds" not in result and result_td:
+                result = tc._attach_rotation_source_overlay(result, result_td.replace("-", ""))
         return sector_alias.decorate_response(_with_score_pctile(result))
+    except tc.TushareTokenRequiredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     except Exception:
         logger.exception("获取科技防守7日资金跷跷板失败")
         raise HTTPException(status_code=500, detail="获取科技防守7日资金跷跷板失败，请稍后重试")

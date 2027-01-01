@@ -263,8 +263,14 @@ def _news_catalyst_symbols(
         catalysts: set[str] = set()
         for symbol in symbols:
             try:
-                result = news_api.stock_news(symbol, days=days, limit=1, end_ms=end_ms)
-                if result.get("total"):
+                # 2026-12-20 Step 1 拍板：只认明确正向催化，利空/澄清/一般提及一律不加 15 分
+                result = news_api.stock_news(
+                    symbol, days=days, limit=12, end_ms=end_ms, positive_only=True,
+                )
+                items = result.get("items") or []
+                if result.get("total") and (
+                    not items or any(news_api.is_positive_catalyst_item(it) for it in items)
+                ):
                     catalysts.add(symbol)
             except Exception:
                 continue

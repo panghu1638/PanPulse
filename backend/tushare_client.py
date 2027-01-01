@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import tushare as ts
 
+from cache_utils import SingleFlight, post_close_ttl
 import emhttp
 import free_market_sources
 import style_rotation
@@ -138,6 +139,7 @@ _CN_TZ = ZoneInfo("Asia/Shanghai")
 # ---------------- 缓存 ----------------
 _cache: dict = {}
 _cache_lock = threading.Lock()
+_tech_flow_flight = SingleFlight()
 _CACHE_MAX_ITEMS = 4096
 _market_snapshot_path = Path(__file__).with_name("market_overview_cache.json")
 
@@ -2677,34 +2679,61 @@ def _market_boards_from_radar_archive() -> dict:
     return {"trade_date": "", "boards": []}
 
 
+_MARKET_BOARDS_CACHE_KEY = "eastmoney-market-boards-v2"
+_MARKET_BOARDS_FALLBACK_TTL_S = 300.0
+
+
 def get_market_boards() -> dict:
     """Return hot detailed boards plus guaranteed high-interest themes.
 
     原始板块列表走缓存；连续在榜天数（雷达收盘快照比对）与同花顺口径显示名
     随日期变化，每次现算合并，不写入缓存。东财名单断供时回落最近 ready 雷达
-    收盘档，保留 code 供成分股下钻，并显式标出降级源与档案日。
+    收盘档，保留 code 供成分股下钻，并显式标出降级源与档案日；降级结果按
+    300s 短缓存复用，避免断供期每次刷新重扫 66 天快照与刷屏日志。
     """
     import sector_alias
 
     source = "eastmoney_board_snapshot"
     source_trade_date: str | None = None
-    try:
-        raw = _market_boards_raw()
-    except Exception:
-        logger.warning("market_boards_eastmoney_down_radar_fallback", exc_info=True)
-        raw = []
-    if not raw:
-        archive = _market_boards_from_radar_archive()
-        raw = [
-            {"data_basis": "sector_radar_history", **board}
-            for board in archive["boards"]
-        ]
-        source = "sector_radar_history_fallback"
-        source_trade_date = archive["trade_date"] or None
+    streaks: dict[str, int] | None = None
+    cached_boards = _cache_get(_MARKET_BOARDS_CACHE_KEY)
+    if isinstance(cached_boards, dict) and cached_boards.get("__fallback__"):
+        raw = list(cached_boards.get("raw") or [])
+        source = str(cached_boards.get("source") or "sector_radar_history_fallback")
+        source_trade_date = cached_boards.get("source_trade_date")
+        streaks = dict(cached_boards.get("streaks") or {})
+    else:
+        try:
+            raw = _market_boards_raw()
+        except Exception:
+            logger.warning("market_boards_eastmoney_down_radar_fallback", exc_info=True)
+            raw = []
+        if not raw:
+            archive = _market_boards_from_radar_archive()
+            raw = [
+                {"data_basis": "sector_radar_history", **board}
+                for board in archive["boards"]
+            ]
+            source = "sector_radar_history_fallback"
+            source_trade_date = archive["trade_date"] or None
+            if raw:
+                streaks = _board_hot_streaks()
+                _cache_set(
+                    _MARKET_BOARDS_CACHE_KEY,
+                    {
+                        "__fallback__": True,
+                        "raw": raw,
+                        "source": source,
+                        "source_trade_date": source_trade_date,
+                        "streaks": streaks,
+                    },
+                    ttl=_MARKET_BOARDS_FALLBACK_TTL_S,
+                )
     if not raw:
         raise RuntimeError("细分板块源均不可用")
 
-    streaks = _board_hot_streaks()
+    if streaks is None:
+        streaks = _board_hot_streaks()
     name_map = sector_alias.display_names([str(board.get("name") or "") for board in raw])
     boards = []
     for board in raw:
@@ -2757,9 +2786,9 @@ def _board_hot_streaks(top_n: int = 20) -> dict[str, int]:
 
 
 def _market_boards_raw() -> list[dict]:
-    key = "eastmoney-market-boards-v2"
+    key = _MARKET_BOARDS_CACHE_KEY
     cached = _cache_get(key)
-    if cached is not None:
+    if isinstance(cached, list):
         return cached
     with ThreadPoolExecutor(max_workers=2) as executor:
         concept_future = executor.submit(_eastmoney_board_rows, "concept")
@@ -5598,9 +5627,16 @@ def get_technology_flow_7d(
     trade_date = resolve_trade_date(date_iso)
     key = f"technology-defense-flow-v7:{trade_date}"
     cached = _cache_get(key)
+    if cached is None:
+        cached = _tech_flow_flight.do(key, lambda: _compute_technology_flow_7d_core(trade_date, key))
+    if include_live_overlay:
+        return _attach_rotation_source_overlay(cached, trade_date)
+    return cached
+
+
+def _compute_technology_flow_7d_core(trade_date: str, key: str) -> dict:
+    cached = _cache_get(key)
     if cached is not None:
-        if include_live_overlay:
-            return _attach_rotation_source_overlay(cached, trade_date)
         return cached
 
     trade_dates = _get_recent_trade_dates(trade_date, 21)
@@ -6042,9 +6078,7 @@ def get_technology_flow_7d(
         "items": technology_items,
         "defense_items": defense_items,
     }
-    _cache_set(key, result)
-    if include_live_overlay:
-        return _attach_rotation_source_overlay(result, trade_date)
+    _cache_set(key, result, ttl=post_close_ttl(trade_date, live_ttl=float(CACHE_TTL)))
     return result
 
 

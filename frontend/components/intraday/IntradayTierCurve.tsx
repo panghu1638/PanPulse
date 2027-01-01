@@ -45,10 +45,32 @@ export function directionPieces(): Array<{ gt?: number; lt?: number; gte?: numbe
  * 新增替补源时必须同步登记，否则点位静默丢标注 */
 const INDUSTRY_PARTITION_SOURCE = "industry_partition_v1";
 const THS_MARKET_SOURCE = "ths_market_v1";
-const FALLBACK_TIER_SOURCES = new Set([INDUSTRY_PARTITION_SOURCE, THS_MARKET_SOURCE]);
+const SINA_MONEYFLOW_SOURCE = "sina_moneyflow_v1";
+const FALLBACK_TIER_SOURCES = new Set([INDUSTRY_PARTITION_SOURCE, THS_MARKET_SOURCE, SINA_MONEYFLOW_SOURCE]);
 export function isFallbackTierSource(tierSource: string | null | undefined): boolean {
   return tierSource != null && FALLBACK_TIER_SOURCES.has(tierSource);
 }
+
+/** 2026-12-18 独立容灾轨元数据（与 THS 分口径独立成线，绝不跨源连线）。 */
+const FALLBACK_TRACK_META: Record<
+  string,
+  { label: string; short: string; hint: string; mainColor: string; retailColor: string }
+> = {
+  [INDUSTRY_PARTITION_SOURCE]: {
+    label: "东财 bkzj 容灾轨",
+    short: "东财bkzj",
+    hint: "申万二级128板成交额分档·近零和",
+    mainColor: "#d97706",
+    retailColor: "#0284c7",
+  },
+  [SINA_MONEYFLOW_SOURCE]: {
+    label: "新浪 MoneyFlow 容灾轨",
+    short: "新浪",
+    hint: "全市场主买−主卖·主力=r0/散户=非主力",
+    mainColor: "#7c3aed",
+    retailColor: "#0f766e",
+  },
+};
 
 const SERIES: Array<{ key: SeriesKey; label: string; hint: string; color: string }> = [
   { key: "main_force", label: "主力", hint: "超大+大单", color: "#c9403a" },
@@ -91,6 +113,46 @@ function signedYi(value: number, digits = 0): string {
   return `${value >= 0 ? "+" : ""}${value.toFixed(digits)}亿`;
 }
 
+const REVERSAL_MIN_VALID_PEAK_YI = 50;
+
+/** 2026-12-16 拍板：反转五闸峰值回撤胶囊三态格式化。
+ * - 有效正峰（≥50亿）仍在正值回撤：显示 0–100% 百分比；
+ * - 有效正峰翻负：改为「峰+X亿→转负-Y亿」（避免 >100% 畸变）；
+ * - 微弱正脉冲（如开盘 +19.3亿→-150亿）或全天负值（含旧缓存 >100% 残值）：隐藏。 */
+export function formatReversalGivebackBadge(
+  metrics?: {
+    giveback_pct?: number | null;
+    peak_net_yi?: number | null;
+    main_net_yi?: number | null;
+  } | null,
+): string | null {
+  if (!metrics) return null;
+  const pct = metrics.giveback_pct;
+  const peak = metrics.peak_net_yi;
+  const cur = metrics.main_net_yi;
+  if (
+    pct != null
+    && Number.isFinite(pct)
+    && pct >= 0
+    && pct <= 100
+    && (peak == null || peak >= REVERSAL_MIN_VALID_PEAK_YI)
+  ) {
+    return `峰值回撤 ${pct.toFixed(1)}%`;
+  }
+  if (
+    peak != null
+    && Number.isFinite(peak)
+    && peak >= REVERSAL_MIN_VALID_PEAK_YI
+    && cur != null
+    && Number.isFinite(cur)
+    && cur < 0
+  ) {
+    const curText = Math.abs(cur) < 10 ? cur.toFixed(1) : cur.toFixed(0);
+    return `峰+${peak.toFixed(0)}亿→转负${curText}亿`;
+  }
+  return null;
+}
+
 /** 基准日显示名：紧跟的上一留档日未必是「昨日」（节假日/留档断日），如实标日期。 */
 function prevDayLabel(previousDate: string | null | undefined): string {
   if (!previousDate) return "昨日";
@@ -102,6 +164,7 @@ function prevDayLabel(previousDate: string | null | undefined): string {
 function buildTierChartOption(
   points: IntradayStatePoint[],
   valuesByKey: Map<SeriesKey, Array<number | null>>,
+  activeFallbackSources: string[],
   curveMarkers?: IntradayReversalUnlock["curve_markers"] | null,
 ) {
   const times = points.map((point) => point.snapshot_at.slice(11, 16));
@@ -153,9 +216,25 @@ function buildTierChartOption(
       textStyle: { fontSize: 12, color: "#2d3943" },
       formatter: (params: Array<{ marker: string; seriesName: string; value: number | null; axisValueLabel?: string; dataIndex: number }>) => {
         const first = params[0];
-        const head = `<b>${first?.axisValueLabel ?? ""}</b> 累计净额${fallbackAt[first?.dataIndex ?? 0] ? "（替补口径）" : ""}`;
+        const idx = first?.dataIndex ?? 0;
+        const pt = points[idx];
+        const fbSrc = pt?.fallback_tier_source ?? null;
+        const fbMeta = fbSrc ? FALLBACK_TRACK_META[fbSrc] : null;
+        const hasFallbackOnly = Boolean(fbSrc && pt?.tier_totals == null);
+        const headSuffix = fallbackAt[idx]
+          ? "（替补口径）"
+          : hasFallbackOnly && fbMeta
+            ? `（${fbMeta.label}·非THS口径）`
+            : "";
+        const head = `<b>${first?.axisValueLabel ?? ""}</b> 累计净额${headSuffix}`;
         // 数字红绿着色+净流入/净流出文字双编码（联审：红绿色盲可及性）
-        const lines = params.map((p) => {
+        const visible = params.filter((p) => {
+          const isFbSeries = p.seriesName.includes("容灾");
+          if (isFbSeries && p.value == null) return false;
+          if (hasFallbackOnly && !isFbSeries && p.value == null) return false;
+          return true;
+        });
+        const lines = (visible.length > 0 ? visible : params).map((p) => {
           const v = p.value;
           const tone = v == null ? "#525c66" : v > DEAD_ZONE_YI ? UP_HEX : v < -DEAD_ZONE_YI ? DOWN_HEX : NEUTRAL_HEX;
           const flow = v == null ? "" : v > DEAD_ZONE_YI ? " 净流入" : v < -DEAD_ZONE_YI ? " 净流出" : " 平衡";
@@ -183,7 +262,8 @@ function buildTierChartOption(
       axisLabel: { fontSize: 10, color: "#525c66", formatter: "{value}亿" },
       splitLine: { lineStyle: { color: "#eef1f3" } },
     },
-    series: SERIES.map((def, index) => {
+    series: [
+      ...SERIES.map((def, index) => {
       const isMain = def.key === "main_force";
       const isRetail = def.key === "retail_force";
       const isGap = def.key === "force_gap";
@@ -266,6 +346,50 @@ function buildTierChartOption(
         z: SERIES.length - index + (isMain ? 10 : 0),
       };
     }),
+      // 容灾轨追加在 SERIES（index 0..5）之后，绝不被 visualMap seriesIndex:[0,1] 误染色
+      ...activeFallbackSources.flatMap((src) => {
+        const meta = FALLBACK_TRACK_META[src];
+        if (!meta) return [];
+        const mainData = points.map((p) =>
+          p.fallback_tier_source === src && p.fallback_tier_totals?.main_net_yi != null
+            ? p.fallback_tier_totals.main_net_yi
+            : null,
+        );
+        const retailData = points.map((p) =>
+          p.fallback_tier_source === src && p.fallback_tier_totals?.retail_net_yi != null
+            ? p.fallback_tier_totals.retail_net_yi
+            : null,
+        );
+        return [
+          {
+            name: `主力·${meta.short}容灾`,
+            type: "line" as const,
+            data: mainData,
+            symbol: "diamond" as const,
+            symbolSize: 7,
+            showSymbol: true,
+            connectNulls: false,
+            lineStyle: { width: 2.4, color: meta.mainColor, type: [6, 3] as const },
+            itemStyle: { color: meta.mainColor },
+            emphasis: { focus: "series" as const },
+            z: 9,
+          },
+          {
+            name: `散户·${meta.short}容灾`,
+            type: "line" as const,
+            data: retailData,
+            symbol: "circle" as const,
+            symbolSize: 5,
+            showSymbol: true,
+            connectNulls: false,
+            lineStyle: { width: 1.6, color: meta.retailColor, type: [2, 3] as const },
+            itemStyle: { color: meta.retailColor },
+            emphasis: { focus: "series" as const },
+            z: 8,
+          },
+        ];
+      }),
+    ],
   };
 }
 
@@ -295,6 +419,41 @@ function IntradayTierCurve({
   }, [points]);
 
   const tradeDate = data?.trade_date;
+  const isPostCutover = Boolean(tradeDate && tradeDate >= "2026-10-22");
+  const thsdkRoute = data?.source_routing?.find((item) => item.key === "thsdk");
+  const thsdkUnavailable = isPostCutover && thsdkRoute?.status === "unavailable";
+  const missingTierRecorded = useMemo(
+    () => points.filter((point) => !point.missing && point.tier_totals == null).length,
+    [points],
+  );
+  const fallbackTrackInfo = useMemo(() => {
+    const counts: Record<string, number> = {};
+    let latest: {
+      hhmm: string;
+      source: string;
+      main: number | null;
+      retail: number | null;
+      gap: number | null;
+    } | null = null;
+    for (const point of points) {
+      const src = point.fallback_tier_source;
+      const tot = point.fallback_tier_totals;
+      if (!src || !tot || !FALLBACK_TRACK_META[src]) continue;
+      if (tot.main_net_yi == null && tot.retail_net_yi == null) continue;
+      counts[src] = (counts[src] ?? 0) + 1;
+      latest = {
+        hhmm: point.snapshot_at.slice(11, 16),
+        source: src,
+        main: tot.main_net_yi ?? null,
+        retail: tot.retail_net_yi ?? null,
+        gap: tot.force_gap_yi ?? null,
+      };
+    }
+    const sources = Object.keys(counts);
+    return { counts, sources, latest, total: Object.values(counts).reduce((a, b) => a + b, 0) };
+  }, [points]);
+  const showOutageBanner =
+    thsdkUnavailable || (isPostCutover && (missingTierRecorded >= 2 || fallbackTrackInfo.total > 0));
   const chart = useMemo(() => {
     if (points.length < 1) return null;
     const valuesByKey = new Map<SeriesKey, Array<number | null>>();
@@ -304,13 +463,13 @@ function IntradayTierCurve({
       if (values.some((value) => value != null)) hasNumeric = true;
       valuesByKey.set(def.key, values);
     }
-    if (!hasNumeric) return null;
+    if (!hasNumeric && fallbackTrackInfo.sources.length === 0) return null;
     const markers =
       reversalUnlock && (!tradeDate || reversalUnlock.trade_date === tradeDate)
         ? reversalUnlock.curve_markers
         : null;
-    return buildTierChartOption(points, valuesByKey, markers);
-  }, [points, reversalUnlock, tradeDate]);
+    return buildTierChartOption(points, valuesByKey, fallbackTrackInfo.sources, markers);
+  }, [points, reversalUnlock, tradeDate, fallbackTrackInfo.sources]);
 
   const latestValues = useMemo(() => {
     const map = new Map<SeriesKey, number | null>();
@@ -376,6 +535,54 @@ function IntradayTierCurve({
           ) : null}
         </div>
       ) : null}
+      {showOutageBanner ? (
+        <div
+          role="status"
+          className="intraday-tier-outage flex flex-wrap items-center gap-x-2 gap-y-1 mb-2 px-3 py-2 rounded border border-amber-300 bg-amber-50/90 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/40 dark:text-amber-200"
+        >
+          {fallbackTrackInfo.latest ? (() => {
+            const meta = FALLBACK_TRACK_META[fallbackTrackInfo.latest.source];
+            const bkzjN = fallbackTrackInfo.counts[INDUSTRY_PARTITION_SOURCE] ?? 0;
+            const sinaN = fallbackTrackInfo.counts[SINA_MONEYFLOW_SOURCE] ?? 0;
+            const parts: string[] = [];
+            if (bkzjN > 0) parts.push(`东财bkzj ${bkzjN}档`);
+            if (sinaN > 0) parts.push(`新浪 ${sinaN}档`);
+            return (
+              <>
+                <span className="font-semibold">
+                  同花顺主源断供 · 已自动切入【{meta.label}】
+                </span>
+                <span className="font-mono">
+                  {fallbackTrackInfo.latest.hhmm} 主力{" "}
+                  <b>{fallbackTrackInfo.latest.main == null ? "--" : signedYi(fallbackTrackInfo.latest.main, 1)}</b>
+                  {" · "}散户{" "}
+                  <b>{fallbackTrackInfo.latest.retail == null ? "--" : signedYi(fallbackTrackInfo.latest.retail, 1)}</b>
+                  {fallbackTrackInfo.latest.gap != null ? (
+                    <>{" · "}差值 <b>{signedYi(fallbackTrackInfo.latest.gap, 1)}</b></>
+                  ) : null}
+                </span>
+                <span className="opacity-85">
+                  （{parts.join(" / ")}；{meta.hint}；独立虚线不与 THS 连线，不触发主力撤逃与五闸硬判定
+                  {thsdkRoute?.status === "unavailable" ? `；THS ${thsdkRoute.status_label}` : ""}）
+                </span>
+              </>
+            );
+          })() : (
+            <>
+              <span className="font-semibold">
+                {missingTierRecorded > 0
+                  ? `同花顺主源断供：已有 ${missingTierRecorded} 个已落库时点缺少分层资金`
+                  : "同花顺主源暂不可用"}
+              </span>
+              <span>
+                （容灾源东财 bkzj / 新浪当前暂无有效点，断线留白
+                {thsdkRoute?.status === "unavailable" ? `；${thsdkRoute.status_label}` : ""}
+                ；可在 backend/.env 配置自有 THS_USERNAME / THS_PASSWORD 脱离公共游客池，或等待恢复）
+              </span>
+            </>
+          )}
+        </div>
+      ) : null}
       {chart ? (
         <>
           {reversalUnlock && reversalUnlock.metrics && (!data?.trade_date || reversalUnlock.trade_date === data.trade_date) && (
@@ -400,11 +607,12 @@ function IntradayTierCurve({
                   证伪收回 {reversalUnlock.curve_markers.revoked_bucket}
                 </span>
               )}
-              {reversalUnlock.metrics.giveback_pct != null && (
-                <span className="font-mono opacity-80">
-                  峰值回撤 {reversalUnlock.metrics.giveback_pct.toFixed(1)}%
-                </span>
-              )}
+              {(() => {
+                const badge = formatReversalGivebackBadge(reversalUnlock.metrics);
+                return badge ? (
+                  <span className="font-mono opacity-80">{badge}</span>
+                ) : null;
+              })()}
             </div>
           )}
           <div className="intraday-tier-legend">
@@ -438,7 +646,7 @@ function IntradayTierCurve({
         <ReactECharts echarts={echartsCore} theme={CHART_THEME} option={chart} style={{ height: 300 }} notMerge lazyUpdate />
       </div>
           <div className="intraday-tier-footnote">
-            口径：东财按单笔成交金额分档（非账户身份）；全视野=活跃板块成分跨阵营全局去重并集（个股级，同一只股在多阵营只计一次，仅沪深A股、剔除北交所）；覆盖率不足或旧时点无全局口径时该点断线；主力=超大单+大单；散户=中单+小单；差值=主力−散户（正值=主力主导）。配色：主力/散户主线按净额方向红买绿卖（±0.05亿内零轴噪声区显灰防频闪），身份靠线宽+虚实（主力实线带点、散户虚线）+右缘标签；差值带正红/负绿=主导方而非直接买卖方向；四档原始曲线保持固定身份色。
+            口径：东财按单笔成交金额分档（非账户身份）；全视野=活跃板块成分跨阵营全局去重并集（个股级，同一只股在多阵营只计一次，仅沪深A股、剔除北交所）；覆盖率不足或旧时点无全局口径时该点断线；主力=超大单+大单；散户=中单+小单；差值=主力−散户（正值=主力主导）。2026-10-22 起新档主源已切为同花顺 wencai 全市场逐股四档（断供时宁缺勿混东财）。配色：主力/散户主线按净额方向红买绿卖（±0.05亿内零轴噪声区显灰防频闪），身份靠线宽+虚实（主力实线带点、散户虚线）+右缘标签；差值带正红/负绿=主导方而非直接买卖方向；四档原始曲线保持固定身份色。
           </div>
           {fallbackCounts.total > 0 && (
             <div className="intraday-tier-footnote">
