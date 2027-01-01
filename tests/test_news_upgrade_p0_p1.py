@@ -499,3 +499,124 @@ def test_concurrent_ingest_same_batch_is_race_free(isolated_upgrade_db):
     with closing(db.get_conn()) as conn:
         cnt = conn.execute("SELECT COUNT(*) FROM news_items").fetchone()[0]
     assert cnt == 6
+
+
+def test_snapshot_and_cursor_are_atomic_under_single_read_txn(isolated_upgrade_db):
+    """Codex P1-1 回归：快照与 latest_seq / latest_t0_seq 在同一只读事务获取，并发写不会让游标越过快照外新行。"""
+    today_iso = datetime.now(news_api._CN_TZ).date().isoformat()
+    t0 = _ms(f"{today_iso} 10:00:00")
+    news_api.ingest_news_items(
+        [
+            {
+                "source": "财联社电报",
+                "source_item_id": "snap-1",
+                "title": "英伟达算力芯片首批订单落地",
+                "detail": "",
+                "pub_date": f"{today_iso} 10:00:00",
+                "timestamp": t0,
+                "importance_level": 1,
+                "source_tier": "T1",
+            }
+        ],
+        now_ms=t0 + 1000,
+    )
+    orig_row_to_item = news_api._row_to_news_item
+    injected = {"done": False}
+
+    def _row_with_concurrent_write(row):
+        if not injected["done"]:
+            injected["done"] = True
+            # 模拟快照读取中途另一请求写入新快讯（id=2）
+            news_api.ingest_news_items(
+                [
+                    {
+                        "source": "财联社电报",
+                        "source_item_id": "snap-concurrent-2",
+                        "title": "华为昇腾服务器新增千亿订单",
+                        "detail": "",
+                        "pub_date": f"{today_iso} 10:05:00",
+                        "timestamp": t0 + 300_000,
+                        "importance_level": 1,
+                        "source_tier": "T1",
+                    }
+                ],
+                now_ms=t0 + 301_000,
+            )
+        return orig_row_to_item(row)
+
+    with mock.patch.object(news_api, "_row_to_news_item", side_effect=_row_with_concurrent_write):
+        items, max_seq, max_t0_seq = news_api._history_snapshot_with_cursors(scope="focus", clustered=True)
+
+    # 快照只看到第 1 条，且同一只读事务中的 max_seq 也必须锁定在 1，绝不越过并发写入的 id=2
+    assert len(items) == 1
+    assert max_seq == int(items[0]["id"])
+    assert max_t0_seq == 0
+    assert news_api._current_db_max_seq() > max_seq
+
+
+def test_incremental_pagination_keeps_shared_t0_seq_group_intact(isolated_upgrade_db):
+    """Codex P1-2 回归：多张父卡因挂载同一条 T0 公告共享相同 seq 时，分页边界完整下发同 seq 组不漏条。"""
+    today_iso = datetime.now(news_api._CN_TZ).date().isoformat()
+    t0 = _ms(f"{today_iso} 09:40:00")
+    # 先入库 3 条不同快讯均关联 300192 科德教育（跨不同实体不聚簇，id=1,2,3），取基线 cursor0=3
+    parent_specs = [
+        ("英伟达", "科德教育与英伟达签署算力芯片合作订单"),
+        ("华为", "科德教育中标华为昇腾数据中心订单"),
+        ("特斯拉", "科德教育切入特斯拉人形机器人产线订单"),
+    ]
+    news_api.ingest_news_items(
+        [
+            {
+                "source": "财联社电报",
+                "source_item_id": f"tie-parent-{i}",
+                "title": title,
+                "detail": f"科德教育(300192)联合{ent}披露新订单",
+                "pub_date": f"{today_iso} 09:{40 + i}:00",
+                "timestamp": t0 + i * 60_000,
+                "importance_level": 1,
+                "source_tier": "T1",
+            }
+            for i, (ent, title) in enumerate(parent_specs)
+        ],
+        now_ms=t0 + 200_000,
+    )
+    cursor0 = news_api._current_db_max_seq()
+
+    # 再入库 1 条新 T0 公告关联 300192（id=4），使 3 张父卡全部获得相同的 seq=4
+    news_api.ingest_news_items(
+        [
+            {
+                "source": "巨潮公告",
+                "source_item_id": "cninfo-tie-1",
+                "title": "[科德教育] 关于签署重大算力合同的公告",
+                "detail": "科德教育正式公告签署重大算力订单合同",
+                "url": "https://static.cninfo.com.cn/finalpage/tie.PDF",
+                "pub_date": f"{today_iso} 09:50:00",
+                "timestamp": t0 + 600_000,
+                "importance_level": 1,
+                "source_tier": "T0",
+                "stock_hits": [{"ts_code": "300192.SZ", "name": "科德教育"}],
+            }
+        ],
+        now_ms=t0 + 601_000,
+    )
+    t0_seq = news_api._current_db_max_seq()
+    assert t0_seq > cursor0
+
+    news_api._CACHE.clear()
+    snap_items, snap_seq, snap_t0 = news_api._history_snapshot_with_cursors(scope="focus", clustered=True)
+    with mock.patch.object(news_api, "_get_full_pool_snapshot", return_value={
+        "items": snap_items,
+        "sources": ["财联社电报", "巨潮公告"],
+        "errors": [],
+        "updated_at": f"{today_iso} 09:55:00",
+        "latest_seq": snap_seq,
+        "latest_t0_seq": snap_t0,
+        "source_health": {},
+    }):
+        # limit=2 切入 3 张共享 seq=t0_seq 的父卡组：必须完整带上同 seq 组全部 3 张（绝不腰斩漏下第 3 张）
+        page = news_api.get_news(range_key="today", since_seq=cursor0, limit=2, enrich_quotes=False)
+    parent_ids = {it["id"] for it in page["items"] if it.get("source_tier") != "T0"}
+    assert len(parent_ids) == 3
+    assert page["latest_seq"] == t0_seq
+

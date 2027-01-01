@@ -1815,20 +1815,13 @@ def _backfill_board_hits_in_db(newly_resolved: dict[str, str]) -> int:
     return updated
 
 
-def history_snapshot(
+def _history_snapshot_with_cursors(
     before_ms: float | None = None,
     *,
     scope: str = "focus",
     clustered: bool | None = None,
-) -> list[dict]:
-    """Return a read-only news pool snapshot, optionally bounded by known time.
-
-    2026-12-20 Step 1：
-    - scope='focus'（默认）：仅返回命中两层 AND 软标签的重点快讯，保持既有消费者口径零回归；
-    - scope='all'：返回全部已入库有效快讯（供 T+1 风险扫描、个股反查等高召回消费者）；
-    - before_ms 过滤严格前置在读层聚簇之前（同时约束 timestamp < before_ms 且 first_seen < before_ms），
-      防止晚到来源污染历史回放时点。
-    """
+) -> tuple[list[dict], int, int]:
+    """在同一 SQLite 只读事务中原子获取快讯快照与全局/T0 最大游标，杜绝快照与游标竞态漂移。"""
     use_cluster = (scope == "focus") if clustered is None else bool(clustered)
     if _use_legacy_history_store():
         _load_history()
@@ -1844,7 +1837,9 @@ def history_snapshot(
             ]
         if scope == "focus":
             items = [item for item in items if item.get("is_focus", True)]
-        return sorted(items, key=lambda item: item.get("timestamp", 0), reverse=True)
+        items = sorted(items, key=lambda item: item.get("timestamp", 0), reverse=True)
+        max_seq = max((int(it.get("seq") or it.get("id") or 0) for it in items), default=0)
+        return items, max_seq, 0
 
     clauses: list[str] = []
     params: list = []
@@ -1858,16 +1853,47 @@ def history_snapshot(
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with closing(db.get_conn()) as conn:
         _ensure_news_db_ready(conn)
-        rows = conn.execute(
-            f"SELECT * FROM news_items {where_sql} ORDER BY timestamp DESC",
-            params,
-        ).fetchall()
-        items = [_row_to_news_item(row) for row in rows]
-        items = _filter_superseded_revisions_conn(
-            conn, items, upper_ms=float(before_ms) if before_ms is not None else None, inclusive=False,
-        )
+        conn.execute("BEGIN DEFERRED")
+        try:
+            max_row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM news_items").fetchone()
+            t0_row = conn.execute(
+                "SELECT COALESCE(MAX(id), 0) FROM news_items WHERE source_tier = 'T0'"
+            ).fetchone()
+            max_seq = int(max_row[0] or 0) if max_row else 0
+            max_t0_seq = int(t0_row[0] or 0) if t0_row else 0
+            rows = conn.execute(
+                f"SELECT * FROM news_items {where_sql} ORDER BY timestamp DESC",
+                params,
+            ).fetchall()
+            items = [_row_to_news_item(row) for row in rows]
+            items = _filter_superseded_revisions_conn(
+                conn, items, upper_ms=float(before_ms) if before_ms is not None else None, inclusive=False,
+            )
+        finally:
+            if conn.in_transaction:
+                conn.rollback()
     if use_cluster:
         items = _cluster_display_items(items)
+    return items, max_seq, max_t0_seq
+
+
+def history_snapshot(
+    before_ms: float | None = None,
+    *,
+    scope: str = "focus",
+    clustered: bool | None = None,
+) -> list[dict]:
+    """Return a read-only news pool snapshot, optionally bounded by known time.
+
+    2026-12-20 Step 1：
+    - scope='focus'（默认）：仅返回命中两层 AND 软标签的重点快讯，保持既有消费者口径零回归；
+    - scope='all'：返回全部已入库有效快讯（供 T+1 风险扫描、个股反查等高召回消费者）；
+    - before_ms 过滤严格前置在读层聚簇之前（同时约束 timestamp < before_ms 且 first_seen < before_ms），
+      防止晚到来源污染历史回放时点。
+    """
+    items, _, _ = _history_snapshot_with_cursors(
+        before_ms=before_ms, scope=scope, clustered=clustered,
+    )
     return items
 
 
@@ -2781,9 +2807,9 @@ def _get_full_pool_snapshot(
         latest_t0_seq = 0
     else:
         ingest_news_items(all_items)
-        view_items = history_snapshot(scope=scope, clustered=(scope == "focus"))
-        latest_seq = _current_db_max_seq()
-        latest_t0_seq = _current_db_max_t0_seq()
+        view_items, latest_seq, latest_t0_seq = _history_snapshot_with_cursors(
+            scope=scope, clustered=(scope == "focus"),
+        )
     # 仅在落盘提交成功后推进连续性基准，防 SQLite 写入失败导致下轮误判交集而永久漏采（Codex 盲审 P2）
     for sid, fetched, latency_ms in per_source_fetched:
         _record_poll_continuity(sid, fetched, latency_ms)
@@ -2855,9 +2881,10 @@ def get_news(
         # 2026-12-20 Codex 盲审 P0 修复：先在全量 filtered 上筛选 seq > cursor，绝不先截断再过滤；
         # 若期间有新 T0 法定公告落库，先为全量 filtered 挂接 T0 以刷新父卡 seq，否则直接按 seq > cursor 窄筛。
         cursor = int(since_seq or 0)
-        latest_t0_seq = int(snapshot.get("latest_t0_seq") or 0)
-        if latest_t0_seq <= 0 and not _use_legacy_history_store():
-            latest_t0_seq = _current_db_max_t0_seq()
+        if "latest_t0_seq" in snapshot:
+            latest_t0_seq = int(snapshot.get("latest_t0_seq") or 0)
+        else:
+            latest_t0_seq = 0 if _use_legacy_history_store() else _current_db_max_t0_seq()
         if latest_t0_seq > cursor:
             all_candidates = attach_t0_filings(attach_stock_hits([dict(item) for item in filtered]))
             delta_all = [
@@ -2871,12 +2898,21 @@ def get_news(
             ]
             delta_all = attach_t0_filings(attach_stock_hits(raw_delta))
 
-        # 若增量条数超 cap，按 seq 升序取最早 cap 条并只将 latest_seq 推进到实际下发的最大 seq，零漏条
+        # 若增量条数超 cap，按 seq 升序取最早 cap 条并完整带上边界同 seq 组
+        # （同一条 T0 公告挂多张父卡时共享同一 seq，不可在组内腰斩导致下一页 seq > cursor 永久跳过）
         if len(delta_all) > cap:
             delta_all.sort(key=lambda it: int(it.get("seq") or it.get("id") or 0))
-            page_items = delta_all[:cap]
-            resp_latest_seq = max(int(it.get("seq") or it.get("id") or 0) for it in page_items)
-            page_items.sort(key=lambda it: float(it.get("timestamp") or 0), reverse=True)
+            if cap <= 0:
+                page_items = []
+                resp_latest_seq = cursor
+            else:
+                cutoff_seq = int(delta_all[cap - 1].get("seq") or delta_all[cap - 1].get("id") or 0)
+                page_items = [
+                    it for it in delta_all
+                    if int(it.get("seq") or it.get("id") or 0) <= cutoff_seq
+                ]
+                resp_latest_seq = cutoff_seq
+                page_items.sort(key=lambda it: float(it.get("timestamp") or 0), reverse=True)
         else:
             page_items = delta_all
             resp_latest_seq = max(latest_seq, cursor)

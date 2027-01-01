@@ -2204,6 +2204,20 @@ def _post_verdict_tasks() -> list:
     return tasks
 
 
+async def _sweep_archived_screener_evals_once(td_iso: str) -> bool:
+    """执行归档选股器结算清扫，仅成功时返回 True，失败返回 False 允许调度器下轮重试。"""
+    try:
+        import screener_api
+
+        swept = await asyncio.to_thread(screener_api.sweep_archived_screener_evals)
+        if swept:
+            logger.info("archived_eval_swept date=%s screeners=%s", td_iso, swept)
+        return True
+    except Exception:
+        logger.exception("archived_eval_sweep_wrapper_failed date=%s", td_iso)
+        return False
+
+
 async def _run_post_verdict_tasks(
     compact: str, td_iso: str, task_runs: dict[str, str], *, run_archived_sweep: bool = True,
 ) -> dict[str, str]:
@@ -2245,14 +2259,7 @@ async def _run_post_verdict_tasks(
     # 扫描、跟踪页默认不显示，但已有未结算票仍须走 T+2 结算保证据链完整
     # （例：#18 退役当天上午的 8 只票）。每日判词链跑完顺手扫一遍，失败只记日志
     if run_archived_sweep:
-        try:
-            import screener_api
-
-            swept = await asyncio.to_thread(screener_api.sweep_archived_screener_evals)
-            if swept:
-                logger.info("archived_eval_swept date=%s screeners=%s", td_iso, swept)
-        except Exception:
-            logger.exception("archived_eval_sweep_wrapper_failed date=%s", td_iso)
+        await _sweep_archived_screener_evals_once(td_iso)
     return task_runs
 
 
@@ -2401,11 +2408,10 @@ async def run_decision_state_scheduler(stop_event: asyncio.Event) -> None:
                             except Exception:
                                 logger.exception("daily_features_sync_failed date=%s", trade_date)
                 if trade_date and trade_date == last_live_date:
-                    need_sweep = last_sweep_date != trade_date
                     task_runs = await _run_post_verdict_tasks(
-                        compact, trade_date, task_runs, run_archived_sweep=need_sweep,
+                        compact, trade_date, task_runs, run_archived_sweep=False,
                     )
-                    if need_sweep:
+                    if last_sweep_date != trade_date and await _sweep_archived_screener_evals_once(trade_date):
                         last_sweep_date = trade_date
                     done_reason = "今日判词已落库，选股链扫描已完成或按重试机制进行中"
                     pending_check = _backup_index_pending.get(now.strftime("%Y%m%d"))

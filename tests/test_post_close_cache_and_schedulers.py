@@ -474,3 +474,18 @@ def test_signal_screener_sector_guest_rejected_enters_cooldown_while_normal_fail
     assert sector_calls == 1  # 游客被拒 → 冷却跳过，不再每 5 分钟狂试
     assert other_calls == 2   # 普通失败 → 保持即时重试契约
     signal_screener._sector_guest_cooldown_until.clear()
+
+
+def test_decision_archived_sweep_returns_false_on_failure_so_scheduler_retries(monkeypatch):
+    """Codex P2-1 回归：归档结算清扫遇瞬时异常返回 False，不误标当日已完成清扫。"""
+    import screener_api
+
+    monkeypatch.setattr(
+        screener_api,
+        "sweep_archived_screener_evals",
+        lambda: (_ for _ in ()).throw(RuntimeError("sqlite locked")),
+    )
+    assert asyncio.run(decision_engine._sweep_archived_screener_evals_once("2026-12-22")) is False
+
+    monkeypatch.setattr(screener_api, "sweep_archived_screener_evals", lambda: {21: 3})
+    assert asyncio.run(decision_engine._sweep_archived_screener_evals_once("2026-12-22")) is True
